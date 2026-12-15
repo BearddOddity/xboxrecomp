@@ -334,6 +334,13 @@ named after your entry point VA.
 `$env:RECOMP_GAME_DIR = "D:\Games\MyGame"` in PowerShell); it then loads
 `default.xbe` from there too.
 
+**4. Runtime switches** — `recomp.env` in your game folder holds the `RECOMP_*`
+switches this game needs, one `KEY=VALUE` per line (`RECOMP_GAME_DIR` can live
+there too). `tools.new_game` writes it with every switch off except the window;
+for a hand copy run `py -3 -m tools.env_table ../my_xbox_game/recomp.env` from
+the toolkit root. The exe applies it at start and prints `[ENV]` lines. See
+[recomp.env](runtime/environment-variables.md#set-them-once-per-game-recompenv).
+
 ## Step 7: Build and Crash
 
 From `my_xbox_game/` — **not** from the toolkit clone:

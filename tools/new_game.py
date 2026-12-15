@@ -15,6 +15,9 @@ external front end without running `xbr new`. It never overwrites a file.
 --fork git-inits DIR and adds the user's fork as the xboxrecomp/ submodule
 (see docs/GAME_REPO_WORKFLOW.md). Both options can be combined.
 
+A newly copied project also gets recomp.env, the game's RECOMP_* switches
+(tools/env_table.py), all off except the window.
+
 Run from the toolkit root. If DIR is absent, the template is copied first.
 If DIR already exists (the usual `cp -r` result), only game.toml is added.
 
@@ -333,6 +336,13 @@ def build_values(
     }
 
 
+def write_env(dest):
+    """recomp.env: every RECOMP_* switch, commented out (tools/env_table.py)."""
+    from tools import env_table
+    path = os.path.join(dest, "recomp.env")
+    return None if os.path.exists(path) else env_table.write(path)
+
+
 def prepare_dest(dest, template_dir=TEMPLATE_DIR):
     """Copy templates/new-game when DIR is new; otherwise leave it as-is."""
     if os.path.exists(dest):
@@ -507,6 +517,7 @@ def main(argv=None):
         if args.fork:
             check_fork(dest, args.fork)
         copied = prepare_dest(dest)   # only once the inputs are known good
+        env = write_env(dest) if copied else None
         path = emit_game_toml(dest, values) if values else None
         main_c = fill_main_c(dest, info) if info else None
         sub = link_fork(dest, args.fork) if args.fork else None
@@ -515,6 +526,8 @@ def main(argv=None):
         return 1
     if copied:
         print("copied templates/new-game to %s" % dest)
+    if env:
+        print("wrote %s (this game's RECOMP_* switches; all off but the window)" % env)
     if path:
         print("wrote %s" % path)
     if info:
