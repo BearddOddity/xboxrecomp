@@ -26,7 +26,7 @@ Still stuck? Check [[Debugging]] for the method, or ask in the [Discord](https:/
 | Symptom | Cause | Fix |
 |---|---|---|
 | `'py' is not recognized` | No Windows Python Launcher (Microsoft Store Python, Linux, macOS) | Use `python` (Store) or `python3` (Linux/macOS) in place of `py -3` |
-| `ModuleNotFoundError: capstone` | Capstone not installed | `pip install capstone` |
+| `ModuleNotFoundError: capstone` | Capstone not installed, or installed into a different Python (plain `pip` vs `py -3`) | `py -3 -m pip install capstone` |
 | `No module named tools` (or `tools.seed_from_log`, …) | Running from the wrong folder, e.g. your game folder | Run every `py -3 -m tools.…` command from the **xboxrecomp root**. Pass your game's files (log, XBE, JSON) as paths; they can live anywhere |
 | Linux/macOS build can't find SDL2 or epoxy | Build deps missing | Linux: `bash tools/linux/install_deps.sh` · macOS: `bash tools/macos/setup.sh` |
 | `bash: buildReleasemy_game.exe: command not found` | Windows path (`\`) typed in Git Bash. `\` is an escape there, so the path became one word. The game never ran | In Bash use `/` and `./`: `cd build/Release && ./my_game.exe 2> stderr.txt`. Or use PowerShell 7 / cmd. See [Which shell](#which-shell-should-i-use) |
@@ -68,6 +68,8 @@ Still stuck? Check [[Debugging]] for the method, or ask in the [Discord](https:/
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| Build uses only one CPU core | MSBuild compiles one file at a time inside a target | Add `/MP` to `target_compile_options` in your game's `CMakeLists.txt` |
+| One `recomp_NNNN.c` compiles for hours | A huge generated function. MSVC's optimiser slows down sharply with function size | Re-run `tools.recomp` with `--split-functions 1000`. See [function splitting](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/technical/function-splitting.md) |
 | Got `.lib` files, no `.exe` | Built **xboxrecomp** instead of your game | Build from your **game folder**. xboxrecomp only makes libraries |
 | `C1083: Cannot open include file: 'recomp_types.h'` | Lifting (step 7) didn't finish | Re-run `tools.recomp`; look for the `wrote …/recomp_types.h` line |
 | `MSB1008: Only one project can be specified` | Git Bash turned `/m` into `M:/` | Use `cmake --build build --parallel`, or set `MSYS_NO_PATHCONV=1` |
