@@ -6,17 +6,9 @@
 
 ## The pipeline
 
-```mermaid
-flowchart LR
-    A["Disc image"] --> B["default.xbe"]
-    B --> C["xbe_parser<br/>read header"]
-    C --> D["disasm<br/>find functions"]
-    D --> E["func_id<br/>label libraries"]
-    E --> F["abi_analysis<br/>calling conventions"]
-    F --> G["recomp<br/>x86 to C"]
-    G --> H["Your game repo<br/>+ runtime libraries"]
-    H --> I["Native .exe"]
-```
+**XBE → parse → find functions → label libraries → calling conventions → lift to C → build with the runtime libraries → native `.exe`**
+
+Each step is one tool. See [[Tools]].
 
 ## The runtime libraries
 

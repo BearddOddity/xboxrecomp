@@ -31,18 +31,6 @@ Then set up your game repo: [[Game Repo Workflow]]. The examples below call it `
 
 ## The steps
 
-```mermaid
-flowchart LR
-    A["Disc image"] --> B["default.xbe"]
-    B --> C["xbe_parser<br/>read header"]
-    C --> D["disasm<br/>find functions"]
-    D --> E["func_id<br/>label libraries"]
-    E --> F["abi_analysis<br/>calling conventions"]
-    F --> G["recomp<br/>x86 to C"]
-    G --> H["Your game repo<br/>+ runtime libraries"]
-    H --> I["Native .exe"]
-```
-
 Run 1–6 from the xboxrecomp folder.
 
 1. **Get the XBE.** Extract `default.xbe` and the game data from your disc image (`extract-xiso` or `xdvdfs`). Put them in `game_files/`. See [disc-image.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/formats/disc-image.md).
