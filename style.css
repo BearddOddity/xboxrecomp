@@ -221,3 +221,5 @@ a { transition: color .15s, text-shadow .15s; }
 .index-item small { display: block; color: var(--muted); font-size: 14px; line-height: 1.45; }
 .index-item i { font: 700 12px var(--mono); font-style: normal; color: var(--muted); margin-top: 4px; }
 @media (max-width: 900px) { .index-grid { grid-template-columns: 1fr; } }
+/* guide index has no sidebar (it already lists every page) */
+body.no-side .sidebar, body.no-side .menu-btn, body.no-side .scrim { display: none !important; }

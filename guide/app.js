@@ -214,6 +214,7 @@ async function route() {
   const changed = page !== current || !$('#content').innerHTML;
   current = page || 'Home';
   document.body.classList.remove('nav-open');
+  document.body.classList.toggle('no-side', current === 'Home'); // the index is its own map: no sidebar
   $('#scrim').hidden = true;
   if (changed) {
     $('#content').innerHTML = '<p class="loading">Loading…</p>';
