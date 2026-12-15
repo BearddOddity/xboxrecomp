@@ -1,0 +1,96 @@
+# Styled website for the xboxrecomp wiki.
+# Build: python3 site/build.py && mkdocs build -f site/mkdocs.yml   (output: site/_build)
+site_name: xboxrecomp wiki
+site_description: Recompile an original Xbox game into a native PC program. A newcomer-friendly guide.
+site_url: https://bearddoddity.github.io/xboxrecomp/
+repo_url: https://github.com/sp00nznet/xboxrecomp
+repo_name: sp00nznet/xboxrecomp
+edit_uri: ""
+docs_dir: docs
+site_dir: _build
+
+theme:
+  name: material
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  icon:
+    repo: material/github
+  font:
+    text: Atkinson Hyperlegible
+    code: JetBrains Mono
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+
+extra_css:
+  - assets/site.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+extra:
+  generator: false
+  social:
+    - icon: fontawesome/brands/discord
+      link: https://discord.gg/CRpzGWZFcu
+      name: sp00nznet recomp Discord
+    - icon: fontawesome/brands/github
+      link: https://github.com/sp00nznet/xboxrecomp
+      name: xboxrecomp on GitHub
+
+copyright: Community guide. Use games you own. Never share game files.
+
+nav:
+  - Home: index.md
+  - Start:
+      - Is This For Me?: Is-This-For-Me.md
+      - Set-Up-Your-PC.md
+      - Your First Run: Your-First-Run.md
+      - Game-Repo-Workflow.md
+      - Getting-Started.md
+  - When things break:
+      - Common Issues: Common-Issues.md
+      - Debugging.md
+      - Road-to-the-Title-Screen.md
+      - Asking-for-Help.md
+  - Learn:
+      - How-It-Works.md
+      - Choosing-a-Game.md
+      - Environment Variables: Environment-Variables.md
+      - Tools.md
+      - xboxrecomp-cli and game.toml: xboxrecomp-CLI.md
+      - Glossary.md
+      - FAQ.md
+  - Help out:
+      - Contributing.md
