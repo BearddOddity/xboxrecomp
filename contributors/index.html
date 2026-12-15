@@ -6,7 +6,7 @@
 <title>Contributors · xboxrecomp</title>
 <meta name="description" content="Everyone who has helped xboxrecomp: code, fixes, testing and bug reports.">
 <link rel="icon" type="image/svg+xml" href="../icon.svg">
-<link rel="stylesheet" href="../style.css?v=202612150937">
+<link rel="stylesheet" href="../style.css?v=202612150945">
 <style>
   main { max-width: 1100px; margin: 0 auto; }
   .page-head { margin: 10px 0 30px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 20px; }
@@ -93,17 +93,13 @@
     <div><a class="btn btn-primary" href="../guide/#/Contributing">How to contribute</a><a class="btn btn-ghost" href="https://discord.gg/CRpzGWZFcu">Discord</a></div>
   </section>
 
-  <footer class="foot">
-    <p>Missing someone, or a line is wrong? Open a PR against <a href="https://github.com/sp00nznet/xboxrecomp/blob/main/CONTRIBUTORS.md">CONTRIBUTORS.md</a>.</p>
-  </footer>
+  <p class="updated" style="margin-top:20px">Missing someone, or a line is wrong? Open a PR against <a href="https://github.com/sp00nznet/xboxrecomp/blob/main/CONTRIBUTORS.md">CONTRIBUTORS.md</a>.</p>
 </main>
+<footer class="site-foot" id="site-foot"></footer>
 
+<script src="../site.js?v=202612150945"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script>
-document.getElementById('themeBtn').onclick = () => {
-  const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = t; localStorage.setItem('theme', t);
-};
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 marked.use({ renderer: { html: h => esc(typeof h === 'string' ? h : h.text) } }); // no raw HTML from the file
 

@@ -5,9 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>xboxrecomp</title>
 <meta name="description" content="xboxrecomp turns original Xbox games into native programs for Windows, Linux and macOS. No emulation. Unofficial fan project.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="xboxrecomp">
+<meta property="og:title" content="xboxrecomp: original Xbox games, running natively">
+<meta property="og:description" content="Unofficial fan project. Turns an original Xbox game's default.xbe into C, then into a native program for Windows, Linux or macOS. No emulator.">
+<meta property="og:url" content="https://bearddoddity.github.io/xboxrecomp/">
+<meta property="og:image" content="https://bearddoddity.github.io/xboxrecomp/social-card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0a0b0a">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
 <!-- ponytail: shares the wiki's stylesheet; only home-only bits below -->
-<link rel="stylesheet" href="style.css?v=202612150937">
+<link rel="stylesheet" href="style.css?v=202612150945">
 <style>
   main { max-width: 1100px; margin: 0 auto; }
   .hero { grid-template-columns: 1.05fr 1fr; align-items: start; margin-top: 10px; }
@@ -112,17 +120,10 @@
     <p>Xbox and the Xbox logo are trademarks of Microsoft. Thanks to <a href="https://www.xbox.com/">Xbox</a> for the console these games were made for.<br>xboxrecomp is a fan project. It is not made by, affiliated with, or endorsed by Microsoft or Xbox. You must own the games you recompile.</p>
   </section>
 
-  <footer class="foot">
-    <p>Toolkit by sp00nznet and contributors · <a href="https://github.com/sp00nznet/xboxrecomp/blob/main/LICENSE">License</a></p>
-    <nav><a href="contributors/">Contributors</a><a href="guide/#/FAQ">FAQ</a><a href="guide/#/Common-Issues">Common issues</a><a href="https://discord.gg/CRpzGWZFcu">Discord</a></nav>
-  </footer>
 </main>
+<footer class="site-foot" id="site-foot"></footer>
 
 <script>
-document.getElementById('themeBtn').onclick = () => {
-  const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = t; localStorage.setItem('theme', t);
-};
 
 // Live info from upstream main. Unauthenticated API = 60 calls/hour per visitor,
 // so cache for 15 min. ponytail: no token, no build step; static values stay if the API fails.
@@ -175,5 +176,6 @@ get('').then(r => {
   s.querySelector('b').textContent = Intl.NumberFormat('en', { notation: 'compact' }).format(r.stargazers_count); s.hidden = false;
 }).catch(() => {});
 </script>
+<script src="site.js?v=202612150945"></script>
 </body>
 </html>

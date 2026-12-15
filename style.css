@@ -223,3 +223,32 @@ a { transition: color .15s, text-shadow .15s; }
 @media (max-width: 900px) { .index-grid { grid-template-columns: 1fr; } }
 /* wiki index has no sidebar (it already lists every page) */
 body.no-side .sidebar, body.no-side .menu-btn, body.no-side .scrim { display: none !important; }
+
+/* site footer (every page, filled in by site.js) */
+.site-foot { max-width: 1100px; margin: 56px auto 0; padding: 28px 0 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+.sf-top { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 28px; }
+.sf-brand { display: flex; gap: 14px; align-items: flex-start; }
+.sf-brand b { display: block; color: var(--text); font-size: 16px; }
+.sf-brand small { display: block; max-width: 360px; line-height: 1.5; }
+.site-foot h4 { margin: 0 0 8px; font: 700 12px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text); }
+.site-foot nav a { display: block; padding: 2px 0; color: var(--muted); }
+.site-foot nav a:hover { color: var(--accent); text-shadow: var(--glow); text-decoration: none; }
+.sf-bottom { margin: 24px 0 0; padding-top: 14px; border-top: 1px dashed var(--line); font: 12px/1.6 var(--mono); }
+@media (max-width: 700px) { .sf-top { grid-template-columns: 1fr 1fr; } .sf-brand { grid-column: 1 / -1; } }
+
+/* doc pages: license, legal, privacy */
+.doc-page { max-width: 880px; margin: 0 auto; }
+.doc-page .content { max-width: none; }
+.doc-page .content h1 { text-transform: uppercase; letter-spacing: .03em; }
+.doc-page .lead { font-size: 18px; color: var(--muted); margin: 0 0 24px; }
+.doc-page .lead b { color: var(--text); }
+.cards3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 0 0 10px; }
+.scard { padding: 16px 18px; border: 1px solid var(--line); background: var(--bg-2);
+  clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
+.scard h3 { margin: 0 0 8px; font-size: 14px; text-transform: uppercase; letter-spacing: .1em; color: var(--accent); }
+.scard.warn h3 { color: var(--accent-2); }
+.scard ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 14.5px; }
+.scard li { margin: 4px 0; }
+.updated { font: 700 12px var(--mono); letter-spacing: .08em; color: var(--muted); }
+.doc-page .content table { margin: 14px 0; border: 1px solid var(--line); }
+@media (max-width: 800px) { .cards3 { grid-template-columns: 1fr; } }
