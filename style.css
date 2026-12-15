@@ -253,3 +253,8 @@ body.no-side .sidebar, body.no-side .menu-btn, body.no-side .scrim { display: no
 .doc-page .content table { margin: 14px 0; border: 1px solid var(--line); }
 @media (max-width: 800px) { .cards3 { grid-template-columns: 1fr; } }
 .sf-brand small.sf-maint { margin-top: 8px; }
+
+/* One site: same nav on every page, current page lit */
+.topnav a[aria-current="page"] { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.topnav a { white-space: nowrap; }
+@media (max-width: 700px) { .topnav { gap: 10px; font-size: 12px; min-width: 0; overflow-x: auto; scrollbar-width: none; } }

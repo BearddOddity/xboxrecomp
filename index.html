@@ -15,7 +15,7 @@
 <meta name="theme-color" content="#0a0b0a">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
 <!-- ponytail: shares the wiki's stylesheet; only home-only bits below -->
-<link rel="stylesheet" href="style.css?v=202612151017">
+<link rel="stylesheet" href="style.css?v=202612151021">
 <style>
   main { max-width: 1100px; margin: 0 auto; }
   .hero { grid-template-columns: 1.05fr 1fr; align-items: start; margin-top: 10px; }
@@ -181,7 +181,7 @@ get('').then(r => {
   s.querySelector('b').textContent = Intl.NumberFormat('en', { notation: 'compact' }).format(r.stargazers_count); s.hidden = false;
 }).catch(() => {});
 </script>
-<script src="site.js?v=202612151017"></script>
+<script src="site.js?v=202612151021"></script>
 <script>
 loadGames().then(gs => {
   const play = gs.filter(g => g.level === 'complete' || g.level === 'playable').length, faces = document.getElementById('gameFaces');
