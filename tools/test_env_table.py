@@ -20,7 +20,8 @@ def test_every_documented_switch_gets_a_line():
     rows = [l for l in doc.splitlines() if l.startswith("| `RECOMP_")]
     first = {re.match(r"\| `(RECOMP_[A-Z0-9_]+)", r).group(1) for r in rows}
     lines = set(re.findall(r"^#?(RECOMP_[A-Z0-9_]+)=", _rendered(), re.M))
-    assert first <= lines
+    assert first - env_table.NOT_IN_FILE <= lines
+    assert not lines & env_table.NOT_IN_FILE
     assert len(lines) >= 120
 
 

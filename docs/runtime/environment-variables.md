@@ -25,6 +25,10 @@ A game repo keeps the switches its title needs in `recomp.env`, one `KEY=VALUE` 
 
 The file belongs to the game, never to the toolkit: what one title needs stays in that title's repo.
 
+| Variable | Default | What it does | Where |
+|---|---|---|---|
+| `RECOMP_ENV_FILE=<path>` | `recomp.env` beside the `.exe` | Reads the switches from this file instead. Set it in the shell: inside a switch file it has no effect. | `recomp_env.c` |
+
 ## Bring-up and diagnostics
 
 Start here when a title does not run. See [Step 6: Iterative Debugging](../pipeline/06-debugging.md) for the workflow these belong to.

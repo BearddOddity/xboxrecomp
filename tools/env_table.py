@@ -28,6 +28,8 @@ DOC = os.path.join(REPO_ROOT, "docs", "runtime", "environment-variables.md")
 # On in a new game's file: the same for every title, and without it a
 # double-clicked exe opens no window at all (wiki: Common Issues, first run).
 ON_BY_DEFAULT = {"RECOMP_FB_WINDOW": "1"}
+# Read before the file is, so it means nothing inside one.
+NOT_IN_FILE = {"RECOMP_ENV_FILE"}
 
 HEADER = """\
 # recomp.env: runtime switches for this game.
@@ -89,15 +91,17 @@ def render(doc_text):
     seen = set()
     last_section = None
     for section, names, default, what in parse_doc(doc_text):
+        # A switch with two documented values (RECOMP_CS_MODE) gets a line each.
+        names = [n for n in names if n[0] not in NOT_IN_FILE and n not in seen]
+        if not names:
+            continue
         if section != last_section:
             out.append("\n# ---- %s ----\n" % section)
             last_section = section
         out.extend("# %s\n" % w for w in textwrap.wrap(
             "%s (default: %s)" % (what, default), 74))
         for name, example in names:
-            if name in seen:
-                continue
-            seen.add(name)
+            seen.add((name, example))
             if name in ON_BY_DEFAULT:
                 out.append("%s=%s\n" % (name, ON_BY_DEFAULT[name]))
             else:
