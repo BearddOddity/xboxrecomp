@@ -26,7 +26,7 @@ Still stuck? Check [[Debugging]] for the method, or ask in the [Discord](https:/
 | Symptom | Cause | Fix |
 |---|---|---|
 | `'py' is not recognized` | No Windows Python Launcher (Microsoft Store Python, Linux, macOS) | Use `python` (Store) or `python3` (Linux/macOS) in place of `py -3` |
-| `ModuleNotFoundError: capstone` | Capstone not installed | `pip install capstone` |
+| `ModuleNotFoundError: capstone` | Capstone not installed, or installed into a different Python. Plain `pip` can belong to another Python than `py -3` | `py -3 -m pip install capstone` (installs into the Python the tools run on) |
 | `No module named tools` (or `tools.seed_from_log`, …) | Running from the wrong folder, e.g. your game folder | Run every `py -3 -m tools.…` command from the **xboxrecomp root**. Pass your game's files (log, XBE, JSON) as paths; they can live anywhere |
 | Linux/macOS build can't find SDL2 or epoxy | Build deps missing | Linux: `bash tools/linux/install_deps.sh` · macOS: `bash tools/macos/setup.sh` |
 | `bash: buildReleasemy_game.exe: command not found` | Windows path (`\`) typed in Git Bash. `\` is an escape there, so the path became one word. The game never ran | In Bash use `/` and `./`: `cd build/Release && ./my_game.exe 2> stderr.txt`. Or use PowerShell 7 / cmd. See [Which shell](#which-shell-should-i-use) |
@@ -76,6 +76,8 @@ Still stuck? Check [[Debugging]] for the method, or ask in the [Discord](https:/
 | `warning C4717: recursive on all control paths` | A no-return call swallowed the next function (often the CRT thread start) | Seed the swallowed function and re-run disasm. See [no-return call](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/pipeline/02-disassembly.md#a-no-return-call-swallows-the-next-function) |
 | Only `.obj` files in a `*.dir` folder (e.g. `xbox_kernel.dir`) | That's CMake/MSBuild's temp build folder: one `.obj` per `.c`, later packed into a `.lib` | **Normal.** Source is still in `src/`. Edit there. The `.dir` folder can be deleted; the next build remakes it |
 | Build very slow / huge objects | Normal: millions of lines of C | Use Release. Template already sets `/bigobj` |
+| Build uses one CPU core | MSVC compiles one file at a time without `/MP`. `cmake --build --parallel` only runs separate projects side by side | Add `/MP` next to `/bigobj` in your game's `CMakeLists.txt` |
+| Everything compiles in minutes, then one `recomp_NNNN.c` takes hours | One generated function the MSVC optimiser chokes on | Re-run `tools.recomp` with `--split-functions 1000`: it cuts huge functions into chunks that compile in seconds (ten games built in 1–4 min, see [function splitting](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/technical/function-splitting.md)). Marvel Nemesis without it: one file took 2.5 h |
 
 ---
 
@@ -136,7 +138,8 @@ RECOMP_FB_WINDOW=1 RECOMP_WATCHDOG_SECS=10 ./my_game.exe 2> stderr.txt
 |---|---|---|
 | Window frozen, CPU at 100% | Spin-wait on a GPU register that's always 0 | Find the wait with `RECOMP_WATCHDOG_SECS=10`; stub it in `recomp_manual.c` |
 | **Runs, never draws a frame** | A startup probe failed (often audio) and the game skipped its whole init | Try `RECOMP_AC97_READY=1`. Then `RECOMP_NV2A_TRACE=1`, `RECOMP_PB_EXEC=1`. See [never draws](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/pipeline/06-debugging.md#runs-never-draws-a-frame) |
-| Thread stuck waiting | A wait that never returns | `RECOMP_WAIT_LOG=1` names the handle. Find what should signal it |
+| Thread stuck waiting | A wait that never returns | `RECOMP_WAIT_LOG=1` names the handle of a wait that lasted 500 ms or more, **once it returns**. A wait that never returns prints nothing: use the watchdog's `esp` and the `GS` stack dump instead |
+| Watchdog `esp` never moves, return addresses are in the `D3D` section, a register holds `0x8000xxxx` | *Likely:* D3D is polling GPU memory for a fence or semaphore the emulated GPU never writes | Not fixed by `RECOMP_PB_EXEC` alone on Marvel Nemesis (XDK 5849). Find the poll loop in the generated C and what writes that address |
 | `Present` never returns (D3D8 3925) | Flip uses a software interrupt | `RECOMP_PGRAPH_TRAP=1` (Windows) |
 | Waits at boot for network | Fake cable "plugged in", no network card | `RECOMP_ETH_LINK=0` |
 | Stall far from the cause | Code hit an unresolved stub | `RECOMP_STUB_LOG=1` shows each stub the first time it runs |
