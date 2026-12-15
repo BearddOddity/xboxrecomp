@@ -6,7 +6,7 @@
 
 ## The fix loop
 
-1. **Run** the game. Save stderr: `mygame.exe 2>stderr.txt`
+1. **Run** the game from its folder, in a terminal. Save stderr: `.\mygame.exe 2> stderr.txt` (see [first run command](Common-Issues#first-run-command)). Use PowerShell 7 or cmd, not Windows PowerShell 5.1: its logs are UTF-16 and the tools can't read them.
 2. **Read stderr.** Look for `[ICALL]`, `[KERNEL]`, `SKIP-READ`, crash dumps.
 3. **Was it an indirect call to garbage?** Check the ICALL trace. Yes → find the bad vtable or missing function.
 4. **No?** Check the crash address against the [cheat sheet](Common-Issues#7-crash-address-cheat-sheet).
@@ -18,6 +18,24 @@
    - Initialize the missing global (if the root cause is clear)
    - Override the whole function
 8. **Rebuild. Repeat.**
+
+## The ICALL fix loop
+
+Lots of `[ICALL] Failed to resolve VA 0x…`? The disassembler missed those functions. Fix them **before** chasing any crash that follows; skipped init calls cause later garbage pointers.
+
+1. **Sort the addresses.** Match each one to the XBE section table at the top of stderr. All in library sections (`DSOUND`, `D3D`, `XPP`…)? Disasm probably ran with `--text-only`.
+2. **Re-run disasm** without `--text-only` (or name the sections in `--extra-sections`).
+3. **Turn the log into seeds** (from the xboxrecomp clone):
+   ```
+   py -3 -m tools.seed_from_log path\to\stderr.txt game_files\default.xbe --functions tools\disasm\output\functions.json --seeds game_files\seed_functions.json --dry-run
+   ```
+   Looks right? Drop `--dry-run`.
+4. **Re-run disasm** with `--seed-functions game_files\seed_functions.json`. Then lift, build, run.
+5. **Repeat.** New ICALL addresses each round = progress.
+
+Faster: build with `RECOMP_ICALL_FEEDBACK` to record every indirect target in one run. See [Target Feedback](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/technical/indirect-calls.md#target-feedback-measure-instead-of-guess).
+
+Addresses 11 bytes apart, or not aligned? Probably small functions packed back to back. Confirm in Ghidra. See [Functions the Detector Misses](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/pipeline/02-disassembly.md#functions-the-detector-misses).
 
 ## Your tools
 
