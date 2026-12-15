@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>xboxrecomp</title>
 <meta name="description" content="xboxrecomp turns original Xbox games into native programs for Windows, Linux and macOS. No emulation.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2314b88a'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='16' font-weight='700' text-anchor='middle' fill='%23fff'%3E%7B%7D%3C/text%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
 <!-- ponytail: same stylesheet as the wiki site (gh-pages/style.css); only home-only bits below -->
 <link rel="stylesheet" href="style.css">
 <style>
@@ -20,6 +20,7 @@
   .why b { color: var(--accent); }
   .why p { margin: 4px 0 0; color: var(--muted); font-size: 15px; }
   .foot { max-width: 1040px; }
+  .brand-icon { display: block; border-radius: 9px; }
   .hero p.era { font-size: 15px; margin-top: -8px; }
   .hero p.era b { color: var(--accent-2); }
   .credit { max-width: 1040px; margin: 0 auto; display: flex; gap: 24px; align-items: center; padding: 20px 22px;
@@ -28,15 +29,43 @@
   .credit p { margin: 0; color: var(--muted); font-size: 14.5px; }
   @media (max-width: 700px) { .credit { flex-direction: column; align-items: flex-start; } }
   @media (max-width: 700px) { .nav a:not(.keep) { display: none; } }
+  /* ---- Xbox 2001 look: matte black, one acid green, chamfered edges, wide caps, contained glow ---- */
+  [data-theme="dark"] { --bg: #0a0b0a; --bg-2: #121412; --bg-3: #1a1d1a; --line: #262a26; --text: #e8ece6; --muted: #8f978c;
+    --code-bg: #050605; --accent: #9bd42a; --accent-soft: rgba(155,212,42,.12); --glow: 0 0 18px rgba(155,212,42,.45); }
+  [data-theme="light"] { --accent: #4a8500; --accent-soft: rgba(74,133,0,.10); --glow: none; }
+  :root { --radius: 4px; --cut: 12px; }
+  body { background-image: radial-gradient(rgba(255,255,255,.035) 1px, transparent 1px); background-size: 6px 6px; } /* grille */
+  .hero h1, .section-title, .step h3, .why b, .card b, .btn, .tag, .nav a { text-transform: uppercase; letter-spacing: .08em; }
+  .hero h1 { letter-spacing: .02em; }
+  .hero h1 span { text-shadow: var(--glow); }
+  .section-title { font-size: 18px; letter-spacing: .14em; }
+  .section-title::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 12px; background: var(--accent); box-shadow: var(--glow); }
+  .step, .card, .why div, .credit, .ascii, .btn { border-radius: 0;
+    clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
+  .btn { font-size: 14px; }
+  .btn-primary { background: var(--accent); color: #0a0b0a; box-shadow: var(--glow); }
+  .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+  .step:hover, .card:hover, .why div:hover { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 24px var(--accent-soft); }
+  .step .ico, .tag { border-radius: 0; }
+  .ascii { text-shadow: var(--glow); }
+  .card b, .why b { font-size: 14px; }
+  /* links: green signal, glow on hover */
+  a { transition: color .15s, text-shadow .15s; }
+  .credit a, .foot a, main p a { border-bottom: 1px solid var(--accent); }
+  .credit a:hover, .foot a:hover, main p a:hover, .nav a:hover { color: var(--accent); text-decoration: none; text-shadow: var(--glow); }
+  .credit a:has(img) { border: 0; }
+  .unofficial { padding: 3px 8px; font: 700 11px var(--mono); letter-spacing: .12em; color: var(--muted); border: 1px solid var(--line); }
+  .brand-icon { border-radius: 0; }
 </style>
 <script>document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
 </head>
 <body>
 <header class="topbar">
   <a class="brand" href="#">
-    <span class="brand-mark" aria-hidden="true">{ }</span>
+    <img class="brand-icon" src="icon.svg" alt="" width="32" height="32">
     <span>xboxrecomp</span>
   </a>
+  <span class="unofficial" title="Fan project. Not made by or affiliated with Microsoft or Xbox.">UNOFFICIAL FAN PROJECT</span>
   <nav class="nav" aria-label="Main">
     <a href="#why">Why</a>
     <a href="#start">Get started</a>
