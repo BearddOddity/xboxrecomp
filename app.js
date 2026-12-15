@@ -51,7 +51,7 @@ const cssify = svg => svg.replace(/<[a-z][^>]*>/g, tag => {
 const HERO_ART = cssify(`
 <svg class="art" viewBox="0 0 520 300" role="img" aria-label="An Xbox disc becomes C code, which becomes a native program">
   <defs>
-    <linearGradient id="g1" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="#0b7d5e"/></linearGradient>
+    <linearGradient id="g1" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="#4a7a10"/></linearGradient>
     <linearGradient id="g2" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--bg-3)"/><stop offset="1" stop-color="var(--bg-2)"/></linearGradient>
   </defs>
   <circle cx="260" cy="150" r="140" fill="var(--accent)" opacity=".06"/>
@@ -94,11 +94,11 @@ function pipelineSvg() {
   const w = 96, gap = 14;
   const boxes = steps.map(([t, s], i) => {
     const x = i * (w + gap), last = i === steps.length - 1, first = i === 0;
-    const fill = last ? 'var(--accent)' : 'var(--bg-2)', col = last ? '#fff' : 'var(--text)';
+    const fill = last ? 'var(--accent)' : 'var(--bg-2)', col = last ? 'var(--on-accent)' : 'var(--text)';
     return `<g transform="translate(${x} 10)">
       <rect width="${w}" height="64" rx="12" fill="${fill}" stroke="${first || last ? 'var(--accent)' : 'var(--line)'}" stroke-width="2"/>
       <text x="${w / 2}" y="30" text-anchor="middle" font-family="var(--font)" font-weight="700" font-size="16" fill="${col}">${t}</text>
-      <text x="${w / 2}" y="50" text-anchor="middle" font-family="var(--mono)" font-size="11" fill="${last ? '#fff' : 'var(--muted)'}">${s}</text>
+      <text x="${w / 2}" y="50" text-anchor="middle" font-family="var(--mono)" font-size="11" fill="${last ? 'var(--on-accent)' : 'var(--muted)'}">${s}</text>
       ${last ? '' : `<path d="M${w + 3} 32h${gap - 6}" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round"/>`}
     </g>`;
   }).join('');
