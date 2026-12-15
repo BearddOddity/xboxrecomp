@@ -130,7 +130,7 @@ const wikiLinks = md => md.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, a, b
 
 async function load(page) {
   if (!(page in cache)) {
-    const r = await fetch(`pages/${page}.md`);
+    const r = await fetch(`pages/${page}.md`, { cache: 'no-cache' });
     cache[page] = r.ok ? await r.text() : null;
   }
   return cache[page];
