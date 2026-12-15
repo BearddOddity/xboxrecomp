@@ -10,7 +10,7 @@
 <meta property="og:image" content="https://bearddoddity.github.io/xboxrecomp/social-card.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="../icon.svg">
-<link rel="stylesheet" href="../style.css?v=202612151005">
+<link rel="stylesheet" href="../style.css?v=202612151012">
 <style>
   main { max-width: 1100px; margin: 0 auto; }
   .page-head { margin: 10px 0 18px; }
@@ -73,10 +73,26 @@
   .key .st { margin-bottom: 8px; }
 
   /* Add your game */
-  .add { margin-top: 54px; padding: 26px; border: 1px solid var(--accent); background: var(--accent-soft);
+  /* Native <dialog>: Esc, focus trap and backdrop come free. */
+  dialog.add { width: min(1060px, 94vw); max-height: 92vh; padding: 0; overflow: auto; border: 1px solid var(--accent); color: var(--text);
+    background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg); box-shadow: 0 0 0 1px var(--accent), 0 24px 80px rgba(0,0,0,.6), var(--glow);
     clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
-  .add > h2 { margin: 0 0 6px; text-transform: uppercase; letter-spacing: .06em; }
-  .add > p { margin: 0 0 22px; color: var(--muted); max-width: 680px; }
+  dialog.add::backdrop { background: rgba(0, 0, 0, .65); backdrop-filter: blur(3px); }
+  html:has(dialog.add[open]) { overflow: hidden; }
+  .add-in { padding: 26px; }
+  .add-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
+  .add-head h2 { margin: 0 0 6px; text-transform: uppercase; letter-spacing: .06em; }
+  .add-head p { margin: 0 0 22px; color: var(--muted); max-width: 680px; }
+  .x { flex: none; width: 40px; height: 40px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); font-size: 22px; line-height: 1; cursor: pointer; }
+  .x:hover { border-color: var(--accent); color: var(--accent); }
+  .cta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; margin-top: 44px; padding: 22px 24px;
+    border: 1px solid var(--accent); background: var(--accent-soft);
+    clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
+  .cta h3 { margin: 0 0 4px; text-transform: uppercase; letter-spacing: .08em; }
+  .cta p { margin: 0; color: var(--muted); }
+  .cta .btn { margin: 0; }
+  .head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 8px 16px; margin-bottom: 14px; }
+  .head-row .btn { margin: 0 0 6px; }
   .add-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 26px; align-items: start; }
   fieldset { margin: 0 0 18px; padding: 18px; border: 1px solid var(--line); background: var(--bg-2); }
   legend { padding: 0 8px; font: 700 13px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
@@ -102,7 +118,7 @@
   .levels small { grid-column: 2; color: var(--muted); font-size: 13.5px; }
   .levels .st { grid-row: span 2; justify-self: start; width: 132px; justify-content: space-between; }
   .sub { margin: 6px 0 8px; font: 700 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-  .send { position: sticky; top: 84px; }
+  .send { position: sticky; top: 10px; }
   .send > h3 { margin: 0 0 10px; font: 700 13px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
   .send .game { background: var(--bg-2); margin-bottom: 16px; }
   .send .btn { margin: 0 8px 8px 0; }
@@ -134,7 +150,7 @@
 
 <main>
   <section class="page-head">
-    <h1>Games built with <span>xboxrecomp.</span></h1>
+    <div class="head-row"><h1>Games built with <span>xboxrecomp.</span></h1><button class="btn btn-primary" type="button" data-add>+ Add your game</button></div>
     <p>Ports made with the toolkit by sp00nz and the community. Best-working first. The list comes live from the project <a href="https://github.com/sp00nznet/xboxrecomp#projects-using-this-toolkit">README</a>, and each card shows when that port last changed on GitHub. Statuses were checked against each port's own README; a yellow flag means the port changed since.</p>
   </section>
 
@@ -155,9 +171,18 @@
   <h2 class="section-title" style="margin-top:40px">What each status means</h2>
   <div class="key" id="key"></div>
 
-  <section class="add" id="submit">
-    <h2>Add your game</h2>
-    <p>Made a port with xboxrecomp? List it so new users can find it. Fill in the boxes, check the preview, then press <b>Send for review</b>. It takes about 3 minutes.</p>
+  <section class="cta">
+    <div><h3>Made a port?</h3><p>List it so new users can find it. It takes about 3 minutes.</p></div>
+    <button class="btn btn-primary" type="button" data-add>+ Add your game</button>
+  </section>
+
+  <dialog class="add" id="submit" aria-labelledby="addTitle">
+   <div class="add-in">
+    <div class="add-head">
+      <div><h2 id="addTitle">Add your game</h2>
+      <p>Made a port with xboxrecomp? List it so new users can find it. Fill in the boxes, check the preview, then press <b>Send for review</b>. It takes about 3 minutes.</p></div>
+      <button class="x" type="button" id="addClose" aria-label="Close">×</button>
+    </div>
     <div class="add-grid">
       <form id="f" autocomplete="off" novalidate>
         <fieldset>
@@ -219,11 +244,12 @@
         <p class="fine">Your repo must not contain game files. Stuck? Ask in <a href="https://discord.gg/CRpzGWZFcu">Discord</a>.</p>
       </div>
     </div>
-  </section>
+   </div>
+  </dialog>
 </main>
 <footer class="site-foot" id="site-foot"></footer>
 
-<script src="../site.js?v=202612151005"></script>
+<script src="../site.js?v=202612151012"></script>
 <script>
 const LEVELS = [
   ['complete', 'Complete', 'The whole game works, start to finish. Few bugs.'],
@@ -385,6 +411,13 @@ _Sent from the [xboxrecomp Games page](https://bearddoddity.github.io/xboxrecomp
   send.href = 'https://github.com/sp00nznet/xboxrecomp/issues/new?title=' + encodeURIComponent(`Add game: ${g.game} (${NAME[level]})`) + '&body=' + encodeURIComponent(body);
 }
 f.addEventListener('input', update); f.addEventListener('change', update); update();
+
+const dlg = document.getElementById('submit');
+const openAdd = () => { dlg.showModal(); f.elements.game.focus(); };
+document.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', openAdd));
+document.getElementById('addClose').addEventListener('click', () => dlg.close());
+dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); }); // click on the backdrop
+if (location.hash === '#submit') openAdd(); // old links to the section still work
 
 document.getElementById('copy').addEventListener('click', async e => {
   const out = document.getElementById('row');
