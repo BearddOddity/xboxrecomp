@@ -20,6 +20,13 @@
   .why b { color: var(--accent); }
   .why p { margin: 4px 0 0; color: var(--muted); font-size: 15px; }
   .foot { max-width: 1040px; }
+  .hero p.era { font-size: 15px; margin-top: -8px; }
+  .hero p.era b { color: var(--accent-2); }
+  .credit { max-width: 1040px; margin: 0 auto; display: flex; gap: 24px; align-items: center; padding: 20px 22px;
+    border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-2); }
+  .credit img { display: block; height: auto; }
+  .credit p { margin: 0; color: var(--muted); font-size: 14.5px; }
+  @media (max-width: 700px) { .credit { flex-direction: column; align-items: flex-start; } }
   @media (max-width: 700px) { .nav a:not(.keep) { display: none; } }
 </style>
 <script>document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
@@ -47,7 +54,8 @@
     <div>
       <span class="tag">v0.19.0 "Out of Turn" · Dec 2026</span>
       <h1>Original Xbox games, <span>running natively.</span></h1>
-      <p>xboxrecomp turns an Xbox game's <code>default.xbe</code> into C code, then into a real program for Windows, Linux or macOS. No emulator. No interpreter.</p>
+      <p>xboxrecomp turns an original Xbox game's <code>default.xbe</code> into C code, then into a real program for Windows, Linux or macOS. No emulator. No interpreter.</p>
+      <p class="era"><b>Works only with original Xbox games from 2001–2006.</b> Not Xbox 360, One or Series.</p>
       <a class="btn btn-primary" href="https://bearddoddity.github.io/xboxrecomp/#/Getting-Started">Get started</a>
       <a class="btn btn-ghost" href="https://github.com/sp00nznet/xboxrecomp">View on GitHub</a>
       <a class="btn btn-ghost" href="https://discord.gg/CRpzGWZFcu">Discord</a>
@@ -109,6 +117,11 @@
     <a class="card" href="https://bearddoddity.github.io/xboxrecomp/#/Contributing"><svg viewBox="0 0 24 24"><path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/></svg><span><b>Contributing</b><small>Fork, link, opt in</small></span></a>
     <a class="card" href="https://bearddoddity.github.io/xboxrecomp/#/FAQ"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4M12 17h.01"/></svg><span><b>FAQ</b><small>Short answers first</small></span></a>
   </div>
+
+  <section class="credit">
+    <a href="https://www.xbox.com/" aria-label="Xbox official website"><img src="xbox-logo.png" alt="Xbox logo" width="200"></a>
+    <p>Xbox and the Xbox logo are trademarks of Microsoft. Thanks to <a href="https://www.xbox.com/">Xbox</a> for the console these games were made for.<br>xboxrecomp is a fan project. It is not made by, affiliated with, or endorsed by Microsoft or Xbox.</p>
+  </section>
 
   <footer class="foot">
     <p>You must own the games you recompile. xboxrecomp ships no game code.</p>
