@@ -1,3 +1,6 @@
+// Folder this file is served from = site root, at any page depth.
+const SITE_ROOT = new URL('.', document.currentScript.src).href;
+
 // Shared by every page: theme button + site footer. Links are built from this file's own URL,
 // so the same footer works at any depth (/, /contributors/, /guide/, 404).
 (() => {
@@ -31,11 +34,16 @@ async function loadGames() {
     sec = ((await r.text()).split(/^## Projects Using This Toolkit/m)[1] || '').split(/^## /m)[0];
     try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), v: sec })); } catch {}
   }
+  // Our hand-checked levels (games/status.json) beat the README's three words. ponytail: static file, edited by a maintainer.
+  const checked = await fetch(SITE_ROOT + 'games/status.json').then(r => r.ok ? r.json() : {}).catch(() => ({}));
   const link = s => s.match(/\[([^\]]+)\]\((https:\/\/github\.com\/[^)\s]+)\)/) || [];
   return sec.split('\n').filter(l => /^\|/.test(l) && !/^\|\s*:?-/.test(l)).slice(1).map(l => {
     const [game, creator = '', repo = '', version = '', platforms = '', status = ''] = l.split('|').slice(1, -1).map(s => s.trim());
     const [, login = '', creatorUrl] = link(creator), [, repoName, repoUrl] = link(repo);
-    return { game, login: login.replace(/^@/, ''), creatorUrl, repoName, repoUrl, version, platforms, status };
+    const c = checked[(repoName || '').toLowerCase()] || {};
+    const level = c.level || { playable: 'playable', booting: 'booting', early: 'early' }[status.toLowerCase()] || 'early';
+    return { game, login: login.replace(/^@/, ''), creatorUrl, repoName, repoUrl, version, platforms, status, level,
+      summary: c.summary || '', checked: c.checked || '', inactive: !!c.inactive };
   }).filter(g => g.game);
 }
 
