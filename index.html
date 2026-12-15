@@ -7,7 +7,7 @@
 <meta name="description" content="xboxrecomp turns original Xbox games into native programs for Windows, Linux and macOS. No emulation. Unofficial fan project.">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
 <!-- ponytail: shares the wiki's stylesheet; only home-only bits below -->
-<link rel="stylesheet" href="style.css?v=202612150934">
+<link rel="stylesheet" href="style.css?v=202612150937">
 <style>
   main { max-width: 1100px; margin: 0 auto; }
   .hero { grid-template-columns: 1.05fr 1fr; align-items: start; margin-top: 10px; }
@@ -34,6 +34,14 @@
   .log .wait { padding: 8px 16px; color: var(--muted); }
   .steps { grid-template-columns: repeat(3, 1fr); }
   .step p { font-size: 14.5px; }
+  .crew { display: flex; align-items: center; gap: 18px; padding: 16px 20px; margin: 0 0 16px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text);
+    clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
+  .crew:hover { border-color: var(--accent); text-decoration: none; box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 24px var(--accent-soft); }
+  .crew b { display: block; text-transform: uppercase; letter-spacing: .08em; font-size: 14px; }
+  .crew small { color: var(--accent); font: 700 12px var(--mono); letter-spacing: .06em; }
+  .crew-faces { display: flex; flex: none; }
+  .crew-faces img { width: 38px; height: 38px; margin-left: -8px; border: 2px solid var(--bg-2); background: var(--bg-3); }
+  .crew-faces img:first-child { margin-left: 0; }
   .credit { display: flex; gap: 24px; align-items: center; padding: 18px 22px; margin: 0 auto 10px;
     border: 1px solid var(--line); background: var(--bg-2); }
   .credit img { display: block; height: auto; }
@@ -94,6 +102,11 @@
     <a class="step" href="guide/#/Road-to-the-Title-Screen"><span class="num">03</span><h3>Build and run</h3><p>Compile into a native program.</p></a>
   </div>
 
+  <a class="crew" href="contributors/">
+    <span class="crew-faces" id="faces"></span>
+    <span><b>Built by the community</b><small id="crewText">Meet everyone who has helped →</small></span>
+  </a>
+
   <section class="credit">
     <a href="https://www.xbox.com/" aria-label="Xbox official website"><img src="xbox-logo.png" alt="Xbox logo" width="180"></a>
     <p>Xbox and the Xbox logo are trademarks of Microsoft. Thanks to <a href="https://www.xbox.com/">Xbox</a> for the console these games were made for.<br>xboxrecomp is a fan project. It is not made by, affiliated with, or endorsed by Microsoft or Xbox. You must own the games you recompile.</p>
@@ -101,7 +114,7 @@
 
   <footer class="foot">
     <p>Toolkit by sp00nznet and contributors · <a href="https://github.com/sp00nznet/xboxrecomp/blob/main/LICENSE">License</a></p>
-    <nav><a href="guide/#/FAQ">FAQ</a><a href="guide/#/Common-Issues">Common issues</a><a href="https://discord.gg/CRpzGWZFcu">Discord</a></nav>
+    <nav><a href="contributors/">Contributors</a><a href="guide/#/FAQ">FAQ</a><a href="guide/#/Common-Issues">Common issues</a><a href="https://discord.gg/CRpzGWZFcu">Discord</a></nav>
   </footer>
 </main>
 
@@ -147,6 +160,14 @@ get('/commits?sha=main&per_page=6').then(cs => {
 get('/releases/latest').then(r => {
   const a = document.getElementById('rel'); a.href = r.html_url;
   a.querySelector('b').textContent = r.tag_name; a.title = (r.name || r.tag_name) + ' · ' + ago(r.published_at);
+}).catch(() => {});
+
+get('/contributors?per_page=100').then(cs => {
+  const faces = document.getElementById('faces');
+  for (const c of cs.filter(c => c.type === 'User').slice(0, 10)) {
+    const img = el('img'); img.src = c.avatar_url + '&s=76'; img.alt = ''; img.title = c.login; img.loading = 'lazy'; faces.append(img);
+  }
+  document.getElementById('crewText').textContent = (cs.length >= 100 ? '100+' : cs.length) + ' people have sent code. Meet everyone →';
 }).catch(() => {});
 
 get('').then(r => {
