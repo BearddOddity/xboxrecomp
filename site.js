@@ -38,3 +38,26 @@ async function loadGames() {
     return { game, login: login.replace(/^@/, ''), creatorUrl, repoName, repoUrl, version, platforms, status };
   }).filter(g => g.game);
 }
+
+// Game covers come from xemu's Xbox Database (xdb), found by Xbox title ID.
+// Title ID: the port's own game.toml first (xboxrecomp-cli's [xbe] title_id), else this list.
+// ponytail: hand list for ports without a game.toml title_id (ids from redump/xdb); a port can add title_id to drop out of it.
+const TITLE_IDS = { '007: nightfire': '45410026', 'amped 2': '4d530041', 'blinx 2': '4d530065', 'blood wake': '4d530010',
+  'burnout 3': '4541005b', 'dead or alive xtreme beach volleyball': '54430007', 'def jam: fight for ny': '45410049',
+  'jet set radio future': '49470018', 'kung fu chaos': '4d530031', 'mortal kombat: deadly alliance': '4d57000c',
+  'ssx 3': '4541003c', 'ssx tricky': '45410004', 'wreckless': '4156000a' };
+const xdbCover = tid => { const n = parseInt(tid, 16);
+  return `https://raw.githubusercontent.com/xemu-project/xdb/master/titles/${String.fromCharCode(n >>> 24, (n >>> 16) & 255)}/${String(n & 0xffff).padStart(3, '0')}/cover_front_thumbnail.jpg`; };
+async function titleId(g) {
+  const key = 'gh:tid:' + g.repoUrl, hit = JSON.parse(localStorage.getItem(key) || 'null');
+  let tid = hit && Date.now() - hit.t < 864e5 ? hit.v : null;
+  if (tid == null && g.repoUrl) {
+    try {
+      const r = await fetch(g.repoUrl.replace('https://github.com/', 'https://raw.githubusercontent.com/') + '/HEAD/game.toml');
+      tid = r.ok ? ((await r.text()).match(/^\s*title_id\s*=\s*["']?(?:0x)?([0-9a-f]{8})\b/im) || [, ''])[1].toLowerCase() : '';
+      localStorage.setItem(key, JSON.stringify({ t: Date.now(), v: tid }));
+    } catch { tid = ''; }
+  }
+  const name = g.game.toLowerCase().replace(/^jsrf: /, '');
+  return tid || Object.entries(TITLE_IDS).find(([k]) => name.startsWith(k))?.[1] || '';
+}
