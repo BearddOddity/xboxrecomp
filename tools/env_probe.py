@@ -1,0 +1,216 @@
+"""Cycle runtime switches and lock in the ones that get a game further.
+
+Runs the game once as it is (twice, to see how much a run varies), then once
+more per candidate switch, each for a fixed time. A switch is kept when the
+run gets further than the best so far; later candidates are tried on top of
+the kept ones, so a switch that only helps after another one still shows.
+With --lock the kept switches are written into the game's recomp.env.
+
+"Further" is read from what every title's log has, in this order:
+  1. alive    seconds before it crashed or exited (capped at --secs)
+  2. flips    frames presented ([GPU] ... flips, with RECOMP_PB_EXEC)
+  3. files    distinct game files opened ([FILE] ... -> 0x00000000)
+  4. threads  guest threads started (PsCreateSystemThreadEx #N)
+A gain smaller than the two plain runs differ by counts as noise.
+
+Run it from the folder you run the game from (the one holding game/):
+
+    py -3 -m tools.env_probe build/Release/my_game.exe
+    py -3 -m tools.env_probe build/Release/my_game.exe --secs 60 --lock
+    py -3 -m tools.env_probe my_game.exe --only RECOMP_PB_EXEC=1,RECOMP_VBLANK=1
+
+Every run's log is kept in env_probe/ for a closer look. The candidates are
+the documented switches that each fix a class of titles; nothing here names a
+game. A switch already on in recomp.env is not tried again.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import os
+import re
+import subprocess
+import sys
+import time
+
+try:
+    from tools.logtext import read_log
+except ImportError:   # run as `py -3 tools/env_probe.py`
+    from logtext import read_log
+
+# Documented boot fixers (docs/runtime/environment-variables.md), GPU first:
+# PGRAPH_TRAP and VBLANK usually only matter once the pushbuffer executes.
+CANDIDATES = [
+    "RECOMP_PB_EXEC=1",
+    "RECOMP_VBLANK=1",
+    "RECOMP_PGRAPH_TRAP=1",
+    "RECOMP_AC97_READY=1",
+    "RECOMP_ETH_LINK=0",
+    "RECOMP_USB=1",
+    "RECOMP_TITLE_KEVENTS=1",
+    "RECOMP_DISPATCH_GATE=1",
+    "RECOMP_GUEST_LOCK=1",
+    "RECOMP_CS_MODE=single",
+    "RECOMP_CS_MODE=guest",
+    "RECOMP_HEAP_RECLAIM=1",
+    "RECOMP_EXT_VMA=1",
+    "RECOMP_CONTIG_AVOID_IMAGE=1",
+    "RECOMP_WIN_PLACEHOLDER=1",
+    "RECOMP_CPUID_NO_SIMD=1",
+    "RECOMP_FLIP_PACING=1",
+    "RECOMP_APU_SSL_ADVANCE=1",
+]
+
+METRICS = ("alive", "flips", "files", "threads")
+
+_FILE_OK = re.compile(r"\[FILE\] (.+?) \(disp \d+ opts .*?-> 0x00000000\s*$", re.M)
+_THREAD = re.compile(r"PsCreateSystemThreadEx #(\d+)")
+_FLIPS = re.compile(r"\[GPU\] [\d.]+ fps \((\d+) flips\)")
+_ACTIVE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(\S.*?)\s*$")
+
+
+def measure(log_text, alive, crashed):
+    """Progress numbers for one run's log."""
+    return {
+        "alive": int(alive),
+        "flips": max((int(n) for n in _FLIPS.findall(log_text)), default=0),
+        "files": len(set(_FILE_OK.findall(log_text))),
+        "threads": max((int(n) for n in _THREAD.findall(log_text)), default=0),
+        "crashed": crashed or "[CRASH]" in log_text,
+    }
+
+
+def further(new, best, noise):
+    """True when `new` got further than `best` by more than run-to-run noise.
+
+    Metrics are compared in METRICS order; the first one that differs by more
+    than its noise decides. A run that crashed never beats one that did not.
+    """
+    if new["crashed"] and not best["crashed"]:
+        return False
+    for key in METRICS:
+        gain = new[key] - best[key]
+        if abs(gain) > noise.get(key, 0):
+            return gain > 0
+    return False
+
+
+def run_once(cmd, extra_env, secs, log_path, cwd=None):
+    env = dict(os.environ)
+    env.update(extra_env)
+    start = time.monotonic()
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                env=env, cwd=cwd)
+        try:
+            code = proc.wait(timeout=secs)
+            alive = time.monotonic() - start
+            crashed = code != 0
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            alive, crashed = secs, False
+    return measure(read_log(log_path), min(alive, secs), crashed)
+
+
+def active_switches(env_path):
+    """{KEY: VALUE} already on in recomp.env."""
+    out = {}
+    if env_path and os.path.exists(env_path):
+        for line in read_log(env_path).splitlines():
+            m = _ACTIVE.match(line)
+            if m and not line.lstrip().startswith("#"):
+                out[m.group(1)] = m.group(2)
+    return out
+
+
+def lock(env_path, kept, notes):
+    """Turn kept switches on in recomp.env: uncomment its line, or append."""
+    text = read_log(env_path) if os.path.exists(env_path) else ""
+    lines = text.splitlines()
+    stamp = datetime.date.today().isoformat()
+    for item in kept:
+        key, value = item.split("=", 1)
+        note = "# env_probe %s: %s" % (stamp, notes[item])
+        pat = re.compile(r"^\s*#\s*%s\s*=" % re.escape(key))
+        for i, line in enumerate(lines):
+            if pat.match(line):
+                lines[i:i + 1] = [note, "%s=%s" % (key, value)]
+                break
+        else:
+            lines += [note, "%s=%s" % (key, value)]
+    with open(env_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def _fmt(m):
+    s = " ".join("%s %d" % (k, m[k]) for k in METRICS)
+    return s + (" CRASH" if m["crashed"] else "")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", nargs="+", help="the game's exe (and any arguments)")
+    ap.add_argument("--secs", type=float, default=30, help="seconds per run (30)")
+    ap.add_argument("--env", default="recomp.env",
+                    help="the game's recomp.env, read and (with --lock) written")
+    ap.add_argument("--only", default="",
+                    help="comma-separated KEY=VALUE list to try instead of the defaults")
+    ap.add_argument("--logs", default="env_probe", help="folder for each run's log")
+    ap.add_argument("--lock", action="store_true",
+                    help="write the switches that helped into --env")
+    args = ap.parse_args(argv)
+
+    on = active_switches(args.env)
+    tries = [c.strip() for c in args.only.split(",") if c.strip()] or CANDIDATES
+    tries = [c for c in tries if c.split("=", 1)[0] not in on]
+    os.makedirs(args.logs, exist_ok=True)
+    print("recomp.env: %s (%d switch(es) already on)" % (args.env, len(on)))
+    print("%d candidate(s), %gs each, plus 2 plain runs: about %d min"
+          % (len(tries), args.secs, (len(tries) + 2) * args.secs // 60 + 1))
+
+    plain = [run_once(args.cmd, {}, args.secs, os.path.join(args.logs, "plain%d.log" % i))
+             for i in (1, 2)]
+    noise = {k: abs(plain[0][k] - plain[1][k]) for k in METRICS}
+    best = max(plain, key=lambda m: tuple(m[k] for k in METRICS))
+    print("plain run:     %s   (run-to-run noise: %s)"
+          % (_fmt(best), ", ".join("%s %d" % (k, noise[k]) for k in METRICS)))
+
+    kept, notes = [], {}
+    for i, item in enumerate(tries, 1):
+        if "=" not in item:
+            print("skipped %r: want KEY=VALUE" % item)
+            continue
+        extra = dict(c.split("=", 1) for c in kept + [item])
+        log = os.path.join(args.logs, "%02d_%s.log" % (i, re.sub(r"\W", "_", item)))
+        m = run_once(args.cmd, extra, args.secs, log)
+        if further(m, best, noise):
+            gains = ", ".join("%s %+d" % (k, m[k] - best[k]) for k in METRICS
+                              if m[k] != best[k])
+            notes[item] = gains
+            kept.append(item)
+            best = m
+            verdict = "KEEP (%s)" % gains
+        elif m["crashed"] and not best["crashed"]:
+            verdict = "crashed"
+        else:
+            verdict = "no gain"
+        print("%-28s %s   %s" % (item, _fmt(m), verdict))
+
+    print()
+    if not kept:
+        print("No switch got the game further. recomp.env unchanged.")
+        return 0
+    print("Helped: %s" % ", ".join(kept))
+    if args.lock:
+        lock(args.env, kept, notes)
+        print("Locked into %s." % args.env)
+    else:
+        print("Run again with --lock to write them into %s." % args.env)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
