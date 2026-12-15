@@ -1,5 +1,7 @@
 # FAQ
 
+> **Level:** Everyone · **Read:** 4 min
+
 **Is this legal?**
 The repo has tools and docs only. You must own any game you recompile. Never share game code or assets.
 
@@ -46,4 +48,7 @@ MIT, except the xemu-derived audio code (`src/apu/`) and `src/nv2a/nv2a_regs.h`,
 Yes, many. See [Projects Using This Toolkit](https://github.com/sp00nznet/xboxrecomp/blob/main/README.md#projects-using-this-toolkit).
 
 **Where do I ask for help?**
-The [sp00nznet recomp Discord](https://discord.gg/CRpzGWZFcu).
+The [sp00nznet recomp Discord](https://discord.gg/CRpzGWZFcu). See [[Asking for Help]] for a template.
+
+**Can I try it without a game?**
+Yes. [[Your First Run]] uses a tiny test file that ships with xboxrecomp.

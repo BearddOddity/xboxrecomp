@@ -1,5 +1,7 @@
 # Getting Started
 
+> **Level:** Beginner · **Read:** 8 min (running it takes longer) · New words? See the [[Glossary]].
+
 **Goal: turn your `default.xbe` into a `.exe` you can run.** Expect it to crash the first time. That is normal.
 
 Long version, with the *why* behind every flag: [docs/GETTING_STARTED.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/GETTING_STARTED.md).
@@ -23,9 +25,23 @@ Also:
 
 ## Before you start
 
-Set up your game repo first: [[Game Repo Workflow]]. The examples below call it `../mygame`.
+New? Do [[Set Up Your PC]] and [[Your First Run]] first.
+
+Then set up your game repo: [[Game Repo Workflow]]. The examples below call it `../mygame`.
 
 ## The steps
+
+```mermaid
+flowchart LR
+    A["Disc image"] --> B["default.xbe"]
+    B --> C["xbe_parser<br/>read header"]
+    C --> D["disasm<br/>find functions"]
+    D --> E["func_id<br/>label libraries"]
+    E --> F["abi_analysis<br/>calling conventions"]
+    F --> G["recomp<br/>x86 to C"]
+    G --> H["Your game repo<br/>+ runtime libraries"]
+    H --> I["Native .exe"]
+```
 
 Run 1–6 from the xboxrecomp folder.
 

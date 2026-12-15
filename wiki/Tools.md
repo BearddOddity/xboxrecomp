@@ -1,5 +1,7 @@
 # Tools
 
+> **Level:** Beginner · **Use:** reference · New words? See the [[Glossary]].
+
 **All tools are Python. Run them from the xboxrecomp folder** as `py -3 -m tools.<name>`. Full usage: [tools/README.md](https://github.com/sp00nznet/xboxrecomp/blob/main/tools/README.md).
 
 ## The pipeline (in order)
@@ -16,7 +18,7 @@
 
 | Tool | Does |
 |---|---|
-| `new_game` | Copies the game template; `--toml` writes a `game.toml` (prefer `xbr new`, see [[xboxrecomp CLI]]) |
+| `new_game` | `--toml` writes a `game.toml` (copies the template first if the folder is new). Prefer `xbr new`, see [[xboxrecomp CLI]] |
 | `doctor.py` | Bring-up health report |
 | `stackwalk.py`, `symbolize.py` | Crash backtraces |
 | `seed_from_log` | Adds functions seen at runtime but missed by disasm |

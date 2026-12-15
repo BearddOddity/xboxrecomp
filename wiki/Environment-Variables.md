@@ -1,5 +1,7 @@
 # Environment Variables (cheat sheet)
 
+> **Level:** Intermediate · **Use:** reference · New words? See the [[Glossary]].
+
 **Most-used `RECOMP_*` switches.** Almost all are **off** by default. Set them only for the game that needs them.
 
 Full list (70+), with defaults and source files: [environment-variables.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/runtime/environment-variables.md).

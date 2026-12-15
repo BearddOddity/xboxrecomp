@@ -1,5 +1,7 @@
 # Contributing
 
+> **Level:** Everyone · **Read:** 3 min
+
 **Best thing you can do: try a new game and report what breaks.** Full guide: [CONTRIBUTING.md](https://github.com/sp00nznet/xboxrecomp/blob/main/CONTRIBUTING.md).
 
 ## The rules

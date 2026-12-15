@@ -2,40 +2,71 @@
 
 **xboxrecomp turns an original Xbox game (`default.xbe`) into a native program** for Windows, Linux or macOS. No emulator. The game's x86 code is translated to C, then compiled.
 
-- Current version: see the [Changelog](https://github.com/sp00nznet/xboxrecomp/blob/main/README.md#changelog)
 - Community: [sp00nznet recomp Discord](https://discord.gg/CRpzGWZFcu)
-- Source: [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp)
+- Source: [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp) · Version: see the [Changelog](https://github.com/sp00nznet/xboxrecomp/blob/main/README.md#changelog)
 
-## Start here
+> [!TIP]
+> **Brand new? Your first hour:**
+> 1. [[Is This For Me]] (3 min): what you need to know, what "done" looks like
+> 2. [[Set Up Your PC]] (20–40 min): install the tools, check they work
+> 3. [[Your First Run]] (10 min): run the whole pipeline on a test file, **no game needed**
+>
+> After that you're ready for a real game.
 
-1. [[Game Repo Workflow]] — **where your game's files go (read before you start)**
-2. [[Getting Started]] — from XBE to a running `.exe`, step by step
-3. [[Common Issues]] — symptom → cause → fix, for every stage
-4. [[Road to the Title Screen]] — the bring-up stages and how to know each is done
+## Which page do I need?
 
-## Learn more
+```mermaid
+flowchart TD
+    A{"Where are you?"} -->|"Brand new"| B["Is This For Me"]
+    B --> C["Set Up Your PC"]
+    C --> D["Your First Run"]
+    D --> E["Choosing a Game"]
+    E --> F["Game Repo Workflow"]
+    F --> G["Getting Started"]
+    A -->|"I have an error"| H["Common Issues"]
+    A -->|"It crashes, no idea why"| I["Debugging"]
+    A -->|"It boots, what next?"| J["Road to the Title Screen"]
+    A -->|"I want to help"| K["Contributing"]
+    A -->|"I'm stuck"| L["Asking for Help"]
+```
 
-- [[How It Works]] — pipeline, runtime libraries, key ideas
-- [[Choosing a Game]] — what makes a game easy or hard
-- [[Debugging]] — tools and the fix loop
-- [[Environment Variables]] — the `RECOMP_*` switches you'll use most
-- [[Tools]] — every pipeline tool
-- [[xboxrecomp CLI]] — `xbr` and `game.toml`
-- [[Contributing]] — how to send fixes back
-- [[Glossary]] — every term in one table
+## All pages
+
+**Start**
+- [[Is This For Me]]: who it's for and what you'll need
+- [[Set Up Your PC]]: install Python, Git, CMake, a compiler
+- [[Your First Run]]: practice run, no game needed
+- [[Game Repo Workflow]]: **where your game's files go (read before a real game)**
+- [[Getting Started]]: from your XBE to a running `.exe`
+
+**When things break**
+- [[Common Issues]]: symptom → cause → fix, for every stage
+- [[Debugging]]: tools and the fix loop
+- [[Road to the Title Screen]]: the bring-up stages and how to know each is done
+- [[Asking for Help]]: where to ask, plus a copy-paste template
+
+**Learn more**
+- [[How It Works]]: pipeline, runtime libraries, key ideas
+- [[Choosing a Game]]: what makes a game easy or hard
+- [[Environment Variables]]: the `RECOMP_*` switches you'll use most
+- [[Tools]]: every pipeline tool
+- [[xboxrecomp CLI]]: `xbr` and `game.toml`
+- [[Glossary]]: every term in one table
 - [[FAQ]]
 
-## The golden rule
+**Help out**
+- [[Contributing]]: how to send fixes back
 
-> **Your game lives in its own repo. xboxrecomp stays game-agnostic.**
-> Every game is an opt-in project built from [`templates/new-game`](https://github.com/sp00nznet/xboxrecomp/tree/main/templates/new-game).
-> Fixes that help every game go back to xboxrecomp through a fork and a pull request.
+## The golden rules
 
-See [[Game Repo Workflow]].
+> [!IMPORTANT]
+> - **Only use games you own.** Never share XBEs, ISOs or game assets.
+> - **Your game lives in its own repo.** xboxrecomp stays game-agnostic. Each game is an opt-in project built from [`templates/new-game`](https://github.com/sp00nznet/xboxrecomp/tree/main/templates/new-game).
+> - **Fixes that help every game go back to xboxrecomp** through a fork and a pull request. You choose every file you send.
 
 ## Where the full docs live
 
-This wiki is a map. The detailed docs stay in the repo, so they never go stale:
+This wiki is a map. The detailed docs stay in the repo, so they don't go stale:
 
 | Need | Doc |
 |---|---|
@@ -44,7 +75,6 @@ This wiki is a map. The detailed docs stay in the repo, so they never go stale:
 | One guide per pipeline stage | [docs/pipeline/](https://github.com/sp00nznet/xboxrecomp/tree/main/docs/pipeline) |
 | Deep dives (ICALLs, SEH, D3D, NV2A…) | [docs/technical/](https://github.com/sp00nznet/xboxrecomp/tree/main/docs/technical) |
 | Xbox file formats | [docs/formats/](https://github.com/sp00nznet/xboxrecomp/tree/main/docs/formats) |
-| `RECOMP_*` switches | [environment-variables.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/runtime/environment-variables.md) |
+| All `RECOMP_*` switches | [environment-variables.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/runtime/environment-variables.md) |
 | Using it as a decomp splitter | [docs/DECOMP.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/DECOMP.md) |
 | Games already ported | [README: Projects Using This Toolkit](https://github.com/sp00nznet/xboxrecomp/blob/main/README.md#projects-using-this-toolkit) |
-| Picking a game | [candidate-games.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/technical/candidate-games.md) |

@@ -1,5 +1,7 @@
 # Glossary
 
+> **Level:** Everyone · **Use:** reference
+
 | Term | Meaning |
 |---|---|
 | **XBE** | Xbox executable file. Usually `default.xbe` |

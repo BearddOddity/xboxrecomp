@@ -1,5 +1,7 @@
 # Road to the Title Screen
 
+> **Level:** Intermediate · **Read:** 5 min · New words? See the [[Glossary]].
+
 **Bring-up goes in stages. Finish one before starting the next.** This page says what each stage needs and how you know you're done.
 
 ## Stage 0 — It builds

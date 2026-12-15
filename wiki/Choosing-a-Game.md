@@ -1,5 +1,7 @@
 # Choosing a Game
 
+> **Level:** Beginner · **Read:** 3 min · New words? See the [[Glossary]].
+
 **First game? Pick something small, offline and single-threaded.** Full guide: [candidate-games.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/technical/candidate-games.md).
 
 ## What makes a game easier

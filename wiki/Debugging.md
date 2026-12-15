@@ -1,5 +1,7 @@
 # Debugging
 
+> **Level:** Intermediate · **Read:** 6 min · New words? See the [[Glossary]].
+
 **The first run crashes. Every time.** Each crash tells you the next thing to fix. Looking up a specific error? Go to [[Common Issues]].
 
 ## The fix loop

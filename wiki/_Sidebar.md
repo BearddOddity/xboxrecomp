@@ -3,22 +3,28 @@
 - [[Home]]
 
 **Start**
+- [[Is This For Me]]
+- [[Set Up Your PC]]
+- [[Your First Run]]
 - [[Game Repo Workflow]]
 - [[Getting Started]]
+
+**When things break**
 - [[Common Issues]]
+- [[Debugging]]
 - [[Road to the Title Screen]]
+- [[Asking for Help]]
 
 **Learn**
 - [[How It Works]]
 - [[Choosing a Game]]
-- [[Debugging]]
 - [[Environment Variables]]
 - [[Tools]]
 - [[xboxrecomp CLI]]
+- [[Glossary]]
+- [[FAQ]]
 
 **Help out**
 - [[Contributing]]
-- [[Glossary]]
-- [[FAQ]]
 
 [Discord](https://discord.gg/CRpzGWZFcu) · [Repo](https://github.com/sp00nznet/xboxrecomp)

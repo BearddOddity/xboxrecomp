@@ -1,17 +1,21 @@
 # How It Works
 
+> **Level:** Beginner · **Read:** 5 min · New words? See the [[Glossary]].
+
 **Short version:** Python tools read the Xbox game's x86 code and write it out as C. That C is compiled together with xboxrecomp's runtime libraries, which stand in for the Xbox hardware and kernel.
 
 ## The pipeline
 
-```
-disc image → default.xbe
-   → xbe_parser    (sections, kernel imports, entry point)
-   → disasm        (find every function)
-   → func_id       (label CRT / XDK / engine code)
-   → abi_analysis  (calling conventions)
-   → recomp        (x86 → C)
-   → your game repo + runtime libraries → native .exe
+```mermaid
+flowchart LR
+    A["Disc image"] --> B["default.xbe"]
+    B --> C["xbe_parser<br/>read header"]
+    C --> D["disasm<br/>find functions"]
+    D --> E["func_id<br/>label libraries"]
+    E --> F["abi_analysis<br/>calling conventions"]
+    F --> G["recomp<br/>x86 to C"]
+    G --> H["Your game repo<br/>+ runtime libraries"]
+    H --> I["Native .exe"]
 ```
 
 ## The runtime libraries

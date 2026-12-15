@@ -1,5 +1,7 @@
 # Game Repo Workflow
 
+> **Level:** Beginner · **Read:** 5 min
+
 > [!IMPORTANT]
 > **Your game goes in its OWN repo. Never commit game work to xboxrecomp.**
 > xboxrecomp stays game-agnostic. Each game is an opt-in project built from [`templates/new-game`](https://github.com/sp00nznet/xboxrecomp/tree/main/templates/new-game).

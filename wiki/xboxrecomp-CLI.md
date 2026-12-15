@@ -1,5 +1,7 @@
 # xboxrecomp-cli (`xbr`) and game.toml
 
+> **Level:** Beginner · **Read:** 6 min
+
 **Use [xboxrecomp-cli](https://github.com/apexJCL/xboxrecomp-cli) to make and manage your `game.toml`.** It is the optional front end for xboxrecomp, by [@apexJCL](https://github.com/apexJCL). It lives outside the xboxrecomp repo and tracks its tags.
 
 The manual pipeline in [[Getting Started]] still works and stays the documented route. `xbr` wraps the same steps.
