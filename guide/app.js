@@ -1,4 +1,4 @@
-// xboxrecomp guide: renders the wiki's Markdown pages (pages/*.md) in the browser.
+// xboxrecomp wiki site: renders the wiki's Markdown pages (pages/*.md) in the browser.
 // The wiki stays the single source of text; this file only adds layout, icons and search.
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -184,7 +184,7 @@ function renderHome(md, root) {
   let n = 0;
   $('#hero').innerHTML = `
     <section class="index-head">
-      <h1>Guide index</h1>
+      <h1>Wiki index</h1>
       <p>Every page, grouped by when you need it. New here? Go top to bottom in <b>Start</b>. Press <kbd>/</kbd> to search.</p>
     </section>
     <div class="index-grid">${groups.map(g => `
@@ -230,7 +230,7 @@ async function route() {
       if (current === 'How-It-Works') $('#the-pipeline')?.insertAdjacentHTML('afterend', pipelineSvg());
     }
     const title = $('#content h1')?.textContent;
-    document.title = (current === 'Home' ? 'Index · ' : (title || current) + ' · ') + 'xboxrecomp Guide';
+    document.title = (current === 'Home' ? 'Index · ' : (title || current) + ' · ') + 'xboxrecomp Wiki';
     document.querySelectorAll('.sidebar a').forEach(a => a.classList.toggle('active', a.dataset.page === current));
     const i = order.findIndex(([p]) => p === current);
     const prev = order[i - 1], next = order[i + 1];
