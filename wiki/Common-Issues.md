@@ -8,18 +8,15 @@ Still stuck? Check [[Debugging]] for the method, or ask in the [Discord](https:/
 
 ## Stuck? Start here
 
-```mermaid
-flowchart TD
-    S{"When did it fail?"} -->|"Installing tools"| A["1. Setup"]
-    S -->|"Running py -3 -m tools..."| B["2. Pipeline"]
-    S -->|"cmake or compiling"| C["3. Build"]
-    S -->|"Starting the .exe"| D{"What happened?"}
-    D -->|"Crash or error message"| E["4. First run"]
-    D -->|"Frozen or black screen"| F["5. Hangs and black screens"]
-    S -->|"After minutes of play"| G["6. Later"]
-```
-
-Jump to: [1. Setup](#1-setup) · [2. Pipeline](#2-pipeline-python-steps) · [3. Build](#3-build) · [4. First run](#4-first-run-boot) · [5. Hangs](#5-hangs-and-black-screens) · [6. Later](#6-later-minutes-or-hours-in) · [Crash addresses](#7-crash-address-cheat-sheet)
+| It failed while… | Go to |
+|---|---|
+| Installing tools | [1. Setup](#1-setup) |
+| Running `py -3 -m tools…` | [2. Pipeline](#2-pipeline-python-steps) |
+| Running cmake or compiling | [3. Build](#3-build) |
+| Starting the `.exe`: crash or error | [4. First run](#4-first-run-boot) |
+| Starting the `.exe`: frozen or black screen | [5. Hangs](#5-hangs-and-black-screens) |
+| Playing, after minutes or hours | [6. Later](#6-later-minutes-or-hours-in) |
+| I only have a crash address | [7. Crash addresses](#7-crash-address-cheat-sheet) |
 
 ---
 

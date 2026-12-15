@@ -15,20 +15,19 @@
 
 ## Which page do I need?
 
-```mermaid
-flowchart TD
-    A{"Where are you?"} -->|"Brand new"| B["Is This For Me"]
-    B --> C["Set Up Your PC"]
-    C --> D["Your First Run"]
-    D --> E["Choosing a Game"]
-    E --> F["Game Repo Workflow"]
-    F --> G["Getting Started"]
-    A -->|"I have an error"| H["Common Issues"]
-    A -->|"It crashes, no idea why"| I["Debugging"]
-    A -->|"It boots, what next?"| J["Road to the Title Screen"]
-    A -->|"I want to help"| K["Contributing"]
-    A -->|"I'm stuck"| L["Asking for Help"]
-```
+| I want to… | Go to |
+|---|---|
+| Know if I can do this | [[Is This For Me]] |
+| Install the tools | [[Set Up Your PC]] |
+| Try it without a game | [[Your First Run]] |
+| Pick a game | [[Choosing a Game]] |
+| Set up my game's repo | [[Game Repo Workflow]] |
+| Recompile my game | [[Getting Started]] |
+| Fix an error message | [[Common Issues]] |
+| Find out why it crashes | [[Debugging]] |
+| Get from booting to the menu | [[Road to the Title Screen]] |
+| Ask someone | [[Asking for Help]] |
+| Send a fix back | [[Contributing]] |
 
 ## All pages
 
