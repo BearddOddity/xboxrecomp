@@ -252,3 +252,4 @@ body.no-side .sidebar, body.no-side .menu-btn, body.no-side .scrim { display: no
 .updated { font: 700 12px var(--mono); letter-spacing: .08em; color: var(--muted); }
 .doc-page .content table { margin: 14px 0; border: 1px solid var(--line); }
 @media (max-width: 800px) { .cards3 { grid-template-columns: 1fr; } }
+.sf-brand small.sf-maint { margin-top: 8px; }
