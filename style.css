@@ -205,3 +205,19 @@ a { transition: color .15s, text-shadow .15s; }
 .topnav { display: flex; gap: 18px; font-weight: 600; font-size: 14px; }
 .topnav a { color: var(--muted); }
 @media (max-width: 900px) { .unofficial { display: none; } }
+
+/* guide index (Home.md) */
+.index-head { max-width: 1040px; margin: 0 auto 30px; }
+.index-head h1 { font-size: 34px; margin: 0 0 8px; letter-spacing: -.01em; }
+.index-head p { margin: 0; color: var(--muted); }
+.index-head kbd { font: 700 12px var(--mono); padding: 1px 6px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); }
+.index-grid { max-width: 1040px; margin: 0 auto 10px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 30px 28px; align-items: start; }
+.index-group .section-title { margin: 0 0 8px; font-size: 14px; }
+.index-item { display: grid; grid-template-columns: 22px 1fr auto; gap: 12px; align-items: start; padding: 10px 12px;
+  border-bottom: 1px solid var(--line); color: var(--text); }
+.index-item:hover { background: var(--accent-soft); text-decoration: none; box-shadow: inset 3px 0 0 var(--accent); }
+.index-item svg { color: var(--accent); margin-top: 3px; }
+.index-item b { display: block; font-size: 16px; }
+.index-item small { display: block; color: var(--muted); font-size: 14px; line-height: 1.45; }
+.index-item i { font: 700 12px var(--mono); font-style: normal; color: var(--muted); margin-top: 4px; }
+@media (max-width: 900px) { .index-grid { grid-template-columns: 1fr; } }
