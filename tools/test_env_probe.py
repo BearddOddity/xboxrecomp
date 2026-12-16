@@ -32,7 +32,10 @@ def test_measure_reads_every_signal():
         "  [FILE] b (disp 1) -> 0xC0000034 FAILED\n"
         "  [KERNEL] PsCreateSystemThreadEx #4: routine=0x1\n"
         "[GPU] 1.00 fps (7 flips)\n[GPU] 2.00 fps (9 flips)\n", 12.7, False)
-    assert m == {"alive": 12, "flips": 9, "files": 1, "threads": 4, "crashed": False}
+    assert m == {"alive": 12, "flips": 9, "files": 1, "threads": 4, "crashed": False,
+                 "exit": ""}
+    m = env_probe.measure("[EXIT] HalReturnToFirmware routine=2\n", 0.1, False)
+    assert m["exit"] == "HalReturnToFirmware routine=2" and m["alive"] == 0
 
 
 def test_further_respects_order_noise_and_crashes():

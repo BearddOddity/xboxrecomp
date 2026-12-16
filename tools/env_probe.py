@@ -69,6 +69,7 @@ METRICS = ("alive", "flips", "files", "threads")
 _FILE_OK = re.compile(r"\[FILE\] (.+?) \(disp \d+ opts .*?-> 0x00000000\s*$", re.M)
 _THREAD = re.compile(r"PsCreateSystemThreadEx #(\d+)")
 _FLIPS = re.compile(r"\[GPU\] [\d.]+ fps \((\d+) flips\)")
+_EXIT = re.compile(r"\[EXIT\] (.+?)\s*$", re.M)
 _ACTIVE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(\S.*?)\s*$")
 
 
@@ -80,6 +81,8 @@ def measure(log_text, alive, crashed):
         "files": len(set(_FILE_OK.findall(log_text))),
         "threads": max((int(n) for n in _THREAD.findall(log_text)), default=0),
         "crashed": crashed or "[CRASH]" in log_text,
+        # the title's own exit or reboot request ([EXIT] HalReturnToFirmware ...)
+        "exit": (_EXIT.findall(log_text) or [""])[-1],
     }
 
 
@@ -153,7 +156,8 @@ def lock(env_path, kept, notes):
 
 def _fmt(m):
     s = " ".join("%s %d" % (k, m[k]) for k in METRICS)
-    return s + (" CRASH" if m["crashed"] else "")
+    s += " CRASH" if m["crashed"] else ""
+    return s + (" (exit: %s)" % m["exit"] if m["exit"] else "")
 
 
 def main(argv=None):
@@ -185,6 +189,11 @@ def main(argv=None):
     print("plain run:     %s   (run-to-run noise: %s)"
           % (_fmt(best), ", ".join("%s %d" % (k, noise[k]) for k in METRICS)))
 
+    if best["alive"] < 1:
+        print("NOTE: the game ends within a second (%s). Look at %s first: a switch"
+              " can only help if the title gets past that point."
+              % (best["exit"] or "no [EXIT] line; see the log",
+                 os.path.join(args.logs, "plain1.log")))
     print("(each switch is tried on top of the ones kept above it)")
     kept, notes = [], {}
     for i, item in enumerate(tries, 1):
