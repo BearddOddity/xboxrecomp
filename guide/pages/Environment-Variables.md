@@ -25,6 +25,9 @@ You don't have to guess. Two tools do it for you (on the fork's `contribution` b
 | 1 | Keep the game's switches in **`recomp.env`** in your game project folder: one `KEY=VALUE` per line. The exe reads it at start (a copy beside the `.exe` wins). `tools.new_game` makes one with every switch commented out |
 | 2 | From the project folder, run `py -3 -m tools.env_probe build\Release\my_game.exe --lock`. It tries the switches one by one (30 s each), keeps what gets the game further, and writes them into `recomp.env` |
 | 3 | Rebuild or re-run: the same switches apply every time, no shell setup |
+| 4 | Look at `best_frame.bmp` in the probe's log folder *: the last frame of the best run. Is it the title screen? |
+
+Long intro (minutes of movies)? Give each run more time: add `--secs 300`.
 
 **Black window, no frames?** This set took two retail games from a black window to their intro (2,000+ frames in 25 s):
 
@@ -46,7 +49,7 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | Variable | What it does |
 |---|---|
 | `RECOMP_WATCHDOG_SECS=N` | Dumps registers + guest stack if no progress for N seconds. Names the wait |
-| `RECOMP_WAIT_LOG=1` | Logs every wait that timed out or took 500 ms+ |
+| `RECOMP_WAIT_LOG=1` | Logs every wait that timed out or took 500 ms+. With `RECOMP_WATCHDOG_SECS` it also lists threads **still** stuck in a wait (`[WAIT] still blocked`) * |
 | `RECOMP_STUB_LOG=1` | Logs each unresolved stub the first time it runs |
 | `RECOMP_UNIMPL_TRAP=1` | Stops at the first untranslated instruction reached |
 | `RECOMP_WATCH=<va>` | Shows which guest code writes that address |
@@ -63,7 +66,8 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | `RECOMP_DVD_STRUCTURE=1` * | Answers the disc checks a real drive answers. Fixes games that reboot at 0 s (`[EXIT] HalReturnToFirmware routine=2`) |
 | `RECOMP_ASYNC_IO=1` | Reports a disc read as still in progress, as a real drive does. Fixes games that show "There's a problem with the disc you're using" |
 | `RECOMP_IO_APC_DEFER=1` * | Runs a read's "done" callback at the game's next wait, as a real Xbox does, not inside the read. Fixes loading or a movie that stops right after a file read |
-| `RECOMP_SKIP_MOVIES=1` * | Tells the game its movie files (`.xmv` `.bik` `.sfd` `.wmv`) are missing, so it skips them. Fixes a black screen during an intro movie. For bring-up only: you lose the movies |
+| `RECOMP_SKIP_MOVIES=1` * | Tells the game its movie files (`.xmv` `.bik` `.sfd` `.wmv`) are missing, so it skips them. Fixes a black screen during an intro movie. For bring-up only: you lose the movies. Leave it off if the game's menu is itself a movie |
+| `RECOMP_HEAP_RECLAIM=1` | Reuses memory the game freed. Fixes a title screen that stays black because a big allocation (the title art) was refused |
 | `RECOMP_CMDLINE=<text>` | Passes a command line to the game |
 | `RECOMP_SAVE_DIR=<dir>` | Where saves go (absolute path) |
 
@@ -72,7 +76,7 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | Variable | What it does |
 |---|---|
 | `RECOMP_PB_EXEC=1` | Runs the game's GPU pushbuffer (for titles with static XDK D3D) |
-| `RECOMP_D3D_DEVICE=<va>` * | Answers D3D's "wait for the GPU" loop. Fixes a black window with 0 frames. `<va>` comes from `py -3 -m tools.d3d_wait game\default.xbe` |
+| `RECOMP_D3D_DEVICE=<va>` * | Answers D3D's "wait for the GPU" loop. Fixes a black window with 0 frames. `<va>` comes from `py -3 -m tools.d3d_wait game\default.xbe`. Game has its own D3D and `d3d_wait` finds nothing? Use `<va>:<put>:<get>` * with the two offsets its spin loop compares |
 | `RECOMP_D3D_CAUGHT_UP=1` * | With `RECOMP_D3D_DEVICE` + `RECOMP_PB_EXEC`: the GPU always reads as finished. Try it if the set above still shows nothing |
 | `RECOMP_PVIDEO=1` * | With `RECOMP_FB_WINDOW`: shows movies drawn on the video overlay and hands each frame back to the game. Not yet proven on a real game |
 | `RECOMP_NV2A_TRACE` | Shows whether the GPU queue moves at all |
