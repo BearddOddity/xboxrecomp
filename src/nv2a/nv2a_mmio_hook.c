@@ -501,6 +501,10 @@ void nv2a_hook_pvideo_trap(ptrdiff_t xbox_mem_offset)
 
     if (!e || *e != '1' || InterlockedExchange(&done, 1))
         return;
+    /* A project that called nv2a_hook_init itself routes the faults already:
+     * a second init would drop its model and VRAM. */
+    if (g_nv2a_vram)
+        return;
     /* The handler first, so the page is never protected without one. */
     if (!AddVectoredExceptionHandler(1, pvideo_veh)) {
         fprintf(stderr, "[NV2A] RECOMP_PVIDEO: no exception handler; overlay off\n");
