@@ -1319,17 +1319,28 @@ uint32_t xbox_Nv2aFenceWordVa(void)
  * into that word, so the wait sees real progress. Without it, or with
  * RECOMP_D3D_CAUGHT_UP=1, a fence mirror copies +0x2C into it every tick:
  * the GPU always reads as caught up. See d3d8ltcg-device-context.md.
+ *
+ * A title with its own D3D keeps the same pair at other offsets:
+ * RECOMP_D3D_DEVICE=0x<va>:0x<put>:0x<get> names them (the write sequence at
+ * device+put, the pointer to the GPU-read word at device+get).
  */
 static uint32_t g_d3d_device_va;    /* set only when the executor feeds it */
+static uint32_t g_d3d_put_off = 0x2C, g_d3d_get_off = 0x30;
 
 static void d3d_device_init(void)
 {
     const char *e = getenv("RECOMP_D3D_DEVICE");
-    uint32_t va = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
+    char *end = NULL;
+    uint32_t va = e ? (uint32_t)strtoul(e, &end, 0) : 0;
 
     g_d3d_device_va = 0;
     if (!va)
         return;
+    if (end && *end == ':') {
+        g_d3d_put_off = (uint32_t)strtoul(end + 1, &end, 0);
+        if (*end == ':')
+            g_d3d_get_off = (uint32_t)strtoul(end + 1, NULL, 0);
+    }
     if (getenv("RECOMP_PB_EXEC") && !getenv("RECOMP_D3D_CAUGHT_UP")) {
         g_d3d_device_va = va;
         fprintf(stderr, "  D3D device pointer at 0x%08X: the pushbuffer"
@@ -1338,7 +1349,7 @@ static void d3d_device_init(void)
         /* The address is a guess (tools.d3d_wait), so this mirror writes
          * only a word where a GPU semaphore can be. A project's own
          * xbox_Nv2aMirrorFence keeps writing wherever it was told. */
-        if (xbox_Nv2aMirrorFence(va, 0x2C, 0x30) == 0)
+        if (xbox_Nv2aMirrorFence(va, g_d3d_put_off, g_d3d_get_off) == 0)
             g_fence_mirrors[g_fence_mirror_count - 1].gpu_only = 1;
     }
 }
@@ -1351,10 +1362,10 @@ uint32_t xbox_D3dSemaphoreVa(void)
     if (!g_d3d_device_va || !fence_readable(g_d3d_device_va, 4))
         return 0;
     dev = *(volatile uint32_t *)((uintptr_t)g_d3d_device_va + g_memory_offset);
-    if (!fence_readable(dev + 0x30, 4))
+    if (!fence_readable(dev + g_d3d_get_off, 4))
         return 0;
     /* Re-read every time: D3D rewrites the field on device reset. */
-    sem = *(volatile uint32_t *)((uintptr_t)(dev + 0x30) + g_memory_offset);
+    sem = *(volatile uint32_t *)((uintptr_t)(dev + g_d3d_get_off) + g_memory_offset);
     if (!gpu_word_ok(sem))
         return 0;
     if (sem != last) {
