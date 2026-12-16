@@ -95,6 +95,16 @@ CANDIDATES = [
     "RECOMP_PB_EXEC=1+RECOMP_VBLANK=1",
     "RECOMP_PB_EXEC=1+RECOMP_DISPATCH_GATE=1",
     "RECOMP_PB_EXEC=1+RECOMP_VBLANK=1+RECOMP_PGRAPH_TRAP=1+RECOMP_DISPATCH_GATE=1",
+    # D3D waits on an event its GPU interrupt sets: at startup (vblank), and
+    # when the GPU is far behind (a "signal me" software method it patches into
+    # the pushbuffer). The wait only blocks with TITLE_KEVENTS, only ends with
+    # VBLANK and PGRAPH_TRAP raising the interrupt, and the far-behind test
+    # reads the kick latch that only the dma walk writes: each alone shows
+    # nothing or hangs. Seen on a loading screen that never ended; with the
+    # read-callback fix the title reached its main menu.
+    "RECOMP_PB_WALK=dma+RECOMP_TITLE_KEVENTS=1+RECOMP_PGRAPH_TRAP=1+RECOMP_VBLANK=1",
+    "RECOMP_PB_WALK=dma+RECOMP_TITLE_KEVENTS=1+RECOMP_PGRAPH_TRAP=1+RECOMP_VBLANK=1"
+    "+RECOMP_IO_APC_DEFER=1",
 ]
 
 # Files come before flips: a loading or black screen can flip thousands of

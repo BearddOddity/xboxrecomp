@@ -367,7 +367,9 @@ NTSTATUS __stdcall xbox_KeWaitForSingleObject(
     HANDLE hObject = (HANDLE)Object;
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
     ULONGLONG t0 = wait_log_on() ? GetTickCount64() : 0;
+    int slot = t0 ? wait_begin("KeWaitForSingleObject", hObject, ms, t0) : -1;
     DWORD result = WaitForSingleObjectEx(hObject, ms, Alertable);
+    wait_end(slot);
     if (wait_log_on())
         wait_log("KeWaitForSingleObject", hObject, ms, result, t0);
     return xbox_wait_result_to_ntstatus(result, 1);
@@ -391,8 +393,13 @@ NTSTATUS __stdcall xbox_KeWaitForMultipleObjects(
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
 
     /* Objects[] is an array of PVOID which we treat as HANDLE[] */
+    ULONGLONG t0 = wait_log_on() ? GetTickCount64() : 0;
+    int slot = t0 && Count ? wait_begin(bWaitAll ? "KeWaitForMultipleObjects(all)"
+                                                 : "KeWaitForMultipleObjects(any)",
+                                        ((HANDLE *)Objects)[0], ms, t0) : -1;
     DWORD result = WaitForMultipleObjectsEx(Count, (HANDLE*)Objects,
                                             bWaitAll, ms, Alertable);
+    wait_end(slot);
     return xbox_wait_result_to_ntstatus(result, Count);
 }
 
