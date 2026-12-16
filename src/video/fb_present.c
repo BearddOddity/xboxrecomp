@@ -649,6 +649,12 @@ void xbox_FramebufferWindowStart(void)
         return;
     if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
         return;
+    /* RECOMP_PVIDEO=1: the overlay is drawn by this window, so its register
+     * page is trapped only when there is a window to hand the banks back. */
+    {
+        extern void nv2a_hook_pvideo_trap(ptrdiff_t xbox_mem_offset);
+        nv2a_hook_pvideo_trap(xbox_GetMemoryOffset());
+    }
     th = CreateThread(NULL, 0, fb_thread, NULL, 0, NULL);
     if (th)
         CloseHandle(th);

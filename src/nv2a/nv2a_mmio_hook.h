@@ -25,6 +25,7 @@
  * PVIDEO register page fault so its accesses reach nv2a_hook_handle_mmio.
  */
 void nv2a_hook_init(ptrdiff_t xbox_mem_offset);
+void nv2a_hook_pvideo_trap(ptrdiff_t xbox_mem_offset);   /* RECOMP_PVIDEO=1 */
 
 /* For the host scanout thread: copy the modeled PVIDEO registers (false
  * when there is no NV2A model), and mark a bank's frame as taken. */

@@ -87,6 +87,7 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; 
 | `RECOMP_WORKERS` | off | Runs requests of the title's worker threads inline. A bisecting tool for concurrency bugs. | `kernel_bridge.c` |
 | `RECOMP_ASYNC_IO` | off | Reports a read on an asynchronous handle as still in flight. The data is read synchronously either way. | `kernel_bridge.c` |
 | `RECOMP_IO_APC_DEFER=1` | off | Runs a read's completion routine at the issuing thread's next alertable wait, as the hardware does, instead of inside the read. For a title that marks a request busy after issuing it and waits for the routine to clear it. | `kernel_bridge.c` |
+| `RECOMP_SKIP_MOVIES=1` | off | Reports `.xmv`, `.bik`, `.sfd` and `.wmv` files as not found, so a title skips an intro movie that stalls on a black screen. A value starting with `.` lists the extensions instead (`.xmv,.bik`). Bring-up only: the movies are the title's own output. | `kernel_bridge.c` |
 | `RECOMP_DISPATCH_GATE=1` | off | The one-CPU gate: guest code runs only at safe points while interrupts are delivered. | `kernel_hal.c` |
 | `RECOMP_IRQ_SAFE_POINTS` | on with the gate | `0` disables safe-point delivery under the gate. | `kernel_hal.c` |
 | `RECOMP_IRQ_SAFE_FORCE` | off | Forces delivery at a safe point. | `kernel_hal.c` |
@@ -158,6 +159,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_VIDEO_WIDESCREEN=1` | off | Advertises the widescreen EEPROM flag to the title. This does not resize the host window or renderer output. | `kernel_xbox.c` |
 | `RECOMP_VIDEO_480P=1` | off | Advertises the 480p EEPROM flag to the title. This does not change host presentation by itself. | `kernel_xbox.c` |
 | `RECOMP_FMV_HOST` | off | Plays a movie through the host player when the title asks to. A substitute for the title's own output. | `kernel_bridge.c` |
+| `RECOMP_PVIDEO=1` | off | With `RECOMP_FB_WINDOW`: traps the video overlay's register page so the window draws each overlay frame and hands its bank back. Without it a movie player that presents through the overlay waits forever for its first frame to be taken. | `nv2a_mmio_hook.c` |
 | `RECOMP_FMV_DUMP=<prefix>` | off | Writes two frames of a movie as BMP evidence. | `video_pump.c` |
 
 ## Audio
