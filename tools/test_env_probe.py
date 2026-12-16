@@ -79,3 +79,13 @@ def test_cycle_keeps_what_helps_and_locks_it(tmp_path, monkeypatch):
     assert text.count("# env_probe") == 2
     # 2 plain + 6 tried (FB_WINDOW is on already) + 3 checks of the picks
     assert len(list((tmp_path / "logs").glob("*.log"))) == 11
+
+
+def test_run_stops_at_the_titles_exit_line(tmp_path):
+    game = tmp_path / "reboots.py"
+    game.write_text("import sys, time\n"
+                    "print('[EXIT] HalReturnToFirmware routine=2', flush=True)\n"
+                    "time.sleep(20)\n")
+    m = env_probe.run_once([sys.executable, str(game)], {}, 15, str(tmp_path / "r.log"))
+    assert m["alive"] < 5 and not m["crashed"]
+    assert m["exit"] == "HalReturnToFirmware routine=2"

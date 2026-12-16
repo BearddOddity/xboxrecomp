@@ -109,21 +109,31 @@ def further(new, best, noise):
     return False
 
 
+_END = (b"[EXIT]", b"KeBugCheck")   # the title is done, though the process lives on
+
+
 def run_once(cmd, extra_env, secs, log_path, cwd=None):
+    """Run the game up to `secs`; stop it at its first [EXIT] or bug check line,
+    so `alive` is when the title gave up, not when the process got round to
+    closing."""
     env = dict(os.environ)
     env.update(extra_env)
     start = time.monotonic()
-    with open(log_path, "wb") as log:
+    code, seen = None, b""
+    with open(log_path, "wb") as log, open(log_path, "rb") as tail:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                                 env=env, cwd=cwd)
-        try:
-            code = proc.wait(timeout=secs)
-            alive = time.monotonic() - start
-            crashed = code != 0
-        except subprocess.TimeoutExpired:
+        while time.monotonic() - start < secs:
+            code = proc.poll()
+            seen = seen[-16:] + tail.read()
+            if code is not None or any(m in seen for m in _END):
+                break
+            time.sleep(0.1)
+        alive = time.monotonic() - start
+        if code is None:
             proc.kill()
             proc.wait()
-            alive, crashed = secs, False
+    crashed = code not in (None, 0)
     return measure(read_log(log_path), min(alive, secs), crashed)
 
 
