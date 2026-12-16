@@ -8,7 +8,7 @@
 > [!TIP]
 > **Brand new? Your first hour:**
 > 1. [[Is This For Me]] (3 min): what you need to know, what "done" looks like
-> 2. [[Set Up Your PC]] (20–40 min): install the tools, check they work
+> 2. [[Set Up Your PC]] (20–40 min): install the tools, then [[Check Your PC]] (1 min)
 > 3. [[Your First Run]] (10 min): run the whole pipeline on a test file, **no game needed**
 >
 > After that you're ready for a real game.
@@ -19,6 +19,7 @@
 |---|---|
 | Know if I can do this | [[Is This For Me]] |
 | Install the tools | [[Set Up Your PC]] |
+| Check my PC has everything | [[Check Your PC]] |
 | Try it without a game | [[Your First Run]] |
 | Pick a game | [[Choosing a Game]] |
 | Set up my game's repo | [[Game Repo Workflow]] |
@@ -35,6 +36,7 @@
 **Start**
 - [[Is This For Me]]: who it's for and what you'll need
 - [[Set Up Your PC]]: install Python, Git, CMake, a compiler
+- [[Check Your PC]]: one command checks it all, with a fix for each problem
 - [[Your First Run]]: practice run, no game needed
 - [[Game Repo Workflow]]: **where your game's files go (read before a real game)**
 - [[Getting Started]]: from your XBE to a running `.exe`

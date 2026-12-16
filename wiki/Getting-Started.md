@@ -25,7 +25,7 @@ Also:
 
 ## Before you start
 
-New? Do [[Set Up Your PC]] and [[Your First Run]] first.
+New? Do [[Set Up Your PC]] and [[Your First Run]] first. Not sure your PC is ready? Run `py -3 -m tools.setup_check` ([[Check Your PC]]).
 
 Then set up your game repo: [[Game Repo Workflow]]. The examples below call it `../mygame`.
 

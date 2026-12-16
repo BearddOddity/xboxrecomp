@@ -5,6 +5,7 @@
 **Start**
 - [[Is This For Me]]
 - [[Set Up Your PC]]
+- [[Check Your PC]]
 - [[Your First Run]]
 - [[Game Repo Workflow]]
 - [[Getting Started]]
