@@ -16,6 +16,22 @@ Full list (70+), with defaults and source files: [environment-variables.md](http
 
 Saving a log? Use PowerShell 7 or cmd. **Windows PowerShell 5.1** saves `2>` as UTF-16, which the log tools can't read. See [Which shell](Common-Issues#which-shell-should-i-use).
 
+## Let the toolkit pick them
+
+You don't have to guess. Two tools do it for you (on the fork's `contribution` branch; upstream PRs open):
+
+| Step | What to do |
+|---|---|
+| 1 | Keep the game's switches in **`recomp.env`** in your game project folder: one `KEY=VALUE` per line. The exe reads it at start (a copy beside the `.exe` wins). `tools.new_game` makes one with every switch commented out |
+| 2 | From the project folder, run `py -3 -m tools.env_probe build\Release\my_game.exe --lock`. It tries the switches one by one (30 s each), keeps what gets the game further, and writes them into `recomp.env` |
+| 3 | Rebuild or re-run: the same switches apply every time, no shell setup |
+
+**Black window, no frames?** This set took two retail games from a black window to their intro (2,000+ frames in 25 s):
+
+`RECOMP_PB_EXEC=1` + `RECOMP_D3D_DEVICE=<va>` + `RECOMP_AC97_READY=1`
+
+Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds the address and tries it for you.
+
 ## First run
 
 | Variable | What it does |
@@ -42,6 +58,7 @@ Saving a log? Use PowerShell 7 or cmd. **Windows PowerShell 5.1** saves `2>` as 
 |---|---|
 | `RECOMP_AC97_READY=1` | Says the audio chip is ready. Fixes games that skip init when audio fails |
 | `RECOMP_ETH_LINK=0` | Reports no network cable. Skips DHCP waits |
+| `RECOMP_DVD_STRUCTURE=1` * | Answers the disc checks a real drive answers. Fixes games that reboot at 0 s (`[EXIT] HalReturnToFirmware routine=2`) |
 | `RECOMP_CMDLINE=<text>` | Passes a command line to the game |
 | `RECOMP_SAVE_DIR=<dir>` | Where saves go (absolute path) |
 
@@ -50,6 +67,8 @@ Saving a log? Use PowerShell 7 or cmd. **Windows PowerShell 5.1** saves `2>` as 
 | Variable | What it does |
 |---|---|
 | `RECOMP_PB_EXEC=1` | Runs the game's GPU pushbuffer (for titles with static XDK D3D) |
+| `RECOMP_D3D_DEVICE=<va>` * | Answers D3D's "wait for the GPU" loop. Fixes a black window with 0 frames. `<va>` comes from `py -3 -m tools.d3d_wait game\default.xbe` |
+| `RECOMP_D3D_CAUGHT_UP=1` * | With `RECOMP_D3D_DEVICE` + `RECOMP_PB_EXEC`: the GPU always reads as finished. Try it if the set above still shows nothing |
 | `RECOMP_NV2A_TRACE` | Shows whether the GPU queue moves at all |
 | `RECOMP_PGRAPH_TRAP=1` | Needed for D3D8 3925 flips (Windows) |
 | `RECOMP_VBLANK[=paced]` | Raises vblank interrupts |
@@ -70,3 +89,5 @@ Saving a log? Use PowerShell 7 or cmd. **Windows PowerShell 5.1** saves `2>` as 
 | Variable | What it does |
 |---|---|
 | `RECOMP_KEYBOARD=1` | Keyboard acts as controller 1 |
+
+\* New: on the fork's `contribution` branch, not in upstream `main` yet.
