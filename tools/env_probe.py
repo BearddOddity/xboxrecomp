@@ -13,8 +13,21 @@ just as well without is dropped. With --lock the rest go into recomp.env.
   2. flips    frames presented ([GPU] ... flips, with RECOMP_PB_EXEC)
   3. files    distinct game files opened ([FILE] ... -> 0x00000000)
   4. threads  guest threads started (PsCreateSystemThreadEx #N)
-A gain counts only when it is bigger than the two plain runs differ by and
-bigger than 10% of the best so far (one extra flip is luck, not a fix).
+A gain counts only when it is bigger than the two plain runs differ by,
+bigger than 10% of the best so far, and for flips more than 2 (one or two
+extra flips are luck, not a fix).
+
+A title that quits before a gate (a media check, say) shows nothing for the
+switches tried before the one that opens it, so those get a second pass on
+top of what was kept (--passes, default 2).
+
+A candidate that crashes after getting further than the best (more files,
+threads or flips before the crash) is not a dead end: it moved the title on
+to the next thing it needs. Once the pass is done, the other candidates are
+tried on top of it (--branches, default 1), and a pair that runs without
+crashing and beats the best is kept. Turning on D3D's GPU wait, for one,
+can carry a title into its audio start-up, which crashes until the APU
+switch is on too.
 
 Run it from the folder you run the game from (the one holding game/):
 
@@ -93,7 +106,12 @@ def d3d_candidates(xbe):
         return []
     dev = "RECOMP_D3D_DEVICE=0x%08X" % found[0][0]
     print("%s: D3D device pointer found (tools.d3d_wait), tried first" % xbe)
+    # Past its GPU wait a title goes on to create its DirectSound object, which
+    # needs the APU: without RECOMP_AC97_READY the stock DSOUND library is left
+    # with a half-built object and crashes releasing it (seen on two titles in
+    # a row, same registers). So the GPU switches are also tried with it.
     return [dev, "RECOMP_PB_EXEC=1+" + dev,
+            "RECOMP_PB_EXEC=1+%s+RECOMP_AC97_READY=1" % dev,
             "RECOMP_PB_EXEC=1+%s+RECOMP_D3D_CAUGHT_UP=1" % dev]
 
 
@@ -128,6 +146,7 @@ def measure(log_text, alive, crashed):
 
 
 MIN_GAIN = 0.10   # of the larger of the two values compared
+MIN_ABS = {"flips": 2}   # a gain must exceed this too: 0 -> 1 flip is 100%, and luck
 
 
 def further(new, best, noise):
@@ -141,10 +160,19 @@ def further(new, best, noise):
         return best["crashed"]   # not crashing beats any score that did
     for key in METRICS:
         gain = new[key] - best[key]
-        floor = max(noise.get(key, 0), MIN_GAIN * max(new[key], best[key]))
+        floor = max(noise.get(key, 0), MIN_GAIN * max(new[key], best[key]),
+                    MIN_ABS.get(key, 0))
         if abs(gain) > floor:
             return gain > 0
     return False
+
+
+def crashed_further(new, best, noise):
+    """True when `new` crashed but only after getting past where `best` stops:
+    more files, threads or flips than the best run, crash or no crash."""
+    if not new["crashed"] or best["crashed"]:
+        return False
+    return further(dict(new, crashed=False, alive=best["alive"]), best, noise)
 
 
 _END = (b"[EXIT]", b"KeBugCheck")   # the title is done, though the process lives on
@@ -224,6 +252,12 @@ def main(argv=None):
     ap.add_argument("--logs", default="env_probe", help="folder for each run's log")
     ap.add_argument("--lock", action="store_true",
                     help="write the switches that helped into --env")
+    ap.add_argument("--passes", type=int, default=2,
+                    help="passes over the switches; a pass after the first only"
+                         " retries those tried before the last KEEP (2)")
+    ap.add_argument("--branches", type=int, default=1,
+                    help="candidates that crash after getting further, each"
+                         " tried with the others on top (1; 0 = off)")
     ap.add_argument("--xbe", default=os.path.join("game", "default.xbe"),
                     help="the title's XBE, read for its D3D device pointer"
                          " (game/default.xbe)")
@@ -256,25 +290,68 @@ def main(argv=None):
               % (best["exit"] or "no [EXIT] line; see the log",
                  os.path.join(args.logs, "plain1.log")))
     print("(each switch is tried on top of the ones kept above it)")
-    kept, notes = [], {}
-    for i, item in enumerate(tries, 1):
-        extra = switches(kept + [item])
-        if extra == switches(kept):
-            continue   # a bundle of switches already kept
-        log = os.path.join(args.logs, "%02d_%s.log" % (i, re.sub(r"\W", "_", item)))
-        m = run_once(args.cmd, extra, args.secs, log)
-        if further(m, best, noise):
-            gains = ", ".join("%s %+d" % (k, m[k] - best[k]) for k in METRICS
-                              if m[k] != best[k])
-            notes[item] = gains
-            kept.append(item)
-            best = m
-            verdict = "KEEP (%s)" % gains
-        elif m["crashed"] and not best["crashed"]:
-            verdict = "crashed"
-        else:
-            verdict = "no gain"
-        print("%-28s %s   %s" % (item, _fmt(m), verdict))
+    kept, notes, branches = [], {}, []
+    todo, run_no = list(tries), 0
+    for pass_no in range(1, max(args.passes, 1) + 1):
+        last_keep = -1
+        if pass_no > 1:
+            print("\nPass %d: the switches tried before the last KEEP, again on top of: %s"
+                  % (pass_no, ", ".join(kept)))
+        for idx, item in enumerate(todo):
+            extra = switches(kept + [item])
+            if extra == switches(kept):
+                continue   # a bundle of switches already kept
+            run_no += 1
+            log = os.path.join(args.logs, "%02d_%s.log" % (run_no, re.sub(r"\W", "_", item)))
+            m = run_once(args.cmd, extra, args.secs, log)
+            if further(m, best, noise):
+                gains = ", ".join("%s %+d" % (k, m[k] - best[k]) for k in METRICS
+                                  if m[k] != best[k])
+                notes[item] = gains
+                kept.append(item)
+                best = m
+                last_keep = idx
+                verdict = "KEEP (%s)" % gains
+            elif crashed_further(m, best, noise):
+                if item not in branches:
+                    branches.append(item)
+                verdict = "crashed further on (tried with the others below)"
+            elif m["crashed"] and not best["crashed"]:
+                verdict = "crashed"
+            else:
+                verdict = "no gain"
+            print("%-28s %s   %s" % (item, _fmt(m), verdict))
+        # A switch that did nothing before a later KEEP may help on top of it:
+        # the GPU switches show nothing while the title still fails its media
+        # check, so the ones tried before the last KEEP get one more go.
+        todo = [c for c in todo[:max(last_keep, 0)] if c not in kept]
+        if not todo:
+            break
+
+    for base in branches[:max(args.branches, 0)]:
+        if all(k in switches(kept) for k, _ in pairs(base)):
+            continue   # kept since, on top of something else
+        print("\nOn top of %s (it crashed after getting further):" % base)
+        for item in tries:
+            if item == base or item in kept or len(pairs(item)) > 1:
+                continue   # bundles were tried; the singles cover them here
+            extra = switches(kept + [base, item])
+            if extra == switches(kept + [base]):
+                continue
+            log = os.path.join(args.logs, "branch_%s__%s.log"
+                               % (re.sub(r"\W", "_", base), re.sub(r"\W", "_", item)))
+            m = run_once(args.cmd, extra, args.secs, log)
+            if not m["crashed"] and further(m, best, noise):
+                gains = ", ".join("%s %+d" % (k, m[k] - best[k]) for k in METRICS
+                                  if m[k] != best[k])
+                notes[base] = "with %s: %s" % (item, gains)
+                notes[item] = "with %s: %s" % (base, gains)
+                kept += [base, item]
+                best = m
+                print("  + %-24s %s   KEEP both (%s)" % (item, _fmt(m), gains))
+                break
+            print("  + %-24s %s   %s" % (item, _fmt(m),
+                                         "crashed" if m["crashed"] else "no gain"))
 
     if len(kept) > 1:
         print("\nCheck: each kept switch left out once")

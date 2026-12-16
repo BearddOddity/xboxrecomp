@@ -77,8 +77,10 @@ def test_cycle_keeps_what_helps_and_locks_it(tmp_path, monkeypatch):
     assert "RECOMP_AC97_READY" not in text           # kept, then PB_EXEC covers it
     assert text.count("RECOMP_FB_WINDOW") == 1       # already on: not retried
     assert text.count("# env_probe") == 2
-    # 2 plain + 6 tried (FB_WINDOW is on already) + 3 checks of the picks
-    assert len(list((tmp_path / "logs").glob("*.log"))) == 11
+    # 2 plain + 6 tried (FB_WINDOW is on already) + 2 on top of GUEST_LOCK,
+    # which crashed after more files + 2 retried in pass 2 (tried before the
+    # last KEEP) + 3 checks of the picks
+    assert len(list((tmp_path / "logs").glob("*.log"))) == 15
 
 
 def test_run_stops_at_the_titles_exit_line(tmp_path):
@@ -118,7 +120,85 @@ def test_d3d_device_is_tried_first_when_the_xbe_has_it(tmp_path, monkeypatch):
     assert env_probe.d3d_candidates(str(xbe)) == [
         "RECOMP_D3D_DEVICE=0x00123450",
         "RECOMP_PB_EXEC=1+RECOMP_D3D_DEVICE=0x00123450",
+        "RECOMP_PB_EXEC=1+RECOMP_D3D_DEVICE=0x00123450+RECOMP_AC97_READY=1",
         "RECOMP_PB_EXEC=1+RECOMP_D3D_DEVICE=0x00123450+RECOMP_D3D_CAUGHT_UP=1"]
     monkeypatch.setattr(tools.d3d_wait, "find_in_xbe", lambda p: [])
     assert env_probe.d3d_candidates(str(xbe)) == []
     assert env_probe.d3d_candidates(str(tmp_path / "missing.xbe")) == []
+
+
+BRANCH_GAME = r'''
+import os, sys
+e = os.environ.get
+files = 3
+if e("RECOMP_D3D_DEVICE"):
+    files = 6
+    if not e("RECOMP_AC97_READY"):
+        for i in range(files):
+            print("  [FILE] D:\\g\\f%d.bin (disp 1 opts 0x0 from 0x00011000) -> 0x00000000" % i)
+        print("[CRASH] Access violation at RIP=0x1, fault addr=0x0 (read)")
+        sys.exit(1)
+    print("[GPU] 60.00 fps (900 flips)")
+for i in range(files):
+    print("  [FILE] D:\\g\\f%d.bin (disp 1 opts 0x0 from 0x00011000) -> 0x00000000" % i)
+'''
+
+
+def test_a_crash_further_on_is_tried_with_the_others(tmp_path, monkeypatch):
+    game = tmp_path / "branch_game.py"
+    game.write_text(BRANCH_GAME)
+    env = tmp_path / "recomp.env"
+    env.write_text("# switches\n")
+    monkeypatch.chdir(tmp_path)
+    for k in ("RECOMP_D3D_DEVICE", "RECOMP_AC97_READY", "RECOMP_MUTE"):
+        monkeypatch.delenv(k, raising=False)
+    code = env_probe.main([
+        "--secs", "20", "--env", str(env), "--logs", str(tmp_path / "logs"),
+        "--only", "RECOMP_D3D_DEVICE=0x1000,RECOMP_MUTE=1,RECOMP_AC97_READY=1",
+        "--lock", sys.executable, str(game)])
+    assert code == 0
+    text = env.read_text()
+    # alone, D3D crashes (after more files) and AC97 does nothing: only the
+    # pair gets the title drawing, so both are kept
+    assert "\nRECOMP_D3D_DEVICE=0x1000\n" in text
+    assert "\nRECOMP_AC97_READY=1\n" in text
+    assert "RECOMP_MUTE" not in text
+
+
+def test_one_or_two_extra_flips_are_noise():
+    base = {"alive": 30, "flips": 0, "files": 8, "threads": 1, "crashed": False, "exit": ""}
+    assert not env_probe.further(dict(base, flips=1), base, {})
+    assert not env_probe.further(dict(base, flips=2), base, {})
+    assert env_probe.further(dict(base, flips=3), base, {})
+
+
+GATED_GAME = r'''
+import os, sys
+e = os.environ.get
+if not e("RECOMP_DVD_STRUCTURE"):
+    print("[EXIT] HalReturnToFirmware routine=2")
+    sys.exit(0)
+for i in range(8 if e("RECOMP_PB_EXEC") else 4):
+    print("  [FILE] D:\\g\\f%d.bin (disp 1 opts 0x0 from 0x00011000) -> 0x00000000" % i)
+'''
+
+
+def test_switches_tried_before_a_gate_opens_get_a_second_pass(tmp_path, monkeypatch):
+    game = tmp_path / "gated_game.py"
+    game.write_text(GATED_GAME)
+    env = tmp_path / "recomp.env"
+    env.write_text("# switches\n")
+    monkeypatch.chdir(tmp_path)
+    for k in ("RECOMP_DVD_STRUCTURE", "RECOMP_PB_EXEC", "RECOMP_MUTE"):
+        monkeypatch.delenv(k, raising=False)
+    code = env_probe.main([
+        "--secs", "20", "--env", str(env), "--logs", str(tmp_path / "logs"),
+        "--only", "RECOMP_PB_EXEC=1,RECOMP_MUTE=1,RECOMP_DVD_STRUCTURE=1",
+        "--lock", sys.executable, str(game)])
+    assert code == 0
+    text = env.read_text()
+    # the title quits at once until the media check passes; PB_EXEC only
+    # shows on the second pass, on top of DVD_STRUCTURE
+    assert "\nRECOMP_DVD_STRUCTURE=1\n" in text
+    assert "\nRECOMP_PB_EXEC=1\n" in text
+    assert "RECOMP_MUTE" not in text
