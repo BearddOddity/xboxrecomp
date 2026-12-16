@@ -120,14 +120,14 @@ def d3d_candidates(xbe):
     if not os.path.isfile(xbe):
         return []
     try:
-        from tools.d3d_wait import find_in_xbe
-        found = find_in_xbe(xbe)
+        from tools.d3d_wait import find_offsets_in_xbe, switch_value
+        found, offs = find_offsets_in_xbe(xbe)
     except Exception as e:   # no capstone, or not an XBE
         print("tools.d3d_wait could not read %s (%s): skipping RECOMP_D3D_DEVICE" % (xbe, e))
         return []
     if not found:
         return []
-    dev = "RECOMP_D3D_DEVICE=0x%08X" % found[0][0]
+    dev = "RECOMP_D3D_DEVICE=" + switch_value(found[0][0], offs)
     print("%s: D3D device pointer found (tools.d3d_wait), tried first" % xbe)
     # Past its GPU wait a title goes on to create its DirectSound object, which
     # needs the APU: without RECOMP_AC97_READY the stock DSOUND library is left
