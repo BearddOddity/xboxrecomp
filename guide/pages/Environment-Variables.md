@@ -18,7 +18,7 @@ Saving a log? Use PowerShell 7 or cmd. **Windows PowerShell 5.1** saves `2>` as 
 
 ## Let the toolkit pick them
 
-You don't have to guess. Two tools do it for you (on the fork's `contribution` branch; upstream PRs open):
+You don't have to guess. Two tools do it for you (on the fork's `contribution` branch; upstream PRs open). Want the whole first boot done for you, build included? Use `py -3 -m tools.first_boot` (see [[Tools]]).
 
 | Step | What to do |
 |---|---|

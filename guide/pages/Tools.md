@@ -14,6 +14,17 @@
 | 4 | `abi_analysis` | Recovers calling conventions | `abi_functions.json` |
 | 5 | `recomp` | Lifts x86 to C | `recomp_*.c`, dispatch, headers |
 
+## First boot, automated
+
+On the fork's `contribution` branch (not in upstream `main` yet). Run each from the xboxrecomp folder.
+
+| Tool | Does |
+|---|---|
+| `first_boot` | **One command, start to finish:** lift, build, try switches, add missed functions, repeat. `py -3 -m tools.first_boot ..\my-game --game-dir "D:\games\My Game"`. Ran unattended on a retail game in 55 min and picked the right switches |
+| `env_probe` | Tries the runtime switches (30 s each), keeps what gets the game further, writes them into `recomp.env` with `--lock`. Saves the best run's last frame as `best_frame.bmp`. See [[Environment Variables]] |
+| `build_watch` | Builds your project. A file still compiling after 10 min is rebuilt at `/Od` (fast) automatically |
+| `d3d_wait` | Finds the D3D device pointer for `RECOMP_D3D_DEVICE` (fixes a black window with 0 frames) |
+
 ## Helpers
 
 | Tool | Does |
