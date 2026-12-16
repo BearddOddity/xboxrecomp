@@ -136,9 +136,9 @@ def test_d3d_device_is_tried_first_when_the_xbe_has_it(tmp_path, monkeypatch):
         "RECOMP_PB_EXEC=1+RECOMP_D3D_DEVICE=0x00123450+RECOMP_D3D_CAUGHT_UP=1"]
     # A D3D build with its fields four bytes later gets the offset form.
     monkeypatch.setattr(tools.d3d_wait, "find_offsets_in_xbe",
-                        lambda p: ([(0x00124180, 1)], (0x30, 0x34)))
+                        lambda p: ([(0x00123460, 1)], (0x30, 0x34)))
     assert env_probe.d3d_candidates(str(xbe))[0] == \
-        "RECOMP_D3D_DEVICE=0x00124180:0x30:0x34"
+        "RECOMP_D3D_DEVICE=0x00123460:0x30:0x34"
     monkeypatch.setattr(tools.d3d_wait, "find_offsets_in_xbe", lambda p: ([], None))
     assert env_probe.d3d_candidates(str(xbe)) == []
     assert env_probe.d3d_candidates(str(tmp_path / "missing.xbe")) == []

@@ -60,4 +60,4 @@ def test_shifted_offsets_found_only_when_asked_for():
 def test_switch_value_forms():
     from tools.d3d_wait import switch_value
     assert switch_value(0x00123450, (0x2C, 0x30)) == "0x00123450"
-    assert switch_value(0x00124180, (0x30, 0x34)) == "0x00124180:0x30:0x34"
+    assert switch_value(0x00123460, (0x30, 0x34)) == "0x00123460:0x30:0x34"
