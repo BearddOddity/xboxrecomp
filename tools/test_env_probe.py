@@ -89,3 +89,22 @@ def test_run_stops_at_the_titles_exit_line(tmp_path):
     m = env_probe.run_once([sys.executable, str(game)], {}, 15, str(tmp_path / "r.log"))
     assert m["alive"] < 5 and not m["crashed"]
     assert m["exit"] == "HalReturnToFirmware routine=2"
+
+
+def test_a_bundle_finds_switches_that_only_help_together(tmp_path, monkeypatch):
+    game = tmp_path / "pair.py"
+    game.write_text("import os\n"
+                    "if os.environ.get('RECOMP_PB_EXEC') and os.environ.get('RECOMP_DISPATCH_GATE'):\n"
+                    "    print('[GPU] 30.00 fps (900 flips)')\n")
+    env = tmp_path / "recomp.env"
+    env.write_text("#RECOMP_PB_EXEC=1\n#RECOMP_DISPATCH_GATE=1\n")
+    for k in ("RECOMP_PB_EXEC", "RECOMP_DISPATCH_GATE"):
+        monkeypatch.delenv(k, raising=False)
+    assert env_probe.main([
+        "--secs", "20", "--env", str(env), "--logs", str(tmp_path / "logs"),
+        "--only", "RECOMP_PB_EXEC=1,RECOMP_DISPATCH_GATE=1,"
+                  "RECOMP_PB_EXEC=1+RECOMP_DISPATCH_GATE=1,bogus",
+        "--lock", sys.executable, str(game)]) == 0
+    text = env.read_text()
+    assert "\nRECOMP_PB_EXEC=1\n" in text and "\nRECOMP_DISPATCH_GATE=1\n" in text
+    assert text.count("# env_probe") == 2

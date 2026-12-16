@@ -64,9 +64,25 @@ CANDIDATES = [
     "RECOMP_CPUID_NO_SIMD=1",
     "RECOMP_FLIP_PACING=1",
     "RECOMP_APU_SSL_ADVANCE=1",
+    # Bundles, tried as one candidate: GPU switches that each show nothing
+    # alone on some titles (no frames until the pushbuffer runs AND vblank or
+    # the one-CPU gate delivers its interrupt), so one at a time never keeps them.
+    "RECOMP_PB_EXEC=1+RECOMP_VBLANK=1",
+    "RECOMP_PB_EXEC=1+RECOMP_DISPATCH_GATE=1",
+    "RECOMP_PB_EXEC=1+RECOMP_VBLANK=1+RECOMP_PGRAPH_TRAP=1+RECOMP_DISPATCH_GATE=1",
 ]
 
 METRICS = ("alive", "flips", "files", "threads")
+
+
+def pairs(item):
+    """[(KEY, VALUE)] of one candidate: KEY=VALUE, or several joined by '+'."""
+    return [tuple(p.split("=", 1)) for p in item.split("+")]
+
+
+def switches(items):
+    """{KEY: VALUE} for a list of candidates; later ones win."""
+    return dict(kv for item in items for kv in pairs(item))
 
 _FILE_OK = re.compile(r"\[FILE\] (.+?) \(disp \d+ opts .*?-> 0x00000000\s*$", re.M)
 _THREAD = re.compile(r"PsCreateSystemThreadEx #(\d+)")
@@ -153,8 +169,8 @@ def lock(env_path, kept, notes):
     text = read_log(env_path) if os.path.exists(env_path) else ""
     lines = text.splitlines()
     stamp = datetime.date.today().isoformat()
-    for item in kept:
-        key, value = item.split("=", 1)
+    for key, value in switches(kept).items():
+        item = next(i for i in kept if (key, value) in pairs(i))
         note = "# env_probe %s: %s" % (stamp, notes[item])
         pat = re.compile(r"^\s*#\s*%s\s*=" % re.escape(key))
         for i, line in enumerate(lines):
@@ -181,7 +197,8 @@ def main(argv=None):
     ap.add_argument("--env", default="recomp.env",
                     help="the game's recomp.env, read and (with --lock) written")
     ap.add_argument("--only", default="",
-                    help="comma-separated KEY=VALUE list to try instead of the defaults")
+                    help="comma-separated KEY=VALUE list to try instead of the defaults;"
+                         " A=1+B=1 tries two switches as one candidate")
     ap.add_argument("--logs", default="env_probe", help="folder for each run's log")
     ap.add_argument("--lock", action="store_true",
                     help="write the switches that helped into --env")
@@ -189,7 +206,12 @@ def main(argv=None):
 
     on = active_switches(args.env)
     tries = [c.strip() for c in args.only.split(",") if c.strip()] or CANDIDATES
-    tries = [c for c in tries if c.split("=", 1)[0] not in on]
+    for c in tries:
+        if not all("=" in p for p in c.split("+")):
+            print("skipped %r: want KEY=VALUE (or KEY=VALUE+KEY=VALUE)" % c)
+    tries = [c for c in tries
+             if all("=" in p for p in c.split("+"))
+             and not all(k in on for k, _ in pairs(c))]
     os.makedirs(args.logs, exist_ok=True)
     print("recomp.env: %s (%d switch(es) already on)" % (args.env, len(on)))
     print("%d candidate(s), %gs each, plus 2 plain runs and a check of the picks:"
@@ -210,10 +232,9 @@ def main(argv=None):
     print("(each switch is tried on top of the ones kept above it)")
     kept, notes = [], {}
     for i, item in enumerate(tries, 1):
-        if "=" not in item:
-            print("skipped %r: want KEY=VALUE" % item)
-            continue
-        extra = dict(c.split("=", 1) for c in kept + [item])
+        extra = switches(kept + [item])
+        if extra == switches(kept):
+            continue   # a bundle of switches already kept
         log = os.path.join(args.logs, "%02d_%s.log" % (i, re.sub(r"\W", "_", item)))
         m = run_once(args.cmd, extra, args.secs, log)
         if further(m, best, noise):
@@ -234,7 +255,7 @@ def main(argv=None):
         for item in list(kept):
             rest = [c for c in kept if c != item]
             log = os.path.join(args.logs, "check_without_%s.log" % re.sub(r"\W", "_", item))
-            m = run_once(args.cmd, dict(c.split("=", 1) for c in rest), args.secs, log)
+            m = run_once(args.cmd, switches(rest), args.secs, log)
             if further(best, m, noise):
                 verdict = "needed"
             else:

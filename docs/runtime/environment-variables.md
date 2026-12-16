@@ -22,7 +22,7 @@ A game repo keeps the switches its title needs in `recomp.env`, one `KEY=VALUE` 
 - **Turn a switch on:** remove the `#`. Replace placeholders (`<va>`, `N`, `1..8`, `a|b`) with a real value; a line still holding one is skipped with a warning.
 - **Which file:** `recomp.env` beside the `.exe` first, then the game folder's copy (the template bakes its path in), or any file named by `RECOMP_ENV_FILE`.
 - **Shell wins:** a variable already set in the shell is kept, so one run can still try something without editing the file.
-- **Find what a title needs:** `py -3 -m tools.env_probe build/Release/my_game.exe` (run from where you run the game) tries the documented boot fixers one by one, keeps each that gets the title clearly further (longer alive, more frames, more files opened, more threads; a gain under 10% or within run-to-run noise does not count), drops any pick the title does just as well without, and with `--lock` writes the rest into `recomp.env`. Every run's log stays in `env_probe/`.
+- **Find what a title needs:** `py -3 -m tools.env_probe build/Release/my_game.exe` (run from where you run the game) tries the documented boot fixers one by one (plus a few GPU bundles whose switches only help together), keeps each that gets the title clearly further (longer alive, more frames, more files opened, more threads; a gain under 10% or within run-to-run noise does not count), drops any pick the title does just as well without, and with `--lock` writes the rest into `recomp.env`. Every run's log stays in `env_probe/`.
 
 The file belongs to the game, never to the toolkit: what one title needs stays in that title's repo.
 
