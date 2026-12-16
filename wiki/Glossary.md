@@ -26,6 +26,9 @@
 | **Pushbuffer** | Command queue the game fills for the GPU |
 | **MCPX / APU** | The Xbox audio chip |
 | **AC'97** | Audio codec. Some games skip init if it isn't "ready" |
+| **Security sector** | Part of the disc the Xbox reads to check the disc is real. `RECOMP_DVD_STRUCTURE` answers it |
+| **D3D device pointer** | The game's global that holds D3D's device. `tools.d3d_wait` finds it for `RECOMP_D3D_DEVICE` |
+| **GPU wait (fence)** | D3D waiting for the GPU to finish its work. With no real GPU it waits forever, unless the runtime answers |
 | **RenderWare** | Popular engine on Xbox (Burnout, GTA, THPS) |
 | **LTCG** | Link-Time Code Generation. Makes odd calling conventions |
 | **CRT** | C runtime library (`memcpy`, threads, heap) linked into the game |
@@ -38,3 +41,6 @@
 | **Game repo** | Your own repo for one game, made from `templates/new-game` |
 | **Submodule** | A Git repo inside another. Your game repo holds xboxrecomp this way |
 | **Opt-in** | Nothing goes upstream unless you choose it, file by file |
+| **Env var / E.V. / switch** | A `RECOMP_*` environment variable that turns on something a game needs. Off unless set. List: [[Environment Variables]] |
+| **recomp.env** | A game's switch file: one `KEY=VALUE` per line, read when the exe starts |
+| **env_probe** | Tool that tries switches one by one and keeps the ones that get the game further (`tools.env_probe`) |
