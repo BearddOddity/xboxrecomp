@@ -29,3 +29,9 @@ def test_add_slow_appends_once(tmp_path):
     text = open(p).read()
     assert text.startswith("#") and text.count("recomp_0053.c") == 1
     assert "\nrecomp_0053.c\n" in text     # a line of its own: CMake reads lines whole
+
+
+def test_kb_field_reads_tasklist_csv():
+    from tools.build_watch import kb_field
+    assert kb_field('"cl.exe","31220","Console","1","8,620,412 K"') == 8620412
+    assert kb_field('INFO: No tasks are running which match the specified criteria.') == 0

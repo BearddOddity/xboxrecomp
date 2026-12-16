@@ -14,6 +14,11 @@ delete its line to try it optimised again.
 
 MSVC writes an empty .obj when it starts a file and fills it at the end, so an
 empty .obj older than --stall is the chunk still being optimised.
+
+Some chunks do not take long, they take memory: one compiler grew past 10 GB
+in two minutes and starved the whole PC. So a compiler holding more than
+--max-gb (Windows) also stops the build, and every chunk still in progress
+then goes to /Od.
 """
 
 from __future__ import annotations
@@ -38,6 +43,27 @@ def stalled(build_dir, since, stall_secs, now=None):
         if st.st_size == 0 and since <= st.st_mtime <= now - stall_secs:
             out.append(os.path.splitext(os.path.basename(obj))[0] + ".c")
     return sorted(set(out))
+
+
+def compiler_gb():
+    """Largest working set of any cl.exe now running, in GB (0 off Windows)."""
+    if os.name != "nt":
+        return 0.0
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq cl.exe", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0.0
+    return max([kb_field(l) for l in out.splitlines()] or [0]) / (1024.0 * 1024.0)
+
+
+def kb_field(line):
+    """'"cl.exe","123","Console","1","8,620,412 K"' -> 8620412 (kB); 0 if not a row."""
+    parts = line.strip().split('","')
+    if len(parts) < 5:
+        return 0
+    digits = "".join(ch for ch in parts[-1] if ch.isdigit())
+    return int(digits) if digits else 0
 
 
 def add_slow(path, chunks):
@@ -67,7 +93,7 @@ def kill_tree(proc):
     proc.wait()
 
 
-def build_once(project, build, config, stall_secs, log):
+def build_once(project, build, config, stall_secs, log, max_gb=0):
     cmd = ["cmake", "--build", build, "--config", config, "--parallel"]
     if glob.glob(os.path.join(project, build, "*.sln")) or \
             glob.glob(os.path.join(project, build, "*.slnx")):
@@ -77,6 +103,10 @@ def build_once(project, build, config, stall_secs, log):
     while proc.poll() is None:
         time.sleep(10)
         slow = stalled(os.path.join(project, build), since, stall_secs)
+        if not slow and max_gb and compiler_gb() > max_gb:
+            # which compiler is which chunk is not visible from here: every
+            # chunk in progress goes to /Od (a few more than needed at worst)
+            slow = stalled(os.path.join(project, build), since, 0)
         if slow:
             kill_tree(proc)
             for c in slow:   # the stopped compile left its empty .obj behind
@@ -96,6 +126,8 @@ def main(argv=None):
     ap.add_argument("--config", default="Release")
     ap.add_argument("--stall", type=float, default=10,
                     help="minutes one chunk may take before it is built at /Od (10)")
+    ap.add_argument("--max-gb", type=float, default=6,
+                    help="a compiler holding more memory than this stops the build too (6; 0 = off)")
     ap.add_argument("--rounds", type=int, default=6, help="give up after this many stops (6)")
     ap.add_argument("--log", default="build_watch.log", help="build output, in the project")
     args = ap.parse_args(argv)
@@ -105,7 +137,8 @@ def main(argv=None):
     t0 = time.time()
     with open(os.path.join(project, args.log), "w", encoding="utf-8", errors="replace") as log:
         for round_ in range(args.rounds + 1):
-            code, slow = build_once(project, args.build, args.config, args.stall * 60, log)
+            code, slow = build_once(project, args.build, args.config, args.stall * 60, log,
+                                    args.max_gb)
             if code is not None:
                 print("build %s in %d min (log: %s)" % ("passed" if code == 0 else
                       "FAILED, exit %d" % code, (time.time() - t0) // 60, args.log))
@@ -115,8 +148,9 @@ def main(argv=None):
             # time, so a new list would be ignored by the next build: configure.
             subprocess.run(["cmake", "-S", project, "-B", os.path.join(project, args.build)],
                            stdout=log, stderr=subprocess.STDOUT)
-            print("stalled over %g min: %s -> slow_chunks.txt%s; building again"
-                  % (args.stall, ", ".join(slow), "" if new else " (already listed!)"))
+            print("stalled (over %g min or %g GB): %s -> slow_chunks.txt%s; building again"
+                  % (args.stall, args.max_gb, ", ".join(slow),
+                     "" if new else " (already listed!)"))
             if not new:
                 print("  a listed chunk still stalls: is slow_chunks.txt read by "
                       "CMakeLists.txt? (templates/new-game has the block)")
