@@ -7,7 +7,9 @@
  *   with RECOMP_PB_EXEC      the executor's semaphore releases land there
  *
  * The device is built after start, so both must follow the pointer chain
- * when it appears, not when the switch is read. Addresses are made up.
+ * when it appears, not when the switch is read. A GPU word lives in
+ * contiguous memory; a chain that ends anywhere else (a wrong guess at the
+ * global) must not be written. Addresses are made up.
  */
 #include "xbox_memory_layout.h"
 
@@ -22,7 +24,8 @@ recomp_func_t recomp_lookup_manual(unsigned int va) { (void)va; return 0; }
 
 #define DEV_PTR 0x00300000u   /* the title's global */
 #define DEV     0x00301000u   /* the device D3D builds */
-#define SEM     0x00302000u   /* the word only the GPU moves */
+#define SEM     0x80200000u   /* the word only the GPU moves (contiguous) */
+#define RAM     0x00302000u   /* ordinary title data */
 
 static int failures;
 static void check(int ok, const char *what)
@@ -87,6 +90,18 @@ int main(int argc, char **argv)
     for (i = 0; i < 200 && *guest(SEM) != 1240; i++)
         usleep(5000);
     check(*guest(SEM) == 1240, "and keeps up as D3D writes more");
+    *guest(DEV + 0x30) = RAM;          /* not a GPU word: a wrong global */
+    *guest(RAM) = 7;
+    usleep(50000);
+    check(*guest(RAM) == 7, "mirror leaves title data alone");
+    /* A project's own mirror keeps writing where it was told. */
+    *guest(DEV_PTR + 0x100) = DEV + 0x200;
+    *guest(DEV + 0x200 + 0x2C) = 55;
+    *guest(DEV + 0x200 + 0x30) = RAM + 0x10;
+    xbox_Nv2aMirrorFence(DEV_PTR + 0x100, 0x2C, 0x30);
+    for (i = 0; i < 200 && *guest(RAM + 0x10) != 55; i++)
+        usleep(5000);
+    check(*guest(RAM + 0x10) == 55, "a project's mirror still writes RAM");
     xbox_MemoryLayoutShutdown();
 
     /* Honest: the executor owns the word. */
@@ -103,6 +118,8 @@ int main(int argc, char **argv)
     check(xbox_D3dSemaphoreVa() == SEM + 0x40, "follows the field after a reset");
     *guest(DEV + 0x30) = SEM + 2;
     check(xbox_D3dSemaphoreVa() == 0, "rejects an unaligned word");
+    *guest(DEV + 0x30) = RAM;
+    check(xbox_D3dSemaphoreVa() == 0, "rejects a word outside contiguous memory");
     setenv("RECOMP_D3D_CAUGHT_UP", "1", 1);
     xbox_MemoryLayoutShutdown();
     xbox_MemoryLayoutInit(xbe, n);

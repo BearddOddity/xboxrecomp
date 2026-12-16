@@ -1028,6 +1028,7 @@ static struct {
     uint32_t device_ptr_va;
     uint32_t put_off;
     uint32_t get_ptr_off;
+    int      gpu_only;   /* RECOMP_D3D_DEVICE's: write only a contiguous word */
 } g_fence_mirrors[XBOX_MAX_FENCE_MIRRORS];
 static int g_fence_mirror_count = 0;
 
@@ -1039,6 +1040,7 @@ int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
     g_fence_mirrors[g_fence_mirror_count].device_ptr_va = device_ptr_va;
     g_fence_mirrors[g_fence_mirror_count].put_off = put_off;
     g_fence_mirrors[g_fence_mirror_count].get_ptr_off = get_ptr_off;
+    g_fence_mirrors[g_fence_mirror_count].gpu_only = 0;
     g_fence_mirror_count++;
     fprintf(stderr, "  NV2A fence mirror: device at 0x%08X,"
             " PUT +0x%X -> *(GET +0x%X)\n",
@@ -1333,7 +1335,11 @@ static void d3d_device_init(void)
         fprintf(stderr, "  D3D device pointer at 0x%08X: the pushbuffer"
                         " executor writes its GPU semaphore\n", va);
     } else {
-        xbox_Nv2aMirrorFence(va, 0x2C, 0x30);
+        /* The address is a guess (tools.d3d_wait), so this mirror writes
+         * only a word where a GPU semaphore can be. A project's own
+         * xbox_Nv2aMirrorFence keeps writing wherever it was told. */
+        if (xbox_Nv2aMirrorFence(va, 0x2C, 0x30) == 0)
+            g_fence_mirrors[g_fence_mirror_count - 1].gpu_only = 1;
     }
 }
 
@@ -1372,7 +1378,8 @@ static void fence_mirrors_tick(void)
             continue;
         get_ptr = *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].get_ptr_off)
                                          + g_memory_offset);
-        if (!gpu_word_ok(get_ptr))
+        if (g_fence_mirrors[i].gpu_only ? !gpu_word_ok(get_ptr)
+                                        : !fence_readable(get_ptr, 4))
             continue;
         {
             volatile uint32_t *fence =
