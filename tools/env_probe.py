@@ -10,12 +10,13 @@ just as well without is dropped. With --lock the rest go into recomp.env.
 "Further" is read from what every title's log has, in this order:
   0. a run that does not crash (or bug check) beats one that does
   1. alive    seconds before it crashed or exited (capped at --secs)
-  2. flips    frames presented ([GPU] ... flips, with RECOMP_PB_EXEC)
-  3. files    distinct game files opened ([FILE] ... -> 0x00000000)
-  4. threads  guest threads started (PsCreateSystemThreadEx #N)
+  2. files    distinct game files opened ([FILE] ... -> 0x00000000)
+  3. lit      percent of the run's last frame that is not black
+  4. flips    frames presented ([GPU] ... flips, with RECOMP_PB_EXEC)
+  5. threads  guest threads started (PsCreateSystemThreadEx #N)
 A gain counts only when it is bigger than the two plain runs differ by,
-bigger than 10% of the best so far, and for flips more than 2 (one or two
-extra flips are luck, not a fix).
+bigger than 10% of the best so far, for flips more than 2 (one or two
+extra flips are luck, not a fix) and for lit more than 5 points.
 
 A title that quits before a gate (a media check, say) shows nothing for the
 switches tried before the one that opens it, so those get a second pass on
@@ -52,6 +53,7 @@ import glob
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -98,7 +100,7 @@ CANDIDATES = [
 # Files come before flips: a loading or black screen can flip thousands of
 # times a second, so a switch that lets the title open five times the files at
 # a few percent fewer flips got further, not less far.
-METRICS = ("alive", "files", "flips", "threads")
+METRICS = ("alive", "files", "lit", "flips", "threads")
 
 
 def d3d_candidates(xbe):
@@ -142,6 +144,33 @@ _EXIT = re.compile(r"\[EXIT\] (.+?)\s*$|\*\*\* (KeBugCheck(?:Ex)?: code=0x[0-9A-
 _ACTIVE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(\S.*?)\s*$")
 
 
+def bmp_lit(path, step=8):
+    """Percent of the picture that is not black (every step-th pixel), from
+    an uncompressed 24/32-bit BMP; 0 when there is no picture. A title screen
+    and a black screen can show the same file and frame counts: Backyard
+    Wrestling 2 reached 129 files either way, and drew its title only with
+    RECOMP_HEAP_RECLAIM."""
+    try:
+        with open(path, "rb") as f:
+            d = f.read()
+        off, w, h, bpp = (struct.unpack_from("<I", d, 10)[0], struct.unpack_from("<i", d, 18)[0],
+                          abs(struct.unpack_from("<i", d, 22)[0]), struct.unpack_from("<H", d, 28)[0])
+    except (OSError, TypeError, struct.error):
+        return 0
+    if bpp not in (24, 32) or w <= 0 or h <= 0:
+        return 0
+    bpx, row = bpp // 8, (w * (bpp // 8) + 3) & ~3
+    seen = lit = 0
+    for y in range(0, h, step):
+        for x in range(0, w, step):
+            i = off + y * row + x * bpx
+            if i + 3 > len(d):
+                continue
+            seen += 1
+            lit += d[i] > 16 or d[i + 1] > 16 or d[i + 2] > 16
+    return 100 * lit // seen if seen else 0
+
+
 def measure(log_text, alive, crashed):
     """Progress numbers for one run's log."""
     return {
@@ -157,7 +186,7 @@ def measure(log_text, alive, crashed):
 
 
 MIN_GAIN = 0.10   # of the larger of the two values compared
-MIN_ABS = {"flips": 2}   # a gain must exceed this too: 0 -> 1 flip is 100%, and luck
+MIN_ABS = {"flips": 2, "lit": 5}   # a gain must exceed this too: 0 -> 1 flip is 100%, and luck
 
 
 def further(new, best, noise):
@@ -172,9 +201,9 @@ def further(new, best, noise):
     if best["flips"] > MIN_ABS["flips"] and new["flips"] <= MIN_ABS["flips"]:
         return False   # more files, but drawing stopped: a regression
     for key in METRICS:
-        gain = new[key] - best[key]
-        floor = max(noise.get(key, 0), MIN_GAIN * max(new[key], best[key]),
-                    MIN_ABS.get(key, 0))
+        n, b = new.get(key, 0), best.get(key, 0)
+        gain = n - b
+        floor = max(noise.get(key, 0), MIN_GAIN * max(n, b), MIN_ABS.get(key, 0))
         if abs(gain) > floor:
             return gain > 0
     return False
@@ -222,6 +251,7 @@ def run_once(cmd, extra_env, secs, log_path, cwd=None):
     for f in frames[:-1]:
         os.remove(f)          # one picture per run is plenty
     m["shot"] = frames[-1] if frames else None
+    m["lit"] = bmp_lit(m["shot"])
     return m
 
 

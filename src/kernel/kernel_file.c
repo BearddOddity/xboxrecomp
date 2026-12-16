@@ -404,6 +404,15 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             cache_vol_mark(h);
     } else {
         DWORD access = xbox_access_to_win32(DesiredAccess);
+        DWORD share = xbox_share_to_win32(ShareAccess);
+        /* A reader shares everything. The disc's file system does not check
+         * share access, so a title may open a file it is still reading with a
+         * share mode Windows refuses (Lord of the Rings reopens Utility.xpr
+         * with no sharing while an earlier handle reads it). Sharing costs a
+         * reader nothing; writers keep the mode they asked for. */
+        if (!(access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA
+                        | FILE_APPEND_DATA | DELETE)))
+            share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         /* Read-only opens go through the host cache even when the title asks
          * for no buffering: reads are synchronous here, and a title that holds
          * a lock across an async stream read otherwise waits out every disk
@@ -423,7 +432,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
                  && (fad.nFileSizeHigh || fad.nFileSizeLow);
         h = INVALID_HANDLE_VALUE;
         if (defer) {
-            h = CreateFileW(win_path, access, xbox_share_to_win32(ShareAccess),
+            h = CreateFileW(win_path, access, share,
                 NULL, OPEN_EXISTING, flags_and_attrs, NULL);
             if (h != INVALID_HANDLE_VALUE)
                 overwrite_take(h);          /* a stale mark; see below */
@@ -433,8 +442,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
                 XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile: overwrite of %S deferred", win_path);
         }
         if (h == INVALID_HANDLE_VALUE) {    /* not deferred, or it vanished */
-            h = CreateFileW(win_path, access,
-                xbox_share_to_win32(ShareAccess), NULL,
+            h = CreateFileW(win_path, access, share, NULL,
                 xbox_disposition_to_win32(CreateDisposition), flags_and_attrs, NULL);
             /* A HANDLE value is reused once closed, and a pending handle
              * closed by DuplicateHandle(DUPLICATE_CLOSE_SOURCE) never went
