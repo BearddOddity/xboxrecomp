@@ -1334,6 +1334,8 @@ static void d3d_device_init(void)
     uint32_t va = e ? (uint32_t)strtoul(e, &end, 0) : 0;
 
     g_d3d_device_va = 0;
+    g_d3d_put_off = 0x2C;
+    g_d3d_get_off = 0x30;
     if (!va)
         return;
     if (end && *end == ':') {

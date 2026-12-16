@@ -127,6 +127,20 @@ int main(int argc, char **argv)
     check(xbox_D3dSemaphoreVa() == 0, "RECOMP_D3D_CAUGHT_UP keeps the executor off it");
     xbox_MemoryLayoutShutdown();
 
+    /* A title with its own D3D: the pair sits at other offsets. */
+    unsetenv("RECOMP_D3D_CAUGHT_UP");
+    setenv("RECOMP_D3D_DEVICE", "0x00300000:0x10:0x80", 1);
+    xbox_MemoryLayoutInit(xbe, n);
+    build_device();
+    *guest(DEV + 0x80) = SEM + 0x20;
+    check(xbox_D3dSemaphoreVa() == SEM + 0x20, "va:put:get reads the word at the given offset");
+    xbox_MemoryLayoutShutdown();
+    setenv("RECOMP_D3D_DEVICE", "0x00300000", 1);   /* plain form again */
+    xbox_MemoryLayoutInit(xbe, n);
+    build_device();
+    check(xbox_D3dSemaphoreVa() == SEM, "the plain form goes back to +0x30");
+    xbox_MemoryLayoutShutdown();
+
     printf("%s\n", failures ? "FAILED" : "all passed");
     free(xbe);
     return failures != 0;
