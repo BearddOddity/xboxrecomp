@@ -19,6 +19,7 @@
 | Tool | Does |
 |---|---|
 | `new_game` | `--toml` writes a `game.toml` (copies the template first if the folder is new). Prefer `xbr new`, see [[xboxrecomp CLI]] |
+| `setup_check` | Checks your PC has everything; a fix for each problem. See [[Check Your PC]] |
 | `doctor.py` | Bring-up health report |
 | `stackwalk.py`, `symbolize.py` | Crash backtraces |
 | `seed_from_log` | Adds functions seen at runtime but missed by disasm. Needs a **UTF-8** log; try `--dry-run` first. See [ICALL fix loop](Debugging#the-icall-fix-loop) |
