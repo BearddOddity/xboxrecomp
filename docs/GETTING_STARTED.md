@@ -386,6 +386,18 @@ toolkit's `CMakeLists.txt` instead of your project's.
 
 **It will crash.** That's expected and normal. The stderr log tells you what happened.
 
+**Shortcut:** once `tools.new_game` has made the project, one command runs the
+first loop of Steps 3-8 unattended: lift, build (with `build_watch`), try the
+runtime switches (`tools.env_probe --lock`, results in `recomp.env`), and feed
+the functions the runs found missing back into the lifter, then go again:
+
+```bash
+py -3 -m tools.first_boot path/to/my_xbox_game --game-dir "D:/games/My Game"   # from the xboxrecomp clone
+```
+
+Each round's probe table and logs stay in the project (`first_boot/round<N>/`).
+Read on for what it does when you need to do a step by hand.
+
 ## Step 8: Debug Iteratively
 
 This is where the real work begins. The general pattern:
