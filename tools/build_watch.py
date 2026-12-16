@@ -135,6 +135,7 @@ def main(argv=None):
     project = os.path.abspath(args.project)
     slow_txt = os.path.join(project, "slow_chunks.txt")
     t0 = time.time()
+    retried = set()   # listed chunks that stalled once: a configure may not have seen them yet
     with open(os.path.join(project, args.log), "w", encoding="utf-8", errors="replace") as log:
         for round_ in range(args.rounds + 1):
             code, slow = build_once(project, args.build, args.config, args.stall * 60, log,
@@ -152,9 +153,14 @@ def main(argv=None):
                   % (args.stall, args.max_gb, ", ".join(slow),
                      "" if new else " (already listed!)"))
             if not new:
-                print("  a listed chunk still stalls: is slow_chunks.txt read by "
-                      "CMakeLists.txt? (templates/new-game has the block)")
-                return 1
+                # Listed by hand after the last configure, the chunk was still
+                # built optimised: the configure above fixes that, so try once
+                # more. Stalling again after it means /Od is not applied.
+                if set(slow) & retried:
+                    print("  a listed chunk still stalls: is slow_chunks.txt read by "
+                          "CMakeLists.txt? (templates/new-game has the block)")
+                    return 1
+                retried |= set(slow)
     print("gave up after %d stops" % args.rounds)
     return 1
 

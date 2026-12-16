@@ -35,3 +35,16 @@ def test_kb_field_reads_tasklist_csv():
     from tools.build_watch import kb_field
     assert kb_field('"cl.exe","31220","Console","1","8,620,412 K"') == 8620412
     assert kb_field('INFO: No tasks are running which match the specified criteria.') == 0
+
+
+def test_a_listed_chunk_gets_one_more_build_after_configure(tmp_path, monkeypatch, capsys):
+    import subprocess
+    from tools import build_watch
+    (tmp_path / "slow_chunks.txt").write_text("recomp_0006.c\n")   # listed by hand
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
+    runs = iter([(None, ["recomp_0006.c"]), (0, [])])
+    monkeypatch.setattr(build_watch, "build_once", lambda *a, **k: next(runs))
+    assert build_watch.main([str(tmp_path)]) == 0
+    runs = iter([(None, ["recomp_0006.c"])] * 2)
+    assert build_watch.main([str(tmp_path)]) == 1
+    assert "still stalls" in capsys.readouterr().out
