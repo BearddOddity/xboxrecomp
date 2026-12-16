@@ -32,6 +32,8 @@ You don't have to guess. Two tools do it for you (on the fork's `contribution` b
 
 Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds the address and tries it for you.
 
+**Stuck on a black screen during the intro movie?** Add `RECOMP_SKIP_MOVIES=1` *. Two test games went from there to their title screen (Press START, main menu).
+
 ## First run
 
 | Variable | What it does |
@@ -59,6 +61,9 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | `RECOMP_AC97_READY=1` | Says the audio chip is ready. Fixes games that skip init when audio fails |
 | `RECOMP_ETH_LINK=0` | Reports no network cable. Skips DHCP waits |
 | `RECOMP_DVD_STRUCTURE=1` * | Answers the disc checks a real drive answers. Fixes games that reboot at 0 s (`[EXIT] HalReturnToFirmware routine=2`) |
+| `RECOMP_ASYNC_IO=1` | Reports a disc read as still in progress, as a real drive does. Fixes games that show "There's a problem with the disc you're using" |
+| `RECOMP_IO_APC_DEFER=1` * | Runs a read's "done" callback at the game's next wait, as a real Xbox does, not inside the read. Fixes loading or a movie that stops right after a file read |
+| `RECOMP_SKIP_MOVIES=1` * | Tells the game its movie files (`.xmv` `.bik` `.sfd` `.wmv`) are missing, so it skips them. Fixes a black screen during an intro movie. For bring-up only: you lose the movies |
 | `RECOMP_CMDLINE=<text>` | Passes a command line to the game |
 | `RECOMP_SAVE_DIR=<dir>` | Where saves go (absolute path) |
 
@@ -69,6 +74,7 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | `RECOMP_PB_EXEC=1` | Runs the game's GPU pushbuffer (for titles with static XDK D3D) |
 | `RECOMP_D3D_DEVICE=<va>` * | Answers D3D's "wait for the GPU" loop. Fixes a black window with 0 frames. `<va>` comes from `py -3 -m tools.d3d_wait game\default.xbe` |
 | `RECOMP_D3D_CAUGHT_UP=1` * | With `RECOMP_D3D_DEVICE` + `RECOMP_PB_EXEC`: the GPU always reads as finished. Try it if the set above still shows nothing |
+| `RECOMP_PVIDEO=1` * | With `RECOMP_FB_WINDOW`: shows movies drawn on the video overlay and hands each frame back to the game. Not yet proven on a real game |
 | `RECOMP_NV2A_TRACE` | Shows whether the GPU queue moves at all |
 | `RECOMP_PGRAPH_TRAP=1` | Needed for D3D8 3925 flips (Windows) |
 | `RECOMP_VBLANK[=paced]` | Raises vblank interrupts |
