@@ -4,14 +4,16 @@ Runs the game once as it is (twice, to see how much a run varies), then once
 more per candidate switch, each for a fixed time. A switch is kept when the
 run gets further than the best so far; later candidates are tried on top of
 the kept ones, so a switch that only helps after another one still shows.
-With --lock the kept switches are written into the game's recomp.env.
+At the end each kept switch is tried once more without it; one the game does
+just as well without is dropped. With --lock the rest go into recomp.env.
 
 "Further" is read from what every title's log has, in this order:
   1. alive    seconds before it crashed or exited (capped at --secs)
   2. flips    frames presented ([GPU] ... flips, with RECOMP_PB_EXEC)
   3. files    distinct game files opened ([FILE] ... -> 0x00000000)
   4. threads  guest threads started (PsCreateSystemThreadEx #N)
-A gain smaller than the two plain runs differ by counts as noise.
+A gain counts only when it is bigger than the two plain runs differ by and
+bigger than 10% of the best so far (one extra flip is luck, not a fix).
 
 Run it from the folder you run the game from (the one holding game/):
 
@@ -81,17 +83,22 @@ def measure(log_text, alive, crashed):
     }
 
 
+MIN_GAIN = 0.10   # of the larger of the two values compared
+
+
 def further(new, best, noise):
     """True when `new` got further than `best` by more than run-to-run noise.
 
     Metrics are compared in METRICS order; the first one that differs by more
-    than its noise decides. A run that crashed never beats one that did not.
+    than its noise, and by more than MIN_GAIN of the larger value, decides.
+    A run that crashed never beats one that did not.
     """
     if new["crashed"] and not best["crashed"]:
         return False
     for key in METRICS:
         gain = new[key] - best[key]
-        if abs(gain) > noise.get(key, 0):
+        floor = max(noise.get(key, 0), MIN_GAIN * max(new[key], best[key]))
+        if abs(gain) > floor:
             return gain > 0
     return False
 
@@ -168,8 +175,8 @@ def main(argv=None):
     tries = [c for c in tries if c.split("=", 1)[0] not in on]
     os.makedirs(args.logs, exist_ok=True)
     print("recomp.env: %s (%d switch(es) already on)" % (args.env, len(on)))
-    print("%d candidate(s), %gs each, plus 2 plain runs: about %d min"
-          % (len(tries), args.secs, (len(tries) + 2) * args.secs // 60 + 1))
+    print("%d candidate(s), %gs each, plus 2 plain runs and a check of the picks:"
+          " about %d min" % (len(tries), args.secs, (len(tries) + 5) * args.secs // 60 + 1))
 
     plain = [run_once(args.cmd, {}, args.secs, os.path.join(args.logs, "plain%d.log" % i))
              for i in (1, 2)]
@@ -178,6 +185,7 @@ def main(argv=None):
     print("plain run:     %s   (run-to-run noise: %s)"
           % (_fmt(best), ", ".join("%s %d" % (k, noise[k]) for k in METRICS)))
 
+    print("(each switch is tried on top of the ones kept above it)")
     kept, notes = [], {}
     for i, item in enumerate(tries, 1):
         if "=" not in item:
@@ -198,6 +206,19 @@ def main(argv=None):
         else:
             verdict = "no gain"
         print("%-28s %s   %s" % (item, _fmt(m), verdict))
+
+    if len(kept) > 1:
+        print("\nCheck: each kept switch left out once")
+        for item in list(kept):
+            rest = [c for c in kept if c != item]
+            log = os.path.join(args.logs, "check_without_%s.log" % re.sub(r"\W", "_", item))
+            m = run_once(args.cmd, dict(c.split("=", 1) for c in rest), args.secs, log)
+            if further(best, m, noise):
+                verdict = "needed"
+            else:
+                kept.remove(item)
+                verdict = "DROP (no worse without it)"
+            print("without %-20s %s   %s" % (item, _fmt(m), verdict))
 
     print()
     if not kept:

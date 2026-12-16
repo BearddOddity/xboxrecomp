@@ -9,14 +9,14 @@ from tools import env_probe
 FAKE_GAME = r'''
 import os, sys
 e = os.environ.get
-files = 3 + (5 if e("RECOMP_PB_EXEC") else 0)
+files = 8 if e("RECOMP_PB_EXEC") else 5 if e("RECOMP_AC97_READY") else 3
 for i in range(files):
     print("  [FILE] D:\\g\\f%d.bin (disp 1 opts 0x0 from 0x00011000) -> 0x00000000" % i)
 print("  [FILE] D:\\g\\gone.bin (disp 1) -> 0xC0000034 FAILED (win32 err=2)")
 for i in range(1, 3):
     print("  [KERNEL] PsCreateSystemThreadEx #%d: routine=0x00012345 ctx1=0 ctx2=0" % i)
 if e("RECOMP_PB_EXEC") and e("RECOMP_VBLANK"):
-    print("[GPU] 30.00 fps (120 flips)")
+    print("[GPU] 30.00 fps (%d flips)" % (121 if e("RECOMP_FLIP_PACING") else 120))
 if e("RECOMP_GUEST_LOCK"):
     for i in range(20):
         print("  [FILE] D:\\g\\x%d.bin (disp 1 opts 0x0 from 0x00011000) -> 0x00000000" % i)
@@ -39,6 +39,8 @@ def test_further_respects_order_noise_and_crashes():
     base = {"alive": 30, "flips": 0, "files": 10, "threads": 2, "crashed": False}
     assert env_probe.further(dict(base, files=12), base, {})
     assert not env_probe.further(dict(base, files=12), base, {"files": 3})
+    assert not env_probe.further(dict(base, files=11), base, {})     # under 10%
+    assert not env_probe.further(dict(base, flips=61), dict(base, flips=60), {})
     assert not env_probe.further(dict(base, alive=10, files=99), base, {})
     assert not env_probe.further(dict(base, files=99, crashed=True), base, {})
     crashed = dict(base, alive=3, crashed=True)
@@ -51,18 +53,23 @@ def test_cycle_keeps_what_helps_and_locks_it(tmp_path, monkeypatch):
     env = tmp_path / "recomp.env"
     env.write_text("# switches\nRECOMP_FB_WINDOW=1\n#RECOMP_PB_EXEC=1\n#RECOMP_VBLANK=1\n")
     monkeypatch.chdir(tmp_path)
-    for k in ("RECOMP_PB_EXEC", "RECOMP_VBLANK", "RECOMP_GUEST_LOCK", "RECOMP_MUTE"):
+    for k in ("RECOMP_PB_EXEC", "RECOMP_VBLANK", "RECOMP_GUEST_LOCK", "RECOMP_MUTE",
+              "RECOMP_AC97_READY", "RECOMP_FLIP_PACING"):
         monkeypatch.delenv(k, raising=False)
     code = env_probe.main([
         "--secs", "20", "--env", str(env), "--logs", str(tmp_path / "logs"),
-        "--only", "RECOMP_GUEST_LOCK=1,RECOMP_PB_EXEC=1,RECOMP_MUTE=1,RECOMP_VBLANK=1,RECOMP_FB_WINDOW=0",
+        "--only", "RECOMP_GUEST_LOCK=1,RECOMP_AC97_READY=1,RECOMP_PB_EXEC=1,RECOMP_MUTE=1,"
+                  "RECOMP_VBLANK=1,RECOMP_FLIP_PACING=1,RECOMP_FB_WINDOW=0",
         "--lock", sys.executable, str(game)])
     assert code == 0
     text = env.read_text()
-    assert "\nRECOMP_PB_EXEC=1\n" in text            # files +5
+    assert "\nRECOMP_PB_EXEC=1\n" in text            # files 5 -> 8
     assert "\nRECOMP_VBLANK=1\n" in text             # flips, on top of PB_EXEC
     assert "RECOMP_GUEST_LOCK" not in text           # more files, but crashed
     assert "RECOMP_MUTE" not in text                 # no gain
+    assert "RECOMP_FLIP_PACING" not in text          # one extra flip: noise
+    assert "RECOMP_AC97_READY" not in text           # kept, then PB_EXEC covers it
     assert text.count("RECOMP_FB_WINDOW") == 1       # already on: not retried
     assert text.count("# env_probe") == 2
-    assert len(list((tmp_path / "logs").glob("*.log"))) == 6
+    # 2 plain + 6 tried (FB_WINDOW is on already) + 3 checks of the picks
+    assert len(list((tmp_path / "logs").glob("*.log"))) == 11
