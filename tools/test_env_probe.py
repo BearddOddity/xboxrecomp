@@ -36,6 +36,8 @@ def test_measure_reads_every_signal():
                  "exit": ""}
     m = env_probe.measure("[EXIT] HalReturnToFirmware routine=2\n", 0.1, False)
     assert m["exit"] == "HalReturnToFirmware routine=2" and m["alive"] == 0
+    m = env_probe.measure("  [KERNEL] *** KeBugCheck: code=0x00000000 ***\n", 30, False)
+    assert m["crashed"] and m["exit"] == "KeBugCheck: code=0x00000000"
 
 
 def test_further_respects_order_noise_and_crashes():
@@ -48,6 +50,7 @@ def test_further_respects_order_noise_and_crashes():
     assert not env_probe.further(dict(base, files=99, crashed=True), base, {})
     crashed = dict(base, alive=3, crashed=True)
     assert env_probe.further(dict(crashed, alive=8), crashed, {})
+    assert env_probe.further(dict(base, files=1), dict(base, crashed=True), {})
 
 
 def test_cycle_keeps_what_helps_and_locks_it(tmp_path, monkeypatch):

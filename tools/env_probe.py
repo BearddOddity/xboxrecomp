@@ -8,6 +8,7 @@ At the end each kept switch is tried once more without it; one the game does
 just as well without is dropped. With --lock the rest go into recomp.env.
 
 "Further" is read from what every title's log has, in this order:
+  0. a run that does not crash (or bug check) beats one that does
   1. alive    seconds before it crashed or exited (capped at --secs)
   2. flips    frames presented ([GPU] ... flips, with RECOMP_PB_EXEC)
   3. files    distinct game files opened ([FILE] ... -> 0x00000000)
@@ -69,7 +70,7 @@ METRICS = ("alive", "flips", "files", "threads")
 _FILE_OK = re.compile(r"\[FILE\] (.+?) \(disp \d+ opts .*?-> 0x00000000\s*$", re.M)
 _THREAD = re.compile(r"PsCreateSystemThreadEx #(\d+)")
 _FLIPS = re.compile(r"\[GPU\] [\d.]+ fps \((\d+) flips\)")
-_EXIT = re.compile(r"\[EXIT\] (.+?)\s*$", re.M)
+_EXIT = re.compile(r"\[EXIT\] (.+?)\s*$|\*\*\* (KeBugCheck(?:Ex)?: code=0x[0-9A-Fa-f]+)", re.M)
 _ACTIVE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(\S.*?)\s*$")
 
 
@@ -80,9 +81,10 @@ def measure(log_text, alive, crashed):
         "flips": max((int(n) for n in _FLIPS.findall(log_text)), default=0),
         "files": len(set(_FILE_OK.findall(log_text))),
         "threads": max((int(n) for n in _THREAD.findall(log_text)), default=0),
-        "crashed": crashed or "[CRASH]" in log_text,
-        # the title's own exit or reboot request ([EXIT] HalReturnToFirmware ...)
-        "exit": (_EXIT.findall(log_text) or [""])[-1],
+        # a bug check is the title giving up, even when the process lives on
+        "crashed": crashed or "[CRASH]" in log_text or "KeBugCheck" in log_text,
+        # the title's own exit, reboot or bug check ([EXIT] HalReturnToFirmware ...)
+        "exit": "".join((_EXIT.findall(log_text) or [("", "")])[-1]),
     }
 
 
@@ -94,10 +96,10 @@ def further(new, best, noise):
 
     Metrics are compared in METRICS order; the first one that differs by more
     than its noise, and by more than MIN_GAIN of the larger value, decides.
-    A run that crashed never beats one that did not.
+    A run that did not crash beats one that did, whatever the numbers.
     """
-    if new["crashed"] and not best["crashed"]:
-        return False
+    if new["crashed"] != best["crashed"]:
+        return best["crashed"]   # not crashing beats any score that did
     for key in METRICS:
         gain = new[key] - best[key]
         floor = max(noise.get(key, 0), MIN_GAIN * max(new[key], best[key]))
