@@ -13,6 +13,11 @@ global the most such waits go through:
 
     py -3 -m tools.d3d_wait game/default.xbe
 
+Some titles link a D3D build whose device fields sit four bytes later: the
+write sequence at +0x30 and the GPU word's pointer at +0x34. When no wait reads
+the stock offsets, the shifted ones are tried, and the switch takes the
+offset form (RECOMP_D3D_DEVICE=<va>:0x30:0x34).
+
 Nothing here names a game; tools.env_probe runs it itself when it finds
 game/default.xbe.
 """
@@ -29,11 +34,15 @@ DATA_SECTIONS = {".data", ".data1", ".rdata", ".idata", ".edata", ".reloc", ".tl
 WINDOW = 16   # instructions between the loads that still count as one wait
 
 
-def find(code, is_global):
+# (write sequence, GPU word pointer) offsets in the device: stock XDK D3D first.
+OFFSETS = ((0x2C, 0x30), (0x30, 0x34))
+
+
+def find(code, is_global, put=0x2C, get=0x30):
     """code: [(va, bytes)] of executable sections. is_global(va) -> bool.
 
     Returns [(global_va, waits)], most waits first, for globals that are
-    also read at +0x2C (the write sequence) somewhere.
+    also read at +put (the write sequence) somewhere.
     """
     cs = Cs(CS_ARCH_X86, CS_MODE_32)
     cs.detail = True
@@ -52,9 +61,9 @@ def find(code, is_global):
                 m = op.mem
                 got = dev.get(m.base)
                 if got and i - got[1] <= WINDOW and not m.index:
-                    if m.disp == 0x2C:
+                    if m.disp == put:
                         seq.add(got[0])
-                    elif m.disp == 0x30 and insn.mnemonic == "mov":
+                    elif m.disp == get and insn.mnemonic == "mov":
                         new_sem = got[0]
                 got = sem.get(m.base)
                 if got and i - got[1] <= WINDOW and m.disp == 0 and not m.index:
@@ -76,13 +85,33 @@ def find(code, is_global):
 
 
 def find_in_xbe(path):
+    """[(global_va, waits)] at the stock offsets (see find_offsets_in_xbe)."""
+    found, offs = find_offsets_in_xbe(path)
+    return found if offs == OFFSETS[0] else []
+
+
+def switch_value(g, offs):
+    """RECOMP_D3D_DEVICE's value: the plain form for stock offsets."""
+    if offs == OFFSETS[0]:
+        return "0x%08X" % g
+    return "0x%08X:0x%X:0x%X" % (g, offs[0], offs[1])
+
+
+def find_offsets_in_xbe(path):
+    """([(global_va, waits)], (put, get)) for the first offset pair any wait
+    reads, or ([], None)."""
     from tools.xbe_parser.xbe_parser import SECTION_EXECUTABLE, XBEParser
     xbe = XBEParser(path).parse()
     code = [(s.virtual_addr, xbe.raw_data[s.raw_addr:s.raw_addr + s.raw_size])
             for s in xbe.sections
             if s.flags & SECTION_EXECUTABLE and s.raw_size and s.name not in DATA_SECTIONS]
     spans = [(s.virtual_addr, s.virtual_addr + s.virtual_size) for s in xbe.sections]
-    return find(code, lambda va: any(lo <= va < hi for lo, hi in spans))
+    is_global = lambda va: any(lo <= va < hi for lo, hi in spans)
+    for put, get in OFFSETS:
+        found = find(code, is_global, put, get)
+        if found:
+            return found, (put, get)
+    return [], None
 
 
 def main(argv=None):
@@ -90,7 +119,7 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("xbe", help="the title's default.xbe")
     args = ap.parse_args(argv)
-    found = find_in_xbe(args.xbe)
+    found, offs = find_offsets_in_xbe(args.xbe)
     if not found:
         print("No XDK D3D GPU wait found: the title may not use the stock D3D"
               " library. RECOMP_D3D_DEVICE does not apply.")
@@ -99,7 +128,9 @@ def main(argv=None):
         print("0x%08X  %d wait(s) read GPU progress through it" % (g, n))
     print("\nAdd to recomp.env (with RECOMP_PB_EXEC=1 the pushbuffer executor"
           " answers the wait; without it the GPU reads as always caught up):")
-    print("RECOMP_D3D_DEVICE=0x%08X" % found[0][0])
+    if offs != OFFSETS[0]:
+        print("(device fields at +0x%X/+0x%X, not the stock +0x2C/+0x30)" % offs)
+    print("RECOMP_D3D_DEVICE=" + switch_value(found[0][0], offs))
     return 0
 
 

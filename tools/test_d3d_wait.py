@@ -40,3 +40,24 @@ def test_finds_the_device_global_and_skips_lookalikes():
 
 def test_nothing_found_in_code_without_the_wait():
     assert find([(0x00011000, DECOY + CLOBBERED)], in_data) == []
+
+
+# A D3D build whose fields sit four bytes later: seq at +0x30, GPU word at +0x34.
+SHIFTED = bytes.fromhex(
+    "8B3580341200"   # mov esi,[0x00123480]
+    "8B4634"         # mov eax,[esi+0x34]
+    "8B08"           # mov ecx,[eax]
+    "8B4630"         # mov eax,[esi+0x30]
+    "C3")
+
+
+def test_shifted_offsets_found_only_when_asked_for():
+    code = [(0x00011000, SHIFTED)]
+    assert find(code, in_data) == []
+    assert find(code, in_data, 0x30, 0x34) == [(0x00123480, 1)]
+
+
+def test_switch_value_forms():
+    from tools.d3d_wait import switch_value
+    assert switch_value(0x00123450, (0x2C, 0x30)) == "0x00123450"
+    assert switch_value(0x00124180, (0x30, 0x34)) == "0x00124180:0x30:0x34"
