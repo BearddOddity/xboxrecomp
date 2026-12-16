@@ -1295,6 +1295,58 @@ uint32_t xbox_Nv2aFenceWordVa(void)
     return 0;
 }
 
+/*
+ * RECOMP_D3D_DEVICE=0x<va>: the guest global that holds the XDK D3D device
+ * pointer (py -3 -m tools.d3d_wait <xbe> finds it). D3D waits for the GPU by
+ * comparing its write sequence at device+0x2C with the word device+0x30
+ * points to, which only the GPU moves; nothing moves it here, so the title
+ * spins at its first fence or ring-space check with no frames.
+ *
+ * With RECOMP_PB_EXEC the executor writes its semaphore releases (0x1D70)
+ * into that word, so the wait sees real progress. Without it, or with
+ * RECOMP_D3D_CAUGHT_UP=1, a fence mirror copies +0x2C into it every tick:
+ * the GPU always reads as caught up. See d3d8ltcg-device-context.md.
+ */
+static uint32_t g_d3d_device_va;    /* set only when the executor feeds it */
+
+static void d3d_device_init(void)
+{
+    const char *e = getenv("RECOMP_D3D_DEVICE");
+    uint32_t va = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
+
+    g_d3d_device_va = 0;
+    if (!va)
+        return;
+    if (getenv("RECOMP_PB_EXEC") && !getenv("RECOMP_D3D_CAUGHT_UP")) {
+        g_d3d_device_va = va;
+        fprintf(stderr, "  D3D device pointer at 0x%08X: the pushbuffer"
+                        " executor writes its GPU semaphore\n", va);
+    } else {
+        xbox_Nv2aMirrorFence(va, 0x2C, 0x30);
+    }
+}
+
+uint32_t xbox_D3dSemaphoreVa(void)
+{
+    static uint32_t last;
+    uint32_t dev, sem;
+
+    if (!g_d3d_device_va || !fence_readable(g_d3d_device_va, 4))
+        return 0;
+    dev = *(volatile uint32_t *)((uintptr_t)g_d3d_device_va + g_memory_offset);
+    if (!fence_readable(dev + 0x30, 4))
+        return 0;
+    /* Re-read every time: D3D rewrites the field on device reset. */
+    sem = *(volatile uint32_t *)((uintptr_t)(dev + 0x30) + g_memory_offset);
+    if ((sem & 3u) || !fence_readable(sem, 4))
+        return 0;
+    if (sem != last) {
+        last = sem;
+        fprintf(stderr, "  [D3D] GPU semaphore at 0x%08X\n", sem);
+    }
+    return sem;
+}
+
 static void fence_mirrors_tick(void)
 {
     for (int i = 0; i < g_fence_mirror_count; i++) {
@@ -1933,6 +1985,7 @@ static void xbox_Nv2aAckStart(void)
 {
     dsp_ack_init();
     poke_init();
+    d3d_device_init();
     g_nv2a_ack_stop = 0;
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
                                      g_nv2a_memory, 0, NULL);

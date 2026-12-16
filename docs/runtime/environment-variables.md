@@ -22,7 +22,7 @@ A game repo keeps the switches its title needs in `recomp.env`, one `KEY=VALUE` 
 - **Turn a switch on:** remove the `#`. Replace placeholders (`<va>`, `N`, `1..8`, `a|b`) with a real value; a line still holding one is skipped with a warning.
 - **Which file:** `recomp.env` beside the `.exe` first, then the game folder's copy (the template bakes its path in), or any file named by `RECOMP_ENV_FILE`.
 - **Shell wins:** a variable already set in the shell is kept, so one run can still try something without editing the file.
-- **Find what a title needs:** `py -3 -m tools.env_probe build/Release/my_game.exe` (run from where you run the game) tries the documented boot fixers one by one (plus a few GPU bundles whose switches only help together), keeps each that gets the title clearly further (longer alive, more frames, more files opened, more threads; a gain under 10% or within run-to-run noise does not count), drops any pick the title does just as well without, and with `--lock` writes the rest into `recomp.env`. Every run's log stays in `env_probe/`.
+- **Find what a title needs:** `py -3 -m tools.env_probe build/Release/my_game.exe` (run from where you run the game) tries the documented boot fixers one by one (plus a few GPU bundles whose switches only help together, and `RECOMP_D3D_DEVICE` with the address `tools.d3d_wait` reads from `game/default.xbe`), keeps each that gets the title clearly further (longer alive, more frames, more files opened, more threads; a gain under 10% or within run-to-run noise does not count), drops any pick the title does just as well without, and with `--lock` writes the rest into `recomp.env`. Every run's log stays in `env_probe/`.
 
 The file belongs to the game, never to the toolkit: what one title needs stays in that title's repo.
 
@@ -104,6 +104,8 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | Variable | Default | What it does | Where |
 |---|---|---|---|
 | `RECOMP_PB_EXEC` | off | Executes the title's pushbuffer. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
+| `RECOMP_D3D_DEVICE=<va>` | off | The guest global holding the title's XDK D3D device pointer; `py -3 -m tools.d3d_wait game/default.xbe` finds it, and `tools.env_probe` tries it itself. Answers D3D's GPU wait (device+0x2C vs `*(device+0x30)`) that otherwise stalls a title with no frames: with `RECOMP_PB_EXEC` the executor's semaphore releases land in that word; without it the word is kept equal to the write sequence (GPU always caught up). See [D3D device context](../technical/d3d8ltcg-device-context.md). | `xbox_memory_layout.c`, `nv2a_pb_exec.c` |
+| `RECOMP_D3D_CAUGHT_UP=1` | off | With `RECOMP_D3D_DEVICE` and `RECOMP_PB_EXEC`, keeps the GPU reading as caught up instead of using the executor's releases. | `xbox_memory_layout.c` |
 | `RECOMP_PB_SCAN` | off | Read-only survey of the pushbuffer; ranks what is not implemented. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
 | `RECOMP_PB_WALK=dma` | off | Walks the pushbuffer as the DMA engine does, which delivers D3D's software-method interrupt. | `nv2a_pb_scan.c` |
 | `RECOMP_NV2A_TRACE` | off | Shows whether `DMA_PUT` moves at all. | `xbox_memory_layout.c` |

@@ -126,6 +126,37 @@ static void d3d_gpu_caught_up(void)
 }
 ```
 
+### No Hand Code: RECOMP_D3D_DEVICE
+
+The device pointer is the only per-title address the runtime needs. Find it,
+then name it in the game's `recomp.env`:
+
+```
+py -3 -m tools.d3d_wait game/default.xbe
+RECOMP_D3D_DEVICE=0x........
+```
+
+The finder looks for this wait's shape (a global loaded into a register, its
+`+0x30` loaded and dereferenced, its `+0x2C` read nearby) and prints the global
+the most waits go through. `tools.env_probe` runs it on `game/default.xbe` and
+tries the switch first.
+
+The runtime follows the pointer chain from the poll thread, so a device that
+is built late, or moved by a reset, is picked up when it appears:
+
+- Without `RECOMP_PB_EXEC` (or with `RECOMP_D3D_CAUGHT_UP=1`), a fence mirror
+  (`xbox_Nv2aMirrorFence(va, 0x2C, 0x30)`) copies the write sequence into the
+  semaphore word every tick: the GPU always reads as caught up. It writes the
+  word rather than repointing `+0x30`, so a wait that loaded the pointer before
+  a reset still sees progress.
+- With `RECOMP_PB_EXEC`, the executor writes its `0x1D70` releases into the
+  word (the honest version below), and the log shows `[D3D] GPU semaphore at
+  0x...`. No fence-wait replacement is needed: the title's own wait runs, kick
+  off included.
+
+A project's own `nv2a_pb_set_semaphore_target()` call still wins over the
+switch.
+
 ### When Something Does Read the Pushbuffer
 
 "Always caught up" is only safe while nothing executes the pushbuffer. With

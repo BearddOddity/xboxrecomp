@@ -24,7 +24,9 @@ Run it from the folder you run the game from (the one holding game/):
 
 Every run's log is kept in env_probe/ for a closer look. The candidates are
 the documented switches that each fix a class of titles; nothing here names a
-game. A switch already on in recomp.env is not tried again.
+game. A switch already on in recomp.env is not tried again. When
+game/default.xbe (--xbe) uses the stock D3D library, RECOMP_D3D_DEVICE with
+the title's own device pointer (tools.d3d_wait) is tried first.
 """
 
 from __future__ import annotations
@@ -73,6 +75,26 @@ CANDIDATES = [
 ]
 
 METRICS = ("alive", "flips", "files", "threads")
+
+
+def d3d_candidates(xbe):
+    """RECOMP_D3D_DEVICE, both ways, when tools.d3d_wait finds the title's
+    D3D device pointer: every title on the stock D3D library stalls at its
+    first GPU wait without it, and the address differs per title."""
+    if not os.path.isfile(xbe):
+        return []
+    try:
+        from tools.d3d_wait import find_in_xbe
+        found = find_in_xbe(xbe)
+    except Exception as e:   # no capstone, or not an XBE
+        print("tools.d3d_wait could not read %s (%s): skipping RECOMP_D3D_DEVICE" % (xbe, e))
+        return []
+    if not found:
+        return []
+    dev = "RECOMP_D3D_DEVICE=0x%08X" % found[0][0]
+    print("%s: D3D device pointer found (tools.d3d_wait), tried first" % xbe)
+    return [dev, "RECOMP_PB_EXEC=1+" + dev,
+            "RECOMP_PB_EXEC=1+%s+RECOMP_D3D_CAUGHT_UP=1" % dev]
 
 
 def pairs(item):
@@ -202,10 +224,14 @@ def main(argv=None):
     ap.add_argument("--logs", default="env_probe", help="folder for each run's log")
     ap.add_argument("--lock", action="store_true",
                     help="write the switches that helped into --env")
+    ap.add_argument("--xbe", default=os.path.join("game", "default.xbe"),
+                    help="the title's XBE, read for its D3D device pointer"
+                         " (game/default.xbe)")
     args = ap.parse_args(argv)
 
     on = active_switches(args.env)
-    tries = [c.strip() for c in args.only.split(",") if c.strip()] or CANDIDATES
+    tries = ([c.strip() for c in args.only.split(",") if c.strip()]
+             or d3d_candidates(args.xbe) + CANDIDATES)
     for c in tries:
         if not all("=" in p for p in c.split("+")):
             print("skipped %r: want KEY=VALUE (or KEY=VALUE+KEY=VALUE)" % c)
