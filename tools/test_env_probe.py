@@ -53,6 +53,17 @@ def test_further_respects_order_noise_and_crashes():
     assert env_probe.further(dict(base, files=1), dict(base, crashed=True), {})
 
 
+def test_files_outrank_flips_unless_drawing_stops():
+    # a loading screen flips fast: five times the files at fewer flips is further
+    load = {"alive": 30, "flips": 24603, "files": 8, "threads": 2, "crashed": False}
+    assert env_probe.further(dict(load, flips=20189, files=45), load, {})
+    # but more files with drawing gone is a regression, not progress
+    assert not env_probe.further(dict(load, flips=0, files=45), load, {})
+    # from nothing drawn, more files still counts
+    dark = dict(load, flips=0)
+    assert env_probe.further(dict(dark, files=12), dark, {})
+
+
 def test_cycle_keeps_what_helps_and_locks_it(tmp_path, monkeypatch):
     game = tmp_path / "fake_game.py"
     game.write_text(FAKE_GAME)

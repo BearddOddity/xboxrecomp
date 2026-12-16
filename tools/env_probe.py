@@ -83,6 +83,8 @@ CANDIDATES = [
     "RECOMP_CPUID_NO_SIMD=1",
     "RECOMP_FLIP_PACING=1",
     "RECOMP_APU_SSL_ADVANCE=1",
+    "RECOMP_ASYNC_IO=1",
+    "RECOMP_IO_APC_DEFER=1",
     # Bundles, tried as one candidate: GPU switches that each show nothing
     # alone on some titles (no frames until the pushbuffer runs AND vblank or
     # the one-CPU gate delivers its interrupt), so one at a time never keeps them.
@@ -91,7 +93,10 @@ CANDIDATES = [
     "RECOMP_PB_EXEC=1+RECOMP_VBLANK=1+RECOMP_PGRAPH_TRAP=1+RECOMP_DISPATCH_GATE=1",
 ]
 
-METRICS = ("alive", "flips", "files", "threads")
+# Files come before flips: a loading or black screen can flip thousands of
+# times a second, so a switch that lets the title open five times the files at
+# a few percent fewer flips got further, not less far.
+METRICS = ("alive", "files", "flips", "threads")
 
 
 def d3d_candidates(xbe):
@@ -162,6 +167,8 @@ def further(new, best, noise):
     """
     if new["crashed"] != best["crashed"]:
         return best["crashed"]   # not crashing beats any score that did
+    if best["flips"] > MIN_ABS["flips"] and new["flips"] <= MIN_ABS["flips"]:
+        return False   # more files, but drawing stopped: a regression
     for key in METRICS:
         gain = new[key] - best[key]
         floor = max(noise.get(key, 0), MIN_GAIN * max(new[key], best[key]),
