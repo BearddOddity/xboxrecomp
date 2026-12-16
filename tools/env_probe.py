@@ -85,6 +85,8 @@ CANDIDATES = [
     "RECOMP_APU_SSL_ADVANCE=1",
     "RECOMP_ASYNC_IO=1",
     "RECOMP_IO_APC_DEFER=1",
+    "RECOMP_PVIDEO=1",
+    "RECOMP_SKIP_MOVIES=1",
     # Bundles, tried as one candidate: GPU switches that each show nothing
     # alone on some titles (no frames until the pushbuffer runs AND vblank or
     # the one-CPU gate delivers its interrupt), so one at a time never keeps them.

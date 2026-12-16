@@ -8,6 +8,7 @@
 #include "nv2a_mmio_hook.h"
 #include "nv2a_state.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 /* NV2A MMIO base in Xbox VA space */
 #define NV2A_MMIO_BASE  0xFD000000u
@@ -468,6 +469,46 @@ bool nv2a_hook_handle_vram(uintptr_t fault_addr, uint32_t fault_xbox_va)
     return false;
 }
 
+/* RECOMP_PVIDEO=1: trap the PVIDEO register page in a project that does not
+ * route MMIO faults itself (every project made from templates/new-game).
+ *
+ * Without it the page is plain memory. A movie player writes a bank's pending
+ * bit into BUFFER and waits for the scanout to clear it before it decodes the
+ * next frame; nobody clears it, so the movie freezes on a black screen and the
+ * title never gets past its intro. With it, fb_overlay draws each bank and
+ * hands it back. */
+static LONG CALLBACK pvideo_veh(PEXCEPTION_POINTERS ep)
+{
+    uintptr_t fault, page;
+
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+        return EXCEPTION_CONTINUE_SEARCH;
+    fault = ep->ExceptionRecord->ExceptionInformation[1];
+    page = (uintptr_t)(NV2A_MMIO_BASE + NV2A_PVIDEO_MMIO) + g_mem_offset;
+    if (!g_nv2a_vram || fault < page || fault >= page + 0x1000)
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (nv2a_hook_handle_mmio(ep->ContextRecord, fault,
+                              (uint32_t)(fault - g_mem_offset),
+                              ep->ExceptionRecord->ExceptionInformation[0] == 1))
+        return EXCEPTION_CONTINUE_EXECUTION;
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void nv2a_hook_pvideo_trap(ptrdiff_t xbox_mem_offset)
+{
+    static LONG done;
+    const char *e = getenv("RECOMP_PVIDEO");
+
+    if (!e || *e != '1' || InterlockedExchange(&done, 1))
+        return;
+    /* The handler first, so the page is never protected without one. */
+    if (!AddVectoredExceptionHandler(1, pvideo_veh)) {
+        fprintf(stderr, "[NV2A] RECOMP_PVIDEO: no exception handler; overlay off\n");
+        return;
+    }
+    nv2a_hook_init(xbox_mem_offset);
+}
+
 #else /* !_WIN32 -- SIGSEGV-based MMIO trapping deferred to main.c port */
 
 bool nv2a_hook_pvideo_snapshot(uint32_t regs[0x1000 / 4])
@@ -475,6 +516,9 @@ bool nv2a_hook_pvideo_snapshot(uint32_t regs[0x1000 / 4])
 void nv2a_hook_pvideo_consume(unsigned bank) { (void)bank; }
 
 void nv2a_hook_init(ptrdiff_t xbox_mem_offset)
+{ (void)xbox_mem_offset; }
+
+void nv2a_hook_pvideo_trap(ptrdiff_t xbox_mem_offset)
 { (void)xbox_mem_offset; }
 
 bool nv2a_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
