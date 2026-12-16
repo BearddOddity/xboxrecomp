@@ -35,7 +35,9 @@ Run it from the folder you run the game from (the one holding game/):
     py -3 -m tools.env_probe build/Release/my_game.exe --secs 60 --lock
     py -3 -m tools.env_probe my_game.exe --only RECOMP_PB_EXEC=1,RECOMP_VBLANK=1
 
-Every run's log is kept in env_probe/ for a closer look. The candidates are
+Every run's log is kept in env_probe/ for a closer look, with its last
+frame (RECOMP_FB_DUMP, when RECOMP_PB_EXEC draws); best_frame.bmp is the
+best run's, since a frame count cannot tell a title screen from a splash. The candidates are
 the documented switches that each fix a class of titles; nothing here names a
 game. A switch already on in recomp.env is not tried again. When
 game/default.xbe (--xbe) uses the stock D3D library, RECOMP_D3D_DEVICE with
@@ -46,8 +48,10 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -184,6 +188,10 @@ def run_once(cmd, extra_env, secs, log_path, cwd=None):
     closing."""
     env = dict(os.environ)
     env.update(extra_env)
+    # A picture says what a frame count cannot (title screen or splash), so
+    # every run leaves its last frame beside its log (with RECOMP_PB_EXEC).
+    shot = os.path.abspath(log_path[:-4] if log_path.endswith(".log") else log_path) + "_frame"
+    env.setdefault("RECOMP_FB_DUMP", shot)
     start = time.monotonic()
     code, seen = None, b""
     with open(log_path, "wb") as log, open(log_path, "rb") as tail:
@@ -200,7 +208,12 @@ def run_once(cmd, extra_env, secs, log_path, cwd=None):
             proc.kill()
             proc.wait()
     crashed = code not in (None, 0)
-    return measure(read_log(log_path), min(alive, secs), crashed)
+    m = measure(read_log(log_path), min(alive, secs), crashed)
+    frames = sorted(glob.glob(glob.escape(shot) + "*.bmp"))
+    for f in frames[:-1]:
+        os.remove(f)          # one picture per run is plenty
+    m["shot"] = frames[-1] if frames else None
+    return m
 
 
 def active_switches(env_path):
@@ -371,6 +384,10 @@ def main(argv=None):
         print("No switch got the game further. recomp.env unchanged.")
         return 0
     print("Helped: %s" % ", ".join(kept))
+    if best.get("shot"):
+        pic = os.path.join(args.logs, "best_frame.bmp")
+        shutil.copyfile(best["shot"], pic)
+        print("Last frame of the best run: %s (is it the title screen?)" % pic)
     if args.lock:
         lock(args.env, kept, notes)
         print("Locked into %s." % args.env)

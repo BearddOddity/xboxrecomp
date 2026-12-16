@@ -202,3 +202,19 @@ def test_switches_tried_before_a_gate_opens_get_a_second_pass(tmp_path, monkeypa
     assert "\nRECOMP_DVD_STRUCTURE=1\n" in text
     assert "\nRECOMP_PB_EXEC=1\n" in text
     assert "RECOMP_MUTE" not in text
+
+
+def test_each_run_keeps_its_last_frame(tmp_path, monkeypatch):
+    monkeypatch.delenv("RECOMP_FB_DUMP", raising=False)
+    game = tmp_path / "draws.py"
+    game.write_text("import os\n"
+                    "p = os.environ['RECOMP_FB_DUMP']\n"
+                    "for i in range(3):\n"
+                    "    open('%s%05d.bmp' % (p, i), 'wb').write(b'BM%d' % i)\n")
+    m = env_probe.run_once([sys.executable, str(game)], {}, 15, str(tmp_path / "01_x.log"))
+    assert m["shot"].endswith("01_x_frame00002.bmp")
+    assert [p.name for p in tmp_path.glob("*.bmp")] == ["01_x_frame00002.bmp"]
+    nodraw = tmp_path / "quiet.py"
+    nodraw.write_text("pass\n")
+    assert env_probe.run_once([sys.executable, str(nodraw)], {}, 15,
+                              str(tmp_path / "02_y.log"))["shot"] is None
