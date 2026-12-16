@@ -1270,6 +1270,18 @@ static void frame_counters_tick(void)
         frame_counter_bump(i);
 }
 
+/* A word the GPU writes lives in contiguous memory (MmAllocateContiguous-
+ * Memory), aligned. Anything else at the end of a device chain means the
+ * chain is not built yet or the global is not the device pointer: a guest
+ * global that holds a heap pointer instead leads +0x30 to ordinary title
+ * data, and writing the fence there would corrupt it. A wrong address from
+ * tools.d3d_wait, or one read before D3D has built the device, is enough. */
+static int gpu_word_ok(uint32_t va)
+{
+    return va >= 0x80000000u && va - 0x80000000u <= 0x04000000u - 4u
+           && !(va & 3u) && fence_readable(va, 4);
+}
+
 /* Guest VA of the title's GPU fence word, found through the first registered
  * mirror, or 0 when none is registered or the chain does not resolve into the
  * contiguous window (where a GPU-visible word has to be). Read-only: the
@@ -1288,8 +1300,7 @@ uint32_t xbox_Nv2aFenceWordVa(void)
             continue;
         get_ptr = *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].get_ptr_off)
                                          + g_memory_offset);
-        if (get_ptr >= 0x80000000u && get_ptr - 0x80000000u <= 0x04000000u - 4u
-                && !(get_ptr & 3u) && fence_readable(get_ptr, 4))
+        if (gpu_word_ok(get_ptr))
             return get_ptr;
     }
     return 0;
@@ -1338,7 +1349,7 @@ uint32_t xbox_D3dSemaphoreVa(void)
         return 0;
     /* Re-read every time: D3D rewrites the field on device reset. */
     sem = *(volatile uint32_t *)((uintptr_t)(dev + 0x30) + g_memory_offset);
-    if ((sem & 3u) || !fence_readable(sem, 4))
+    if (!gpu_word_ok(sem))
         return 0;
     if (sem != last) {
         last = sem;
@@ -1361,7 +1372,7 @@ static void fence_mirrors_tick(void)
             continue;
         get_ptr = *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].get_ptr_off)
                                          + g_memory_offset);
-        if (!fence_readable(get_ptr, 4))
+        if (!gpu_word_ok(get_ptr))
             continue;
         {
             volatile uint32_t *fence =
