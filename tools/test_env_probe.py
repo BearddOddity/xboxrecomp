@@ -229,3 +229,23 @@ def test_each_run_keeps_its_last_frame(tmp_path, monkeypatch):
     nodraw.write_text("pass\n")
     assert env_probe.run_once([sys.executable, str(nodraw)], {}, 15,
                               str(tmp_path / "02_y.log"))["shot"] is None
+
+
+def test_lit_reads_a_bmp_and_ranks_after_files(tmp_path):
+    import struct
+    w, h = 16, 16
+    row = (w * 3 + 3) & ~3
+    px = bytearray(row * h)
+    for y in range(h // 2):                  # top half white
+        for x in range(w):
+            px[y * row + x * 3: y * row + x * 3 + 3] = b"\xff\xff\xff"
+    hdr = b"BM" + struct.pack("<IHHI", 54 + len(px), 0, 0, 54)
+    dib = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(px), 0, 0, 0, 0)
+    f = tmp_path / "f.bmp"
+    f.write_bytes(hdr + dib + bytes(px))
+    assert env_probe.bmp_lit(str(f), step=1) == 50
+    assert env_probe.bmp_lit(str(tmp_path / "none.bmp")) == 0
+    base = {"alive": 30, "flips": 3000, "files": 129, "threads": 4, "crashed": False, "lit": 0}
+    assert env_probe.further(dict(base, lit=60), base, {})          # title drawn
+    assert not env_probe.further(dict(base, lit=3), base, {})       # under the floor
+    assert env_probe.further(dict(base, files=150, lit=0), dict(base, lit=60), {})
