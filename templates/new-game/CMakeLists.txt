@@ -112,6 +112,33 @@ if(MSVC)
     # one cl.exe for the whole target, so a 100+ file recompile uses one core
     # (--parallel only parallelises across projects, not files within one).
     target_compile_options(${PROJECT_NAME} PRIVATE /bigobj /MP)
+
+    # One generated chunk per title tends to hold MSVC's optimiser for hours
+    # (2.5 h on one title) while the rest build in minutes. It is the outsized
+    # one, so a chunk over XR_OD_RATIO times the median chunk size is built
+    # without optimisation (/Od). 0 turns this off.
+    # ponytail: size is a proxy for optimiser time; time each chunk if it misfires.
+    set(XR_OD_RATIO 2 CACHE STRING "Build gen chunks over N x the median size at /Od (0 = off)")
+    if(XR_OD_RATIO GREATER 0 AND RECOMP_GEN_SOURCES)
+        set(_xr_sizes "")
+        foreach(_f ${RECOMP_GEN_SOURCES})
+            file(SIZE "${_f}" _sz)
+            list(APPEND _xr_sizes ${_sz})
+        endforeach()
+        list(SORT _xr_sizes COMPARE NATURAL)
+        list(LENGTH _xr_sizes _n)
+        math(EXPR _mid "${_n} / 2")
+        list(GET _xr_sizes ${_mid} _median)
+        math(EXPR _limit "${_median} * ${XR_OD_RATIO}")
+        foreach(_f ${RECOMP_GEN_SOURCES})
+            file(SIZE "${_f}" _sz)
+            if(_sz GREATER _limit)
+                get_filename_component(_name "${_f}" NAME)
+                message(STATUS "${_name}: ${_sz} bytes, over ${XR_OD_RATIO}x the median: built at /Od")
+                set_source_files_properties("${_f}" PROPERTIES COMPILE_OPTIONS /Od)
+            endif()
+        endforeach()
+    endif()
 endif()
 
 # recomp.env: this game's RECOMP_* switches, applied by the exe at start.
