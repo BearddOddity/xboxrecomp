@@ -80,6 +80,9 @@ def main(argv=None):
     ap.add_argument("--stall", type=float, default=10,
                     help="minutes before build_watch builds a chunk at /Od (10)")
     args = ap.parse_args(argv)
+    # Progress lines as they happen, also when the output goes to a file:
+    # a run takes an hour, and a block-buffered log looks hung.
+    sys.stdout.reconfigure(line_buffering=True)
 
     sdk = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     proj = os.path.abspath(args.project)
