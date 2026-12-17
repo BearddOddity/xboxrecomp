@@ -16,7 +16,7 @@
 
 ## First boot, automated
 
-On the fork's `contribution` branch (not in upstream `main` yet). Run each from the xboxrecomp folder.
+New, not in upstream `main` yet: each is on its way upstream as its own pull request (`first_boot` follows once `env_probe` and `build_watch` are in). Until then, get them from the [fork's `contribution` branch](https://github.com/BearddOddity/xboxrecomp/tree/contribution). Run each from the xboxrecomp folder.
 
 | Tool | Does |
 |---|---|

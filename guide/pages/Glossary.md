@@ -26,6 +26,14 @@
 | **Pushbuffer** | Command queue the game fills for the GPU |
 | **MCPX / APU** | The Xbox audio chip |
 | **AC'97** | Audio codec. Some games skip init if it isn't "ready" |
+| **DirectSound (DSOUND)** | The XDK's sound library. Crashes at start if the audio codec doesn't answer (`RECOMP_AC97_READY`) |
+| **Vblank** | The moment the TV finishes drawing a frame (60 per second). Games time their frames on it |
+| **Semaphore (GPU)** | A number in memory the GPU bumps when it finishes work. D3D waits on it |
+| **Bink / XMV / Sofdec** | Movie formats games use for intros (`.bik`, `.xmv`, `.sfd`) |
+| **Splash screen** | A logo or legal screen shown before the title screen |
+| **Watchdog** | Runtime helper that reports where the game is stuck when nothing happens for N seconds (`RECOMP_WATCHDOG_SECS`) |
+| **Chunk** | One generated C file (`recomp_NNNN.c`). The lifter splits the game into many |
+| **/Od** | MSVC flag: no optimisation. Compiles a huge file in minutes instead of hours |
 | **Security sector** | Part of the disc the Xbox reads to check the disc is real. `RECOMP_DVD_STRUCTURE` answers it |
 | **D3D device pointer** | The game's global that holds D3D's device. `tools.d3d_wait` finds it for `RECOMP_D3D_DEVICE` |
 | **GPU wait (fence)** | D3D waiting for the GPU to finish its work. With no real GPU it waits forever, unless the runtime answers |
