@@ -5161,8 +5161,8 @@ static void peek_addresses(void)
         float f;
         /* RAM, or contiguous memory: GPU semaphores and pushbuffers live
          * there, and they are what a stalled wait is usually reading. */
-        if (va < 0x1000u || (va >= 0x04000000u && (va < 0x80000000u
-                || va > 0x80000000u + 64u * 1024u * 1024u - 4u)))
+        if (va < 0x1000u || (va >= 0x04000000u && (va < XBOX_CONTIG_BASE
+                || va > XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE - 4u)))
             continue;
         v = *(const uint32_t *)(mem + va);
         memcpy(&f, &v, 4);
