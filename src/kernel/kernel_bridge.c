@@ -101,11 +101,13 @@ static int bridge_va_mapped(uint32_t va, uint32_t bytes)
      * readable as RAM. Without this check a file name or buffer the title kept
      * there was refused, and every open came back "path not found". */
     if (guest_vmem_active() && end <= GUEST_VMEM_TOP) {
-        uint32_t pg;
-        for (pg = va & ~0xFFFu; (uint64_t)pg < end; pg += 0x1000u) {
+        uint32_t pg = va & ~0xFFFu;
+        while ((uint64_t)pg < end) {     /* one query per region, not per page */
             uint32_t info[7];
-            if (!guest_vmem_query(pg, info) || info[4] != 0x1000u /* MEM_COMMIT */)
+            if (!guest_vmem_query(pg, info) || info[4] != 0x1000u /* MEM_COMMIT */
+                || !info[3])
                 return 0;
+            pg = info[0] + info[3];
         }
         return 1;
     }
@@ -4333,10 +4335,14 @@ static NTSTATUS bridge_create_file_open(
         /* Say why the name could not be read, so "[FILE] ?" is not a dead end:
          * no attributes, no string, no buffer, Length > MaximumLength, or a
          * buffer outside guest memory. */
-        uint32_t s = obj_attrs_va ? BRIDGE_MEM32(obj_attrs_va + 4) : 0;
+        /* Each pointer is read only where it is mapped: the bad one may be
+         * exactly why the name could not be read. */
+        uint32_t s = obj_attrs_va && bridge_va_mapped(obj_attrs_va + 4, 4)
+                   ? BRIDGE_MEM32(obj_attrs_va + 4) : 0;
+        int s_ok = s && bridge_va_mapped(s, 8);
         fprintf(stderr, "  [FILE] unreadable name: oa=0x%08X str=0x%08X buf=0x%08X len=%u max=%u from 0x%08X\n",
-                obj_attrs_va, s, s ? BRIDGE_MEM32(s + 4) : 0,
-                s ? (unsigned)BRIDGE_MEM16(s) : 0, s ? (unsigned)BRIDGE_MEM16(s + 2) : 0,
+                obj_attrs_va, s, s_ok ? BRIDGE_MEM32(s + 4) : 0,
+                s_ok ? (unsigned)BRIDGE_MEM16(s) : 0, s_ok ? (unsigned)BRIDGE_MEM16(s + 2) : 0,
                 g_xbox_kernel_caller);
         bridge_write_iostatus(iostatus_va, STATUS_OBJECT_PATH_NOT_FOUND, 0);
         return STATUS_OBJECT_PATH_NOT_FOUND;
