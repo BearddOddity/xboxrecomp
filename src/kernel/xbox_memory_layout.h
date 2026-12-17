@@ -250,7 +250,7 @@ int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
 uint32_t xbox_Nv2aFenceWordVa(void);
 
 /* The GPU semaphore D3D reads progress from, through RECOMP_D3D_DEVICE's
- * device pointer (+0x30); 0 when unset, not built yet, or in caught-up mode.
+ * device pointer (+0x30, or the offset it names); 0 when unset, not built yet, or in caught-up mode.
  * For the pushbuffer executor's semaphore releases. */
 uint32_t xbox_D3dSemaphoreVa(void);
 

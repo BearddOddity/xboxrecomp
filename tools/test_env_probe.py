@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 
 from tools import env_probe
@@ -124,6 +125,12 @@ def test_a_bundle_finds_switches_that_only_help_together(tmp_path, monkeypatch):
 
 
 def test_d3d_device_is_tried_first_when_the_xbe_has_it(tmp_path, monkeypatch):
+    if importlib.util.find_spec("tools.d3d_wait") is None:
+        # an SDK without tools.d3d_wait: the probe goes on without that candidate
+        xbe = tmp_path / "default.xbe"
+        xbe.write_bytes(b"XBEH")
+        assert env_probe.d3d_candidates(str(xbe)) == []
+        return
     import tools.d3d_wait
     xbe = tmp_path / "default.xbe"
     xbe.write_bytes(b"XBEH")
@@ -255,3 +262,17 @@ def test_lit_reads_a_bmp_and_ranks_after_files(tmp_path):
     assert env_probe.further(dict(base, lit=60), base, {})          # title drawn
     assert not env_probe.further(dict(base, lit=3), base, {})       # under the floor
     assert env_probe.further(dict(base, files=150, lit=0), dict(base, lit=60), {})
+
+
+def test_switches_the_exe_does_not_read_are_skipped(tmp_path):
+    exe = tmp_path / "game.exe"
+    exe.write_bytes(b"MZ\0RECOMP_PB_EXEC\0RECOMP_VBLANK\0")
+    tries = ["RECOMP_PB_EXEC=1", "RECOMP_SKIP_MOVIES=1",
+             "RECOMP_PB_EXEC=1+RECOMP_VBLANK=1", "RECOMP_PB_EXEC=1+RECOMP_PVIDEO=1"]
+    assert env_probe.not_in_exe(str(exe), tries) == [
+        "RECOMP_SKIP_MOVIES=1", "RECOMP_PB_EXEC=1+RECOMP_PVIDEO=1"]
+    # a launcher or script with no switch names at all is not judged
+    launcher = tmp_path / "run.py"
+    launcher.write_text("print('hi')\n")
+    assert env_probe.not_in_exe(str(launcher), tries) == []
+    assert env_probe.not_in_exe(str(tmp_path / "missing.exe"), tries) == []

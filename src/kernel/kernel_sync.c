@@ -213,9 +213,10 @@ static int wait_log_on(void)
     return on;
 }
 
-/* The waits still in progress, one slot per thread. A wait that never ends
+/* The waits in progress right now, one slot each. A wait that never ends
  * never reaches wait_log, so a thread blocked forever would be invisible;
- * the watchdog prints these instead (xbox_WaitLogDumpBlocked). */
+ * the watchdog prints these instead (xbox_WaitLogDumpBlocked). A slot is
+ * freed when its wait returns, so threads that come and go never fill it. */
 #define WAIT_SLOTS 64
 static struct {
     volatile LONG tid;
@@ -230,21 +231,22 @@ static int wait_begin(const char *who, HANDLE h, DWORD ms, ULONGLONG t0)
     LONG tid = (LONG)GetCurrentThreadId();
     int i;
     for (i = 0; i < WAIT_SLOTS; i++)
-        if (g_wait_slot[i].tid == tid ||
-            InterlockedCompareExchange(&g_wait_slot[i].tid, tid, 0) == 0) {
+        if (InterlockedCompareExchange(&g_wait_slot[i].tid, tid, 0) == 0) {
             g_wait_slot[i].who = who;
             g_wait_slot[i].h = h;
             g_wait_slot[i].ms = ms;
             g_wait_slot[i].t0 = t0;
             return i;
         }
-    return -1;   /* more threads than slots: that wait just is not listed */
+    return -1;   /* more waits than slots: that wait just is not listed */
 }
 
 static void wait_end(int slot)
 {
-    if (slot >= 0)
+    if (slot >= 0) {
         g_wait_slot[slot].t0 = 0;
+        InterlockedExchange(&g_wait_slot[slot].tid, 0);
+    }
 }
 
 void xbox_WaitLogDumpBlocked(void)

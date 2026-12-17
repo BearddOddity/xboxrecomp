@@ -474,12 +474,11 @@ void xbox_SetDeferredIoApc(int on) { g_defer_io_apc = on; }
  * env_probe can find the titles that need it. */
 static int io_apc_deferred(void)
 {
-    static int env = -1;
-    if (env < 0) {
-        const char *v = getenv("RECOMP_IO_APC_DEFER");
-        env = v && *v && *v != '0';
-    }
-    return g_defer_io_apc || env;
+    const char *v;
+    if (g_defer_io_apc)
+        return 1;
+    v = getenv("RECOMP_IO_APC_DEFER");   /* per completion: cheap next to the read */
+    return v && *v && *v != '0';
 }
 
 static int bridge_run_io_apcs(uint32_t alertable, uint32_t wait_mode);

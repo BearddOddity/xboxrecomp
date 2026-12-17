@@ -139,7 +139,11 @@ RECOMP_D3D_DEVICE=0x........
 The finder looks for this wait's shape (a global loaded into a register, its
 `+0x30` loaded and dereferenced, its `+0x2C` read nearby) and prints the global
 the most waits go through. `tools.env_probe` runs it on `game/default.xbe` and
-tries the switch first.
+tries the switch first. Some D3D builds keep the pair four bytes later
+(`+0x30` and `+0x34`); when no wait reads the stock offsets the finder tries
+those and prints the offset form, `RECOMP_D3D_DEVICE=<va>:0x30:0x34`. A title
+with its own D3D, which the finder does not recognise, can name its offsets
+the same way after reading them off its spin loop.
 
 The runtime follows the pointer chain from the poll thread, so a device that
 is built late, or moved by a reset, is picked up when it appears:

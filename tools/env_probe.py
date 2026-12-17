@@ -40,7 +40,8 @@ Every run's log is kept in env_probe/ for a closer look, with its last
 frame (RECOMP_FB_DUMP, when RECOMP_PB_EXEC draws); best_frame.bmp is the
 best run's, since a frame count cannot tell a title screen from a splash. The candidates are
 the documented switches that each fix a class of titles; nothing here names a
-game. A switch already on in recomp.env is not tried again. When
+game. A switch already on in recomp.env is not tried again, nor one the exe
+does not read (built from a runtime older than the switch). When
 game/default.xbe (--xbe) uses the stock D3D library, RECOMP_D3D_DEVICE with
 the title's own device pointer (tools.d3d_wait) is tried first.
 """
@@ -138,6 +139,22 @@ def d3d_candidates(xbe):
             "RECOMP_PB_EXEC=1+%s+RECOMP_D3D_CAUGHT_UP=1" % dev]
 
 
+def not_in_exe(exe, tries):
+    """The candidates naming a switch the exe never reads. Every switch is a
+    getenv("RECOMP_...") string in the runtime linked into the exe, so an exe
+    built from an older runtime simply lacks the newer names: trying those
+    only costs a run each. An exe with no RECOMP_ string at all (a launcher,
+    a script) is not judged."""
+    try:
+        with open(exe, "rb") as f:
+            data = f.read()
+    except OSError:
+        return []
+    if b"RECOMP_" not in data:
+        return []
+    return [c for c in tries if any(k.encode() not in data for k, _ in pairs(c))]
+
+
 def pairs(item):
     """[(KEY, VALUE)] of one candidate: KEY=VALUE, or several joined by '+'."""
     return [tuple(p.split("=", 1)) for p in item.split("+")]
@@ -157,9 +174,9 @@ _ACTIVE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(\S.*?)\s*$")
 def bmp_lit(path, step=8):
     """Percent of the picture that is not black (every step-th pixel), from
     an uncompressed 24/32-bit BMP; 0 when there is no picture. A title screen
-    and a black screen can show the same file and frame counts: Backyard
-    Wrestling 2 reached 129 files either way, and drew its title only with
-    RECOMP_HEAP_RECLAIM."""
+    and a black screen can show the same file and frame counts (one title
+    opened the same files either way, and drew its title only with
+    RECOMP_HEAP_RECLAIM)."""
     try:
         with open(path, "rb") as f:
             d = f.read()
@@ -334,6 +351,12 @@ def main(argv=None):
     tries = [c for c in tries
              if all("=" in p for p in c.split("+"))
              and not all(k in on for k, _ in pairs(c))]
+    if not args.only:
+        missing = not_in_exe(args.cmd[0], tries)
+        if missing:
+            print("skipped %d switch(es) %s does not read (built from an older"
+                  " runtime?): %s" % (len(missing), args.cmd[0], ", ".join(missing)))
+            tries = [c for c in tries if c not in missing]
     os.makedirs(args.logs, exist_ok=True)
     print("recomp.env: %s (%d switch(es) already on)" % (args.env, len(on)))
     print("%d candidate(s), %gs each, plus 2 plain runs and a check of the picks:"

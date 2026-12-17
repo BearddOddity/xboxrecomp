@@ -406,10 +406,11 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         DWORD access = xbox_access_to_win32(DesiredAccess);
         DWORD share = xbox_share_to_win32(ShareAccess);
         /* A reader shares everything. The disc's file system does not check
-         * share access, so a title may open a file it is still reading with a
-         * share mode Windows refuses (Lord of the Rings reopens Utility.xpr
-         * with no sharing while an earlier handle reads it). Sharing costs a
-         * reader nothing; writers keep the mode they asked for. */
+         * share access, so a title may reopen a file it is still reading with
+         * a share mode Windows refuses (for example no sharing at all while an
+         * earlier handle reads it), and the open fails with a sharing
+         * violation the console never gave. Sharing costs a reader nothing;
+         * writers keep the mode they asked for. */
         if (!(access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA
                         | FILE_APPEND_DATA | DELETE)))
             share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
