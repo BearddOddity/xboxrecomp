@@ -367,6 +367,9 @@ def prepare_dest(dest, template_dir=TEMPLATE_DIR):
             )
         return False
     copy_template(dest, template_dir=template_dir)
+    env = write_env(dest)
+    if env:
+        print("wrote %s (this game's RECOMP_* switches; all off but the window)" % env)
     return True
 
 
@@ -530,7 +533,6 @@ def main(argv=None):
         if args.fork:
             check_fork(dest, args.fork)
         copied = prepare_dest(dest)   # only once the inputs are known good
-        env = write_env(dest) if copied else None
         exe = name_project(dest, slug) if copied else None
         path = emit_game_toml(dest, values) if values else None
         main_c = fill_main_c(dest, info) if info else None
@@ -542,8 +544,6 @@ def main(argv=None):
         print("copied templates/new-game to %s" % dest)
     if exe:
         print("CMake target and exe: %s" % exe)
-    if env:
-        print("wrote %s (this game's RECOMP_* switches; all off but the window)" % env)
     if path:
         print("wrote %s" % path)
     if info:
