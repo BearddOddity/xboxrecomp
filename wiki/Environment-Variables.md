@@ -18,7 +18,7 @@ Saving a log? Use PowerShell 7 or cmd. **Windows PowerShell 5.1** saves `2>` as 
 
 ## Let the toolkit pick them
 
-You don't have to guess. Two tools do it for you (on the fork's `contribution` branch; upstream PRs open). Want the whole first boot done for you, build included? Use `py -3 -m tools.first_boot` (see [[Tools]]).
+You don't have to guess. Two tools do it for you (new: on their way upstream as pull requests; until then on the fork's `contribution` branch). Want the whole first boot done for you, build included? Use `py -3 -m tools.first_boot` (see [[Tools]]).
 
 | Step | What to do |
 |---|---|
@@ -106,4 +106,4 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 |---|---|
 | `RECOMP_KEYBOARD=1` | Keyboard acts as controller 1 |
 
-\* New: on the fork's `contribution` branch, not in upstream `main` yet.
+\* New: not in upstream `main` yet. It is on its way upstream as its own pull request; until it merges, get it from the [fork's `contribution` branch](https://github.com/BearddOddity/xboxrecomp/tree/contribution).

@@ -136,7 +136,7 @@ Found a fix? See [[Contributing]], or say so on [Discord](https://discord.gg/CRp
 
 ## Where these tools live
 
-`first_boot`, `env_probe`, `build_watch`, `d3d_wait`, `recomp.env` and the switches marked * on [[Environment Variables]] are on the fork's [`contribution` branch](https://github.com/BearddOddity/xboxrecomp/tree/contribution). They are going upstream as one pull request per feature.
+`first_boot`, `env_probe`, `build_watch`, `d3d_wait`, `recomp.env` and the switches marked * on [[Environment Variables]] are not in upstream `main` yet. Each is on its way upstream as its own pull request (`first_boot` follows once `env_probe` and `build_watch` are in). Until they merge, get them from the fork's [`contribution` branch](https://github.com/BearddOddity/xboxrecomp/tree/contribution).
 
 ## Read next
 

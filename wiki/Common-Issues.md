@@ -189,4 +189,4 @@ RECOMP_FB_WINDOW=1 RECOMP_WATCHDOG_SECS=10 ./my_game.exe 2> stderr.txt
 
 Game code reaches the kernel through the **bridge** (`src/kernel/kernel_bridge.c`, synthetic addresses at `0xFE000000 + slot*4`). See [kernel-replacement.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/technical/kernel-replacement.md).
 
-\* New: on the fork's `contribution` branch, not in upstream `main` yet.
+\* New: not in upstream `main` yet. It is on its way upstream as its own pull request; until it merges, get it from the [fork's `contribution` branch](https://github.com/BearddOddity/xboxrecomp/tree/contribution).
