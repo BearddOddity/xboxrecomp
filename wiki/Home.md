@@ -28,6 +28,7 @@
 | Find out why it crashes | [[Debugging]] |
 | Understand a crash address | [[Crash Address Cheat Sheet]] |
 | Get from booting to the menu | [[Road to the Title Screen]] |
+| Learn from 17 real games | [[What 17 Games Taught Us]] |
 | Ask someone | [[Asking for Help]] |
 | Send a fix back | [[Contributing]] |
 
@@ -46,6 +47,7 @@
 - [[Debugging]]: tools and the fix loop
 - [[Crash Address Cheat Sheet]]: read a crash report, look up the address
 - [[Road to the Title Screen]]: the bring-up stages and how to know each is done
+- [[What 17 Games Taught Us]]: results, switch recipes and lessons from 17 retail games
 - [[Asking for Help]]: where to ask, plus a copy-paste template
 
 **Learn more**
