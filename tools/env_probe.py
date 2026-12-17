@@ -37,8 +37,10 @@ Run it from the folder you run the game from (the one holding game/):
     py -3 -m tools.env_probe my_game.exe --only RECOMP_PB_EXEC=1,RECOMP_VBLANK=1
 
 Every run's log is kept in env_probe/ for a closer look, with its last
-frame (RECOMP_FB_DUMP, when RECOMP_PB_EXEC draws); best_frame.bmp is the
-best run's, since a frame count cannot tell a title screen from a splash. The candidates are
+frame (RECOMP_FB_DUMP, when RECOMP_PB_EXEC draws). best_frame.bmp comes
+from one last run with every pick, --final-secs long (90), since many titles
+show their menu only after an intro and a frame count cannot tell a title
+screen from a splash. The candidates are
 the documented switches that each fix a class of titles; nothing here names a
 game. A switch already on in recomp.env is not tried again, nor one the exe
 does not read (built from a runtime older than the switch). When
