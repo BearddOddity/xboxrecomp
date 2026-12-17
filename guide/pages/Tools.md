@@ -21,9 +21,11 @@ On the fork's `contribution` branch (not in upstream `main` yet). Run each from 
 | Tool | Does |
 |---|---|
 | `first_boot` | **One command, start to finish:** lift, build, try switches, add missed functions, repeat. `py -3 -m tools.first_boot ..\my-game --game-dir "D:\games\My Game"`. Ran unattended on a retail game in 55 min and picked the right switches |
-| `env_probe` | Tries the runtime switches (30 s each), keeps what gets the game further, writes them into `recomp.env` with `--lock`. Saves the best run's last frame as `best_frame.bmp`. See [[Environment Variables]] |
+| `env_probe` | Tries the runtime switches (30 s each), keeps what gets the game further, writes them into `recomp.env` with `--lock`. Ends with one 90 s run with every pick and saves its last frame as `best_frame.bmp` (`--final-secs 300` for slow loaders). See [[Environment Variables]] |
 | `build_watch` | Builds your project. A file still compiling after 10 min, or a compiler using over 6 GB of memory, is rebuilt at `/Od` (fast, small) automatically |
 | `d3d_wait` | Finds the D3D device pointer for `RECOMP_D3D_DEVICE` (fixes a black window with 0 frames) |
+
+What these did on 17 real games: [[What 17 Games Taught Us]].
 
 ## Helpers
 

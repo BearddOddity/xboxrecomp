@@ -27,7 +27,9 @@ You don't have to guess. Two tools do it for you (on the fork's `contribution` b
 | 3 | Rebuild or re-run: the same switches apply every time, no shell setup |
 | 4 | Look at `best_frame.bmp` in the probe's log folder *: the last frame of the best run. Is it the title screen? |
 
-Long intro (minutes of movies)? Give each run more time: add `--secs 300`.
+Long intro (minutes of movies)? Give each run more time: add `--secs 300`. Menu shows only after minutes of loading? Add `--final-secs 300` * (the last run, which makes `best_frame.bmp`, is 90 s by default).
+
+**Which switches go together?** See the recipes on [[What 17 Games Taught Us]]: symptom → switches, from 17 real games.
 
 **Black window, no frames?** This set took two retail games from a black window to their intro (2,000+ frames in 25 s):
 
@@ -70,6 +72,7 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | `RECOMP_HEAP_RECLAIM=1` | Reuses memory the game freed. Fixes a title screen that stays black because a big allocation (the title art) was refused |
 | `RECOMP_CMDLINE=<text>` | Passes a command line to the game |
 | `RECOMP_SAVE_DIR=<dir>` | Where saves go (absolute path) |
+| `RECOMP_EXT_VMA=1` | Lets the game use memory above the normal RAM mirrors. If every file open then fails (`[FILE] ?`), update your SDK *: the fix is on `contribution` |
 
 ## Graphics
 
@@ -82,6 +85,8 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | `RECOMP_NV2A_TRACE` | Shows whether the GPU queue moves at all |
 | `RECOMP_PGRAPH_TRAP=1` | Needed for D3D8 3925 flips (Windows) |
 | `RECOMP_VBLANK[=paced]` | Raises vblank interrupts |
+| `RECOMP_PB_WALK=dma` | Walks the pushbuffer as the GPU's DMA engine does, so D3D's "signal me" interrupt arrives. Part of the LOADING-screen set (with `RECOMP_TITLE_KEVENTS`, `RECOMP_PGRAPH_TRAP`, `RECOMP_VBLANK`, `RECOMP_IO_APC_DEFER`) |
+| `RECOMP_FLIP_PACING[=edge]` | Holds each flip to the vblank count, so the game doesn't run too fast |
 | `RECOMP_FB_DUMP=<prefix>` | Saves the screen as BMP at each report |
 | `RECOMP_TEX_DUMP=<prefix>` | Saves each texture as BMP |
 | `RECOMP_RASTER_TEST` | Draws a magenta triangle to prove the renderer works |
@@ -92,7 +97,8 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 |---|---|
 | `RECOMP_GUEST_LOCK=1` | Only one guest thread runs at a time. Good for race bugs |
 | `RECOMP_GUEST_CPUS=<n>` | Pins the game to one core |
-| `RECOMP_DISPATCH_GATE=1` | One-CPU gate; interrupts only at safe points |
+| `RECOMP_DISPATCH_GATE=1` | One-CPU gate; interrupts only at safe points. Helped about half of our test games |
+| `RECOMP_TITLE_KEVENTS=1` | Makes events the game builds by hand (not through the kernel) work as real events. Part of the LOADING-screen set |
 
 ## Input
 

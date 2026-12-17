@@ -15,6 +15,7 @@
 - [[Debugging]]
 - [[Crash Address Cheat Sheet]]
 - [[Road to the Title Screen]]
+- [[What 17 Games Taught Us]]
 - [[Asking for Help]]
 
 **Learn**
