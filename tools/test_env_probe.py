@@ -91,7 +91,7 @@ def test_cycle_keeps_what_helps_and_locks_it(tmp_path, monkeypatch):
     # 2 plain + 6 tried (FB_WINDOW is on already) + 2 on top of GUEST_LOCK,
     # which crashed after more files + 2 retried in pass 2 (tried before the
     # last KEEP) + 3 checks of the picks
-    assert len(list((tmp_path / "logs").glob("*.log"))) == 15
+    assert len(list((tmp_path / "logs").glob("*.log"))) == 16   # 15 + the long final run
 
 
 def test_run_stops_at_the_titles_exit_line(tmp_path):
