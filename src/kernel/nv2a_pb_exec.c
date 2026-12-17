@@ -4516,8 +4516,8 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
     /* BACK_END_WRITE_SEMAPHORE_RELEASE. The title's pointer already names the
-     * semaphore word; SET_SEMAPHORE_OFFSET is not added (in X-Men Legends it
-     * held 0xFF000000 at times, which put the write outside guest memory). */
+     * semaphore word; SET_SEMAPHORE_OFFSET is not added (one title left it
+     * at 0xFF000000 at times, which put the write outside guest memory). */
     if (subch == 0 && method == 0x1D70) {
         uint32_t va = s_sem_va ? s_sem_va : xbox_D3dSemaphoreVa();
         if (va) {
@@ -5159,7 +5159,10 @@ static void peek_addresses(void)
         uint32_t va = (uint32_t)strtoul(tok, NULL, 0);
         uint32_t v;
         float f;
-        if (va < 0x1000u || va >= 0x04000000u)
+        /* RAM, or contiguous memory: GPU semaphores and pushbuffers live
+         * there, and they are what a stalled wait is usually reading. */
+        if (va < 0x1000u || (va >= 0x04000000u && (va < 0x80000000u
+                || va > 0x80000000u + 64u * 1024u * 1024u - 4u)))
             continue;
         v = *(const uint32_t *)(mem + va);
         memcpy(&f, &v, 4);
