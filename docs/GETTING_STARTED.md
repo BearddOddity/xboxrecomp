@@ -367,9 +367,9 @@ build\Release\my_game.exe 2>stderr.txt      # named after project() in your CMak
 In most titles one generated chunk still holds the optimiser for an hour or
 more, and its size does not give it away (4 titles in a row: 0.6-1.4 MB chunks
 stalled while a 4.6 MB one built in 5 minutes). `tools.build_watch` runs the
-build for you, and a chunk still compiling after 10 minutes goes into
-`slow_chunks.txt` (built at `/Od`, see the template's `CMakeLists.txt`), then
-it configures and builds again:
+build for you. A chunk still compiling after 10 minutes, or a compiler holding
+more than 6 GB, goes into `slow_chunks.txt` (built at `/Od`, see the
+template's `CMakeLists.txt`); then it configures and builds again:
 
 ```bash
 py -3 -m tools.build_watch path/to/my_xbox_game   # run from the xboxrecomp clone

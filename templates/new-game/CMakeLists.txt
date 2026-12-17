@@ -114,10 +114,11 @@ if(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /bigobj /MP)
 
     # One generated chunk per title tends to hold MSVC's optimiser for hours
-    # while the rest build in minutes, and its size does not give it away.
-    # List such chunks in slow_chunks.txt (one file name per line, # comments)
-    # and they are built without optimisation (/Od). Delete a line to try one
-    # optimised again after regenerating.
+    # (or tens of GB) while the rest build in minutes, and its size does not
+    # give it away. List such chunks in slow_chunks.txt (one file name per
+    # line, # comments) and they are built without optimisation (/Od). Delete
+    # a line to try one optimised again after regenerating. tools.build_watch
+    # adds them for you.
     set(_xr_slow_list "${CMAKE_CURRENT_SOURCE_DIR}/slow_chunks.txt")
     if(EXISTS "${_xr_slow_list}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_xr_slow_list}")
