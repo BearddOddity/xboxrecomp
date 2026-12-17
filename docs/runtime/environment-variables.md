@@ -61,6 +61,7 @@ Start here when a title does not run. See [Step 6: Iterative Debugging](../pipel
 | `RECOMP_FORCE_RETURN` | off | Turns on the early return of functions generated with `--force-return`; without it they behave normally. | `xbox_memory_layout.c` |
 | `RECOMP_MISSING_FILES` | list | `0` turns the missing-file report off, `all` lists every miss, otherwise the default report. | `kernel_missing.c` |
 | `RECOMP_MISSING_FILES_LIST=<path>` | off | Writes the missing-file list to that path on exit. | `kernel_missing.c` |
+| `RECOMP_SKIP_MOVIES=1` | off | Reports `.xmv`, `.bik`, `.sfd` and `.wmv` files as not found, so a title skips an intro movie that stalls on a black screen. A value starting with `.` lists the extensions instead (`.xmv,.bik`). Bring-up only: the movies are the title's own output, and a title whose menu is itself a movie needs it off. | `kernel_bridge.c` |
 | `RECOMP_CMDLINE=<text>` | off | Command line handed to the title, as a launcher would (`+map intro`). | `kernel_bridge.c` |
 | `RECOMP_GAME_DIR=<dir>` | off | The extracted game folder for a `templates/new-game` exe; loads `default.xbe` from it. Wins over `YOUR_GAME_DIR`, so the exe runs from its build folder. | `templates/new-game/src/main.c` |
 
@@ -87,7 +88,6 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; 
 | `RECOMP_WORKERS` | off | Runs requests of the title's worker threads inline. A bisecting tool for concurrency bugs. | `kernel_bridge.c` |
 | `RECOMP_ASYNC_IO` | off | Reports a read on an asynchronous handle as still in flight. The data is read synchronously either way. | `kernel_bridge.c` |
 | `RECOMP_IO_APC_DEFER=1` | off | Runs a read's completion routine at the issuing thread's next alertable wait, as the hardware does, instead of inside the read. For a title that marks a request busy after issuing it and waits for the routine to clear it. The same as calling `xbox_SetDeferredIoApc(1)`. | `kernel_bridge.c` |
-| `RECOMP_SKIP_MOVIES=1` | off | Reports `.xmv`, `.bik`, `.sfd` and `.wmv` files as not found, so a title skips an intro movie that stalls on a black screen. A value starting with `.` lists the extensions instead (`.xmv,.bik`). Bring-up only: the movies are the title's own output, and a title whose menu is itself a movie needs it off. | `kernel_bridge.c` |
 | `RECOMP_DISPATCH_GATE=1` | off | The one-CPU gate: guest code runs only at safe points while interrupts are delivered. | `kernel_hal.c` |
 | `RECOMP_IRQ_SAFE_POINTS` | on with the gate | `0` disables safe-point delivery under the gate. | `kernel_hal.c` |
 | `RECOMP_IRQ_SAFE_FORCE` | off | Forces delivery at a safe point. | `kernel_hal.c` |
