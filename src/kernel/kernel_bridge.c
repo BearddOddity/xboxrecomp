@@ -94,8 +94,22 @@ static int bridge_va_mapped(uint32_t va, uint32_t bytes)
         return 0;
     if (end <= mapped)
         return 1;
-    return va >= XBOX_CONTIG_BASE
-        && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
+    if (va >= XBOX_CONTIG_BASE
+        && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
+        return 1;
+    /* RECOMP_EXT_VMA: memory a title committed above the RAM mirrors is as
+     * readable as RAM. Without this check a file name or buffer the title kept
+     * there was refused, and every open came back "path not found". */
+    if (guest_vmem_active() && end <= GUEST_VMEM_TOP) {
+        uint32_t pg;
+        for (pg = va & ~0xFFFu; (uint64_t)pg < end; pg += 0x1000u) {
+            uint32_t info[7];
+            if (!guest_vmem_query(pg, info) || info[4] != 0x1000u /* MEM_COMMIT */)
+                return 0;
+        }
+        return 1;
+    }
+    return 0;
 }
 
 /* STATUS_ACCESS_VIOLATION is what NT answers for a user buffer it cannot
@@ -4317,6 +4331,14 @@ static NTSTATUS bridge_create_file_open(
     bridge_build_oa(obj_attrs_va, &oa, &name);
     *name_out = name;
     if (!name.Buffer) {
+        /* Say why the name could not be read, so "[FILE] ?" is not a dead end:
+         * no attributes, no string, no buffer, Length > MaximumLength, or a
+         * buffer outside guest memory. */
+        uint32_t s = obj_attrs_va ? BRIDGE_MEM32(obj_attrs_va + 4) : 0;
+        fprintf(stderr, "  [FILE] unreadable name: oa=0x%08X str=0x%08X buf=0x%08X len=%u max=%u from 0x%08X\n",
+                obj_attrs_va, s, s ? BRIDGE_MEM32(s + 4) : 0,
+                s ? (unsigned)BRIDGE_MEM16(s) : 0, s ? (unsigned)BRIDGE_MEM16(s + 2) : 0,
+                g_xbox_kernel_caller);
         bridge_write_iostatus(iostatus_va, STATUS_OBJECT_PATH_NOT_FOUND, 0);
         return STATUS_OBJECT_PATH_NOT_FOUND;
     }
