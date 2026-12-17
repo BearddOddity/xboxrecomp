@@ -337,6 +337,9 @@ def main(argv=None):
     ap.add_argument("--branches", type=int, default=1,
                     help="candidates that crash after getting further, each"
                          " tried with the others on top (1; 0 = off)")
+    ap.add_argument("--final-secs", type=float, default=90,
+                    help="one last run with every kept switch, this long, for the"
+                         " picture: many titles reach their menu after --secs (90; 0 = off)")
     ap.add_argument("--xbe", default=os.path.join("game", "default.xbe"),
                     help="the title's XBE, read for its D3D device pointer"
                          " (game/default.xbe)")
@@ -456,6 +459,16 @@ def main(argv=None):
         print("No switch got the game further. recomp.env unchanged.")
         return 0
     print("Helped: %s" % ", ".join(kept))
+    if args.final_secs > args.secs:
+        # The picks are judged in --secs runs, but a title often shows its menu
+        # only after its intro (one reached it at 45 s with 30 s runs, so the
+        # saved frame was a blank loading screen). One longer run with them all
+        # gives the picture that says how far the title really gets.
+        m = run_once(args.cmd, switches(kept), args.final_secs,
+                     os.path.join(args.logs, "final.log"))
+        print("final run, %gs: %s" % (args.final_secs, _fmt(m)))
+        if m.get("shot"):
+            best = m
     if best.get("shot"):
         pic = os.path.join(args.logs, "best_frame.bmp")
         shutil.copyfile(best["shot"], pic)
