@@ -148,15 +148,20 @@ the same way after reading them off its spin loop.
 The runtime follows the pointer chain from the poll thread, so a device that
 is built late, or moved by a reset, is picked up when it appears:
 
-- Without `RECOMP_PB_EXEC` (or with `RECOMP_D3D_CAUGHT_UP=1`), a fence mirror
+- Without `RECOMP_PB_EXEC`, a fence mirror
   (`xbox_Nv2aMirrorFence(va, 0x2C, 0x30)`) copies the write sequence into the
   semaphore word every tick: the GPU always reads as caught up. It writes the
   word rather than repointing `+0x30`, so a wait that loaded the pointer before
   a reset still sees progress.
 - With `RECOMP_PB_EXEC`, the executor writes its `0x1D70` releases into the
   word (the honest version below), and the log shows `[D3D] GPU semaphore at
-  0x...`. No fence-wait replacement is needed: the title's own wait runs, kick
-  off included.
+  0x...`. When the executor has consumed everything submitted (`DMA_GET ==
+  DMA_PUT`), it also fills the word up to the write sequence. That is safe
+  because no unread commands or queued draws remain; while `DMA_GET` trails
+  `DMA_PUT`, the executor's releases stay in charge, so D3D still feels real
+  backpressure and cannot overwrite unread work. No fence-wait replacement is
+  needed: the title's own wait runs, kick off included. `RECOMP_D3D_CAUGHT_UP`
+  is not needed with `RECOMP_PB_EXEC`.
 
 A project's own `nv2a_pb_set_semaphore_target()` call still wins over the
 switch.

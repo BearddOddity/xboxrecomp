@@ -1316,9 +1316,12 @@ uint32_t xbox_Nv2aFenceWordVa(void)
  * spins at its first fence or ring-space check with no frames.
  *
  * With RECOMP_PB_EXEC the executor writes its semaphore releases (0x1D70)
- * into that word, so the wait sees real progress. Without it, or with
- * RECOMP_D3D_CAUGHT_UP=1, a fence mirror copies +0x2C into it every tick:
- * the GPU always reads as caught up. See d3d8ltcg-device-context.md.
+ * into that word, so the wait sees real progress. When the executor has
+ * consumed everything submitted (GET == PUT), it also fills the word up to
+ * +0x2C so a missing release cannot leave D3D waiting for work that is
+ * already done. Without RECOMP_PB_EXEC, a fence mirror copies +0x2C into it
+ * every tick: the GPU always reads as caught up. See
+ * d3d8ltcg-device-context.md.
  *
  * A title with its own D3D keeps the same pair at other offsets:
  * RECOMP_D3D_DEVICE=0x<va>:0x<put>:0x<get> names them (the write sequence at
@@ -1343,16 +1346,62 @@ static void d3d_device_init(void)
         if (*end == ':')
             g_d3d_get_off = (uint32_t)strtoul(end + 1, NULL, 0);
     }
-    if (getenv("RECOMP_PB_EXEC") && !getenv("RECOMP_D3D_CAUGHT_UP")) {
+    if (getenv("RECOMP_PB_EXEC")) {
         g_d3d_device_va = va;
         fprintf(stderr, "  D3D device pointer at 0x%08X: the pushbuffer"
-                        " executor writes its GPU semaphore\n", va);
+                        " executor writes its GPU semaphore and fills it"
+                        " when GET == PUT\n", va);
     } else {
         /* The address is a guess (tools.d3d_wait), so this mirror writes
          * only a word where a GPU semaphore can be. A project's own
          * xbox_Nv2aMirrorFence keeps writing wherever it was told. */
         if (xbox_Nv2aMirrorFence(va, g_d3d_put_off, g_d3d_get_off) == 0)
             g_fence_mirrors[g_fence_mirror_count - 1].gpu_only = 1;
+    }
+}
+
+/* Once the executor has consumed every submitted command (GET == PUT), a
+ * gap between D3D's GPU-read word and its write sequence is release
+ * bookkeeping, not queued work. Fill the word to the write sequence only in
+ * that state: while GET trails PUT the executor's own semaphore releases stay
+ * in charge, so D3D still sees real backpressure and cannot overwrite work
+ * the executor has not walked yet. This keeps D3D's fence/ring wait moving
+ * without the old always-caught-up mirror. */
+static void d3d_caught_up_tick(volatile uint32_t *regs)
+{
+    static int said;
+    uint32_t dev, sem_va, put, get, write_seq;
+    volatile uint32_t *sem;
+    int32_t lag;
+
+    if (!g_d3d_device_va || !regs)
+        return;
+    put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+    get = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
+    if (get != put)
+        return;
+    if (!fence_readable(g_d3d_device_va, 4))
+        return;
+    dev = *(volatile uint32_t *)((uintptr_t)g_d3d_device_va + g_memory_offset);
+    if (!fence_readable(dev + g_d3d_put_off, 4)
+            || !fence_readable(dev + g_d3d_get_off, 4))
+        return;
+    sem_va = *(volatile uint32_t *)((uintptr_t)(dev + g_d3d_get_off)
+                                    + g_memory_offset);
+    if (!gpu_word_ok(sem_va))
+        return;
+    write_seq = *(volatile uint32_t *)((uintptr_t)(dev + g_d3d_put_off)
+                                       + g_memory_offset);
+    sem = (volatile uint32_t *)((uintptr_t)sem_va + g_memory_offset);
+    lag = (int32_t)(write_seq - *sem);
+    if (lag > 0) {
+        *sem = write_seq;
+        if (said < 3) {
+            said++;
+            fprintf(stderr, "  [D3D] caught up: semaphore 0x%08X -> 0x%08X\n",
+                    write_seq - (uint32_t)lag, write_seq);
+            fflush(stderr);
+        }
     }
 }
 
@@ -1980,6 +2029,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 }
             }
         }
+        if (!flip_held)
+            d3d_caught_up_tick(regs);
         if (s_nv2a_trace) {
             static uint32_t last_start = 0xFFFFFFFFu;
             uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);

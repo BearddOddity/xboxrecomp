@@ -124,7 +124,8 @@ int main(int argc, char **argv)
     xbox_MemoryLayoutShutdown();
     xbox_MemoryLayoutInit(xbe, n);
     build_device();
-    check(xbox_D3dSemaphoreVa() == 0, "RECOMP_D3D_CAUGHT_UP keeps the executor off it");
+    check(xbox_D3dSemaphoreVa() == SEM,
+          "RECOMP_D3D_CAUGHT_UP no longer disables the executor word");
     xbox_MemoryLayoutShutdown();
 
     /* A title with its own D3D: the pair sits at other offsets. */
