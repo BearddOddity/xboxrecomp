@@ -83,6 +83,10 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
         return ERROR_DEVICE_NOT_CONNECTED;
 
+    /* The title polls xbox_InputGetState directly; xbox_InputInit is not
+     * called on every path, so start the HID listener lazily here. */
+    raw_input_gamepad_init();
+
     result = XInputGetState(dwPort, &xi_state);
     if (result != ERROR_SUCCESS) {
         g_controller_connected[dwPort] = FALSE;
@@ -169,6 +173,7 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 BOOL xbox_InputIsConnected(DWORD dwPort)
 {
     if (dwPort >= XBOX_MAX_CONTROLLERS) return FALSE;
+    raw_input_gamepad_init();
     if (g_controller_connected[dwPort]) return TRUE;
     if (dwPort == 0) {
         XBOX_INPUT_STATE hid;
@@ -186,6 +191,7 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps)
         return ERROR_DEVICE_NOT_CONNECTED;
 
+    raw_input_gamepad_init();
     result = XInputGetCapabilities(dwPort, dwFlags, &xi_caps);
     if (result != ERROR_SUCCESS) {
         if (dwPort == 0) {
