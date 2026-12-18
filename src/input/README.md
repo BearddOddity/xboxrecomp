@@ -243,6 +243,10 @@ Diagnostics: `RECOMP_INPUT_DIAG=1` prints `[INPUT]` lines with the state seen
 through `xbox_InputGetState`, including analog buttons and sticks. The HID
 reader prints `[HID] vendor state` when the raw button word or trigger changes.
 
+Verified state: the scripted pad path (`RECOMP_PAD_SCRIPT`) is verified through
+title menus. The Steam Controller vendor decoder has been observed with live
+stick reports, but a physical button press has not been verified yet.
+
 ## Bindings, remapping and deadzones
 
 `input_map.h` (target `xbox_input_map`) holds the rules a port needs to let a
