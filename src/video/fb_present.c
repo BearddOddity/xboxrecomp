@@ -73,21 +73,34 @@ static size_t        s_pvideo_bytes;
 static unsigned      s_pvideo_bank;
 static uint32_t      s_pvideo_regs[0x1000 / 4];
 
-/* Optional trace for the overlay handshake: RECOMP_PVIDEO_LOG=1 prints the
- * first pending-bank decisions, so a bank refused before scanout shows why
- * the title keeps polling BUFFER. */
+/* Optional trace for the overlay handshake: RECOMP_PVIDEO_LOG=1 prints
+ * pending-bank decisions, so a bank refused before scanout shows why the
+ * title keeps polling BUFFER. Keep a few successes and all early refusals:
+ * the first movies succeed, and the failing one starts much later. */
 static void pvideo_log(const uint32_t *regs, unsigned bank, const char *why)
 {
-    static int shown;
+    static int shown_ok, shown_fail;
     const char *e = getenv("RECOMP_PVIDEO_LOG");
 
-    if (!e || *e != '1' || shown++ >= 16) return;
-    fprintf(stderr, "[PVIDEO] bank %u %s: BUFFER=%08X STOP=%08X BASE=%08X OFF=%08X SIZE=%08X FMT=%08X\n",
+    if (!e || *e != '1') return;
+    if (why[0] == 'p') {            /* "presented" */
+        if (shown_ok++ >= 2) return;
+    } else {
+        if (shown_fail++ >= 24) return;
+    }
+    fprintf(stderr, "[PVIDEO] bank %u %s: BUFFER=%08X STOP=%08X BASE=%08X OFF=%08X LIMIT=%08X SIZE_IN=%08X SIZE_OUT=%08X POINT_IN=%08X POINT_OUT=%08X STEP=%08X/%08X FMT=%08X KEY=%08X\n",
             bank, why, regs[NV_PVIDEO_BUFFER / 4], regs[NV_PVIDEO_STOP / 4],
             regs[(NV_PVIDEO_BASE + bank * 4) / 4],
             regs[(NV_PVIDEO_OFFSET + bank * 4) / 4],
+            regs[(NV_PVIDEO_LIMIT + bank * 4) / 4],
             regs[(NV_PVIDEO_SIZE_IN + bank * 4) / 4],
-            regs[(NV_PVIDEO_FORMAT + bank * 4) / 4]);
+            regs[(NV_PVIDEO_SIZE_OUT + bank * 4) / 4],
+            regs[(NV_PVIDEO_POINT_IN + bank * 4) / 4],
+            regs[(NV_PVIDEO_POINT_OUT + bank * 4) / 4],
+            regs[(NV_PVIDEO_DS_DX + bank * 4) / 4],
+            regs[(NV_PVIDEO_DT_DY + bank * 4) / 4],
+            regs[(NV_PVIDEO_FORMAT + bank * 4) / 4],
+            regs[NV_PVIDEO_COLOR_KEY / 4]);
 }
 
 /* Draw the video overlay over s_rgb: a newly submitted bank if there is one
