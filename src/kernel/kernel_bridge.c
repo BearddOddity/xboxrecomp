@@ -426,6 +426,82 @@ static long kernel_log_budget(void)
 /* Guest return address of the call currently in a bridge. */
 RECOMP_TLS uint32_t g_xbox_kernel_caller;
 
+/* Live guest threads, for the watchdog: when one thread hangs, the main
+ * thread's stack alone does not say what the other threads are doing. Each
+ * spawned guest thread records pointers to its own thread-local g_esp and
+ * kernel caller, so the watchdog can sample every thread's stack, not just
+ * the one it was started on. Off the hot path: only the thread entry and exit
+ * touch this table. */
+#define GUEST_THREAD_SLOTS 64
+typedef struct {
+    volatile LONG state;        /* 0 free, 1 live, 2 exited */
+    uint32_t routine, ctx1, ctx2, stack_top;
+    volatile uint32_t *esp;
+    volatile uint32_t *kernel_caller;
+    unsigned long host_tid;
+} GuestThreadSlot;
+static GuestThreadSlot g_guest_threads[GUEST_THREAD_SLOTS];
+static RECOMP_TLS int t_guest_thread_slot = -1;
+
+static void guest_thread_register(uint32_t routine, uint32_t ctx1,
+                                  uint32_t ctx2, uint32_t stack_top)
+{
+    int i;
+    for (i = 0; i < GUEST_THREAD_SLOTS; i++) {
+        if (InterlockedCompareExchange(&g_guest_threads[i].state, 1, 0) != 0)
+            continue;
+        g_guest_threads[i].routine = routine;
+        g_guest_threads[i].ctx1 = ctx1;
+        g_guest_threads[i].ctx2 = ctx2;
+        g_guest_threads[i].stack_top = stack_top;
+        g_guest_threads[i].esp = &g_esp;
+        g_guest_threads[i].kernel_caller = &g_xbox_kernel_caller;
+        g_guest_threads[i].host_tid = (unsigned long)GetCurrentThreadId();
+        t_guest_thread_slot = i;
+        return;
+    }
+}
+
+static void guest_thread_note_exit(void)
+{
+    if (t_guest_thread_slot >= 0 && t_guest_thread_slot < GUEST_THREAD_SLOTS) {
+        InterlockedExchange(&g_guest_threads[t_guest_thread_slot].state, 2);
+        t_guest_thread_slot = -1;
+    }
+}
+
+void xbox_GuestThreadsDump(void)
+{
+    const uint8_t *mem = (const uint8_t *)g_xbox_mem_offset;
+    int i, j;
+
+    for (i = 0; i < GUEST_THREAD_SLOTS; i++) {
+        GuestThreadSlot *s = &g_guest_threads[i];
+        LONG state = InterlockedCompareExchange(&s->state, 0, 0);
+        uint32_t esp, caller;
+
+        if (!state)
+            continue;
+        esp = s->esp ? *s->esp : 0;
+        caller = s->kernel_caller ? *s->kernel_caller : 0;
+        fprintf(stderr, "  [THREAD] slot=%d %s tid=%lu routine=0x%08X"
+                        " ctx1=0x%08X stack_top=0x%08X esp=0x%08X caller=0x%08X\n",
+                i, state == 1 ? "live" : "exited", s->host_tid,
+                s->routine, s->ctx1, s->stack_top, esp, caller);
+        if (state != 1 || !esp || !mem || !s->stack_top
+                || esp < s->stack_top - 512u * 1024u || esp >= s->stack_top)
+            continue;
+        fprintf(stderr, "    [STACK]");
+        for (j = 0; j < 32 && esp + (uint32_t)j * 4u < s->stack_top; j++) {
+            uint32_t w = *(const uint32_t *)(mem + esp + (uint32_t)j * 4u);
+            if (w >= g_xbox_code_lo && w < g_xbox_code_hi)
+                fprintf(stderr, " 0x%08X", w);
+        }
+        fprintf(stderr, "\n");
+    }
+    fflush(stderr);
+}
+
 /* ── Per-ordinal bridge functions ─────────────────────────
  *
  * Each bridge reads args from the Xbox stack, translates pointer
@@ -791,6 +867,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
      * (kernel_hal.c) and shares one host core with the others
      * (kernel_thread.c). The timer, ack and device-model threads do
      * neither. */
+    guest_thread_register(0, ctx1, ctx2, g_thread_stack_top);
     xbox_DpcMarkGuestThread();
     xbox_GuestThreadPin("guest-worker");
     guest_cpu_join();
@@ -801,6 +878,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     fflush(stderr);
     /* The routine returned instead of calling PsTerminateSystemThread; the
      * stack is still ours to give back. */
+    guest_thread_note_exit();
     xbox_FreeThreadStack(g_thread_stack_top);
     g_thread_stack_top = 0;
     /* The kernel's thread startup ends a returning routine with
@@ -2533,6 +2611,7 @@ static void bridge_PsTerminateSystemThread(void)
         /* The normal exit for a worker, and therefore the one that has to
          * return the stack -- ExitThread never comes back to bridge_thread_main
          * to do it. */
+        guest_thread_note_exit();
         xbox_FreeThreadStack(g_thread_stack_top);
         g_thread_stack_top = 0;
         thobj_exit(g_thread_obj_va, exit_status);

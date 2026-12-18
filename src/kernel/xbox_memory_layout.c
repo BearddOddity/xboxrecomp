@@ -2865,6 +2865,12 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
      * CPU loop polling a global is exactly the case neither of those covers.
      */
     xbox_PeekSample("peek");
+    /* Every spawned guest thread: a hang on another thread's stack is not
+     * visible in the main thread's dump above. */
+    {
+        extern void xbox_GuestThreadsDump(void);
+        xbox_GuestThreadsDump();
+    }
     /* With RECOMP_WAIT_LOG, every thread still inside a wait: the one blocked
      * forever is otherwise the one wait the log never shows. */
     {

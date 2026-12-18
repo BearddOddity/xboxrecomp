@@ -122,8 +122,8 @@ XBOX_ANALOG_BUTTON_THRESHOLD  30   // Recommended press threshold
 | B | B | Red button |
 | X | X | Blue button |
 | Y | Y | Yellow button |
-| Black | Right Bumper | Mapped to RB |
-| White | Left Bumper | Mapped to LB |
+| Black | Left Bumper | Mapped to LB |
+| White | Right Bumper | Mapped to RB |
 | L Trigger | Left Trigger | Analog 0-255 |
 | R Trigger | Right Trigger | Analog 0-255 |
 | Start | Start/Menu | |
