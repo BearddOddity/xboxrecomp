@@ -7,7 +7,8 @@ Maps the Xbox controller API to Windows XInput. The original Xbox used `XInputGe
 | File | LOC | Purpose |
 |------|-----|---------|
 | `xinput_xbox.h` | 189 | Public header — types, button constants, function prototypes |
-| `xinput_device.c` | 23 | Implementation (maps Xbox calls to Windows XInput) |
+| `xinput_device.c` | | Maps Xbox calls to Windows XInput, with the port-0 HID fallback when XInput has no pad |
+| `raw_input_gamepad.c` | | Windows Raw Input gamepad fallback and Steam Controller 2026 (Triton) vendor report decoder, enabled by `RECOMP_HID=1` |
 | `keyboard.c` | | The key table and the one key map, every host |
 | `keyboard_sdl.c` | | The SDL window's key and focus events into that table (POSIX) |
 | `input_map.c` | | Named bindings over that table, pad remapping, deadzones, merging (`xbox_input_map`) |
@@ -204,6 +205,43 @@ As binding text (`xbox_InputMap_BindingsFormat`), the same map is
 `right_thumb = ctrl`, `a = Z` ... `white = Q`, `left_trigger = 1`,
 `left_stick_up = W, Numpad8` and so on: a port that lets the player rebind
 starts from that.
+
+## Windows HID fallback and Steam Controller 2026
+
+On Windows, `RECOMP_HID=1` (default off) starts a Raw Input fallback on
+`xbox_InputGetState`/`IsConnected`/`GetCapabilities` for port 0. It covers pads
+that XInput does not enumerate: generic HID joysticks plus the Steam Controller
+2026 (Triton family, `VID 0x28DE`, PIDs `0x1302` wired, `0x1303` BLE,
+`0x1304` puck). XInput still owns the port when it returns a pad; the fallback
+only runs when XInput reports no device.
+
+The Steam Controller vendor collection (`mi_04 col03`, page `0xFF00`) sends
+report `0x42` (54 bytes) and sometimes `0x45`/`0x47` with the same prefix. Some
+Windows reads return four 54-byte frames concatenated in a 216-byte buffer;
+the reader decodes every 54-byte block. Layout (little-endian):
+
+| Offset | Size | Meaning |
+|---:|---:|---|
+| `0` | 1 | Report ID (`0x42`, `0x45`, or `0x47`) |
+| `1` | 1 | Sequence |
+| `2` | 4 | Digital buttons (SDL Triton bits) |
+| `6` | 2 | Left trigger, `0..32767` |
+| `8` | 2 | Right trigger, `0..32767` |
+| `10` | 2 | Left stick X, signed, Y positive up |
+| `12` | 2 | Left stick Y |
+| `14` | 2 | Right stick X |
+| `16` | 2 | Right stick Y |
+
+Mapped bits: A/B/X/Y `0x1`/`0x2`/`0x4`/`0x8`, right bumper `0x200`, left
+bumper `0x80000`, View/Back `0x4000`, Menu/Start `0x40`, R3 `0x20`, L3
+`0x8000`, D-pad down/right/left/up `0x400`/`0x800`/`0x1000`/`0x2000`. The
+triggers scale to `bAnalogButtons[]` (0..255), and sticks keep the Xbox
+layout. Extra Steam controls (paddles, QAM, Steam, touchpads, grip touch) are
+not mapped.
+
+Diagnostics: `RECOMP_INPUT_DIAG=1` prints `[INPUT]` lines with the state seen
+through `xbox_InputGetState`, including analog buttons and sticks. The HID
+reader prints `[HID] vendor state` when the raw button word or trigger changes.
 
 ## Bindings, remapping and deadzones
 

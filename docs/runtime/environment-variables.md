@@ -189,6 +189,7 @@ See [xbox_input](../../src/input/README.md).
 
 | Variable | Default | What it does | Where |
 |---|---|---|---|
+| `RECOMP_HID=1` | off | Windows only. Opens the Raw Input HID gamepad fallback and the Steam Controller 2026 (Triton) vendor collection (`VID 0x28DE`, PIDs `0x1302`/`0x1303`/`0x1304`). Reports become port-0 pad state when XInput has no pad. Read `src/input/README.md` for the report layout and limits. | `raw_input_gamepad.c`, `xinput_device.c` |
 | `RECOMP_KEYBOARD` | off | Keyboard acts as a controller. | `keyboard.c`, `usb_gamepad.c` |
 | `RECOMP_MKB` | off | Keyboard-and-mouse layer; tuned by `RECOMP_MKB_SENS`, `_DZ`, `_ACC`, `_FULL`, `_INVERT_Y`, `_SWAP_STICKS` or an `RECOMP_MKB_INI` file. | `mkb_input.c` |
 | `RECOMP_KEY_TRACE` | off | Prints the first 40 key-downs. | `keyboard_sdl.c`, `fb_present.c` |
