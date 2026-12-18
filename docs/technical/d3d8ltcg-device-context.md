@@ -156,12 +156,16 @@ is built late, or moved by a reset, is picked up when it appears:
 - With `RECOMP_PB_EXEC`, the executor writes its `0x1D70` releases into the
   word (the honest version below), and the log shows `[D3D] GPU semaphore at
   0x...`. When the executor has consumed everything submitted (`DMA_GET ==
-  DMA_PUT`), it also fills the word up to the write sequence. That is safe
-  because no unread commands or queued draws remain; while `DMA_GET` trails
-  `DMA_PUT`, the executor's releases stay in charge, so D3D still feels real
-  backpressure and cannot overwrite unread work. No fence-wait replacement is
-  needed: the title's own wait runs, kick off included. `RECOMP_D3D_CAUGHT_UP`
-  is not needed with `RECOMP_PB_EXEC`.
+  DMA_PUT`), it also sets the word to the write sequence, in either direction:
+  a gap behind it is a missing release, and a word left ahead by a device
+  reset makes D3D's signed space check spin too. That is safe because no
+  unread commands or queued draws remain; while `DMA_GET` trails `DMA_PUT`,
+  the executor's releases stay in charge, so D3D still feels real backpressure
+  and cannot overwrite unread work. The fill also runs while a flip is held
+  (the walker already ended its segment and left `DMA_GET == DMA_PUT`), so a
+  held flip cannot hide progress from D3D. No fence-wait replacement is
+  needed: the title's own wait runs, kick off included.
+  `RECOMP_D3D_CAUGHT_UP` is not needed with `RECOMP_PB_EXEC`.
 
 A project's own `nv2a_pb_set_semaphore_target()` call still wins over the
 switch.
