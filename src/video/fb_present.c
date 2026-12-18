@@ -73,6 +73,23 @@ static size_t        s_pvideo_bytes;
 static unsigned      s_pvideo_bank;
 static uint32_t      s_pvideo_regs[0x1000 / 4];
 
+/* Optional trace for the overlay handshake: RECOMP_PVIDEO_LOG=1 prints the
+ * first pending-bank decisions, so a bank refused before scanout shows why
+ * the title keeps polling BUFFER. */
+static void pvideo_log(const uint32_t *regs, unsigned bank, const char *why)
+{
+    static int shown;
+    const char *e = getenv("RECOMP_PVIDEO_LOG");
+
+    if (!e || *e != '1' || shown++ >= 16) return;
+    fprintf(stderr, "[PVIDEO] bank %u %s: BUFFER=%08X STOP=%08X BASE=%08X OFF=%08X SIZE=%08X FMT=%08X\n",
+            bank, why, regs[NV_PVIDEO_BUFFER / 4], regs[NV_PVIDEO_STOP / 4],
+            regs[(NV_PVIDEO_BASE + bank * 4) / 4],
+            regs[(NV_PVIDEO_OFFSET + bank * 4) / 4],
+            regs[(NV_PVIDEO_SIZE_IN + bank * 4) / 4],
+            regs[(NV_PVIDEO_FORMAT + bank * 4) / 4]);
+}
+
 /* Draw the video overlay over s_rgb: a newly submitted bank if there is one
  * (copied, drawn, then handed back to the title), else the last frame. */
 static void fb_overlay(void)
@@ -81,7 +98,14 @@ static void fb_overlay(void)
     unsigned bank;
     bool presented = false;
 
-    if (!s_rgb || !nv2a_hook_pvideo_snapshot(regs)) return;
+    if (!s_rgb) return;
+    if (!nv2a_hook_pvideo_snapshot(regs)) {
+        static int said;
+        const char *e = getenv("RECOMP_PVIDEO_LOG");
+        if (e && *e == '1' && !said++)
+            fprintf(stderr, "[PVIDEO] no register snapshot\n");
+        return;
+    }
     if ((regs[NV_PVIDEO_STOP / 4] & 1u) ||
         (s_pvideo_source &&
          regs[(NV_PVIDEO_SIZE_IN + s_pvideo_bank * 4) / 4] == UINT32_MAX)) {
@@ -100,22 +124,32 @@ static void fb_overlay(void)
         uint8_t *snapshot;
 
         if (!(regs[NV_PVIDEO_BUFFER / 4] & (1u << (bank * 4u)))) continue;
-        if (!bytes || physical + bytes > 0x04000000u) continue;
+        if (!bytes || physical + bytes > 0x04000000u) {
+            pvideo_log(regs, bank, "out of range");
+            continue;
+        }
         va = (uintptr_t)(0x80000000u + (uint32_t)physical) +
              (uintptr_t)xbox_GetMemoryOffset();
         if (!VirtualQuery((const void *)va, &mapping, sizeof(mapping)) ||
             mapping.State != MEM_COMMIT ||
             (mapping.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
-            bytes > mapping.RegionSize - (size_t)(va - (uintptr_t)mapping.BaseAddress))
+            bytes > mapping.RegionSize - (size_t)(va - (uintptr_t)mapping.BaseAddress)) {
+            pvideo_log(regs, bank, "not mapped");
             continue;
+        }
         snapshot = (uint8_t *)malloc((size_t)bytes);
-        if (!snapshot) continue;
+        if (!snapshot) {
+            pvideo_log(regs, bank, "no memory");
+            continue;
+        }
         memcpy(snapshot, (const void *)va, (size_t)bytes);
         if (!pvideo_scanout(regs, snapshot, (size_t)bytes, s_rgb,
                             s_fb_width, s_fb_height, bank)) {
+            pvideo_log(regs, bank, "scanout refused");
             free(snapshot);
             continue;
         }
+        pvideo_log(regs, bank, "presented");
         free(s_pvideo_source);
         s_pvideo_source = snapshot;
         s_pvideo_bytes = (size_t)bytes;
