@@ -21,7 +21,7 @@ if(WIN32)
     # this. XINPUT1_4.dll is part of Windows since 8. The Windows SDK's
     # xinput.lib already imports 1_4 and the SDK has no xinput1_4.lib, so
     # MSVC keeps the plain name. tests/input_xinput_imports checks the result.
-    target_link_libraries(xbox_input PUBLIC platform hid
+    target_link_libraries(xbox_input PUBLIC platform hid setupapi
         $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>)
 else()
     find_package(SDL2 REQUIRED)

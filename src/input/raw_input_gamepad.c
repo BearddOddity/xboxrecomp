@@ -23,9 +23,11 @@
 #include <hidsdi.h>
 #include <hidpi.h>
 #include <hidusage.h>
+#include <setupapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #ifdef _MSC_VER
 #pragma comment(lib, "hid.lib")
@@ -540,6 +542,185 @@ static void log_hid_devices(void)
     }
 }
 
+/* ---- Steam Controller vendor collections (VID 0x28DE PID 0x1304) ---- */
+
+typedef struct {
+    HANDLE h;
+    char path[512];
+} VendorReader;
+
+static WCHAR lower_w(WCHAR c)
+{
+    return (c >= L'A' && c <= L'Z') ? (WCHAR)(c + (L'a' - L'A')) : c;
+}
+
+static int path_contains_ci(const WCHAR *s, const WCHAR *needle)
+{
+    size_t n = wcslen(needle);
+    if (!n)
+        return 0;
+    for (; *s; s++) {
+        size_t j;
+        for (j = 0; j < n; j++) {
+            if (!s[j] || lower_w(s[j]) != lower_w(needle[j]))
+                break;
+        }
+        if (j == n)
+            return 1;
+    }
+    return 0;
+}
+
+static void path_to_utf8(const WCHAR *w, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    out[0] = 0;
+    if (!w)
+        return;
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL);
+    out[cap - 1] = 0;
+}
+
+static DWORD WINAPI vendor_reader_thread(LPVOID arg)
+{
+    VendorReader *r = (VendorReader *)arg;
+    BYTE buf[256];
+    DWORD got = 0;
+    unsigned long count = 0;
+    unsigned long changes = 0;
+    DWORD last_len = 0;
+    BYTE last[64];
+
+    memset(last, 0, sizeof last);
+    for (;;) {
+        DWORD i;
+        char hex[3 * 64 + 4];
+        size_t pos = 0;
+        DWORD shown;
+        int changed;
+
+        if (!ReadFile(r->h, buf, sizeof buf, &got, NULL) || got == 0) {
+            DWORD err = GetLastError();
+            fprintf(stderr, "  [HID] vendor read ended: %s (err=%lu)\n",
+                    r->path, (unsigned long)err);
+            fflush(stderr);
+            break;
+        }
+        shown = got > 64 ? 64 : got;
+        changed = (got != last_len)
+            || memcmp(buf, last, shown < sizeof last ? shown : sizeof last) != 0;
+        if (count < 8 || (changed && changes < 64)
+                || (count > 0 && count % 600 == 0)) {
+            for (i = 0; i < shown; i++)
+                pos += (size_t)snprintf(hex + pos, sizeof hex - pos,
+                                        "%s%02X", i ? " " : "", buf[i]);
+            if (got > shown)
+                snprintf(hex + pos, sizeof hex - pos, " ...");
+            fprintf(stderr, "  [HID] vendor report #%lu len=%lu%s %s path=%s\n",
+                    count, (unsigned long)got,
+                    got > shown ? " (truncated)" : "", hex, r->path);
+            fflush(stderr);
+        }
+        if (changed) {
+            changes++;
+            last_len = got;
+            memset(last, 0, sizeof last);
+            memcpy(last, buf, got < sizeof last ? got : sizeof last);
+        }
+        count++;
+    }
+    CloseHandle(r->h);
+    free(r);
+    return 0;
+}
+
+static void open_steam_vendor_collections(void)
+{
+    GUID guid;
+    HDEVINFO devs;
+    DWORD index;
+
+    HidD_GetHidGuid(&guid);
+    devs = SetupDiGetClassDevsW(&guid, NULL, NULL,
+                                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (devs == INVALID_HANDLE_VALUE) {
+        fprintf(stderr, "  [HID] SetupDiGetClassDevs failed (%lu)\n",
+                (unsigned long)GetLastError());
+        fflush(stderr);
+        return;
+    }
+    for (index = 0; ; index++) {
+        SP_DEVICE_INTERFACE_DATA iface;
+        DWORD required = 0;
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W *detail;
+        char path[512];
+        HANDLE h;
+        VendorReader *r;
+        HANDLE th;
+
+        memset(&iface, 0, sizeof iface);
+        iface.cbSize = sizeof iface;
+        if (!SetupDiEnumDeviceInterfaces(devs, NULL, &guid, index, &iface))
+            break;
+        SetupDiGetDeviceInterfaceDetailW(devs, &iface, NULL, 0,
+                                         &required, NULL);
+        if (!required)
+            continue;
+        detail = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)malloc(required);
+        if (!detail)
+            continue;
+        memset(detail, 0, required);
+        detail->cbSize = (DWORD)sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+        if (!SetupDiGetDeviceInterfaceDetailW(devs, &iface, detail,
+                                              required, NULL, NULL)) {
+            free(detail);
+            continue;
+        }
+        if (!path_contains_ci(detail->DevicePath, L"vid_28de")
+                || !path_contains_ci(detail->DevicePath, L"pid_1304")) {
+            free(detail);
+            continue;
+        }
+        path_to_utf8(detail->DevicePath, path, sizeof path);
+        fprintf(stderr, "  [HID] vendor path: %s\n", path);
+        fflush(stderr);
+
+        h = CreateFileW(detail->DevicePath, GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                        OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            DWORD err = GetLastError();
+            free(detail);
+            fprintf(stderr, "  [HID] vendor open failed: %s (err=%lu)\n",
+                    path, (unsigned long)err);
+            fflush(stderr);
+            continue;
+        }
+        free(detail);
+        fprintf(stderr, "  [HID] vendor opened: %s\n", path);
+        fflush(stderr);
+        r = (VendorReader *)calloc(1, sizeof *r);
+        if (!r) {
+            CloseHandle(h);
+            continue;
+        }
+        r->h = h;
+        snprintf(r->path, sizeof r->path, "%s", path);
+        th = CreateThread(NULL, 0, vendor_reader_thread, r, 0, NULL);
+        if (!th) {
+            fprintf(stderr, "  [HID] vendor reader thread failed (%lu)\n",
+                    (unsigned long)GetLastError());
+            fflush(stderr);
+            CloseHandle(h);
+            free(r);
+            continue;
+        }
+        CloseHandle(th);
+    }
+    SetupDiDestroyDeviceInfoList(devs);
+}
+
 static DWORD WINAPI hid_thread(LPVOID unused)
 {
     WNDCLASSA wc;
@@ -584,6 +765,7 @@ static DWORD WINAPI hid_thread(LPVOID unused)
     log_hid_devices();
     fprintf(stderr, "  [HID] Raw Input gamepad fallback on\n");
     fflush(stderr);
+    open_steam_vendor_collections();
 
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
