@@ -72,7 +72,10 @@ the thread that would otherwise answer.
   `0xFF000000` at times. When `DMA_GET == DMA_PUT`, the runtime also sets the
   D3D GPU-read word to the write sequence, in either direction: nothing is
   unread, so the title sees the true caught-up state (a reset can leave the
-  word ahead, which also spins) and cannot overwrite queued work. How a title's
+  word ahead, which also spins) and cannot overwrite queued work. It also
+  copies that word's fence bits into PGRAPH's `0x400B10` latch, since the fill
+  can put the word past the last kick's marker and D3D's wait compares the
+  two. How a title's
   fence wait uses it is in
   [D3D8LTCG Device Context](d3d8ltcg-device-context.md#when-something-does-read-the-pushbuffer).
 - **Method `0x0310` on subchannel 5.** D3D's `KickOff` ends every kick with it,

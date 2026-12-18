@@ -1439,6 +1439,16 @@ static void d3d_caught_up_tick(volatile uint32_t *regs, int flip_held)
             fflush(stderr);
         }
     }
+    /* D3D's kickoff also compares PGRAPH 0x400B10's fence bits with the
+     * semaphore. A filled semaphore is ahead of the last kick's marker, so
+     * carry its fence bits into the latch too or the next kick waits forever
+     * on a latch that matches no later semaphore value. */
+    {
+        volatile uint32_t *latch = xbox_Nv2aRegPtr(0x400B10);
+        uint32_t sem_now = *sem;
+        if (latch && ((*latch ^ (sem_now << 2)) & 0x7Cu))
+            *latch = (*latch & ~0x7Cu) | ((sem_now & 0x1Fu) << 2);
+    }
 }
 
 uint32_t xbox_D3dSemaphoreVa(void)
