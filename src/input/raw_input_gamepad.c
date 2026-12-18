@@ -296,6 +296,18 @@ static void decode_buttons(const BYTE *report, DWORD report_len,
     }
 }
 
+static void publish_state(const XBOX_INPUT_STATE *next)
+{
+    EnterCriticalSection(&s_lock);
+    if (memcmp(&next->Gamepad, &s_state.Gamepad, sizeof next->Gamepad) != 0) {
+        LONG pkt = InterlockedIncrement(&s_packet);
+        s_state.Gamepad = next->Gamepad;
+        s_state.dwPacketNumber = (DWORD)pkt;
+    }
+    InterlockedExchange(&s_connected, 1);
+    LeaveCriticalSection(&s_lock);
+}
+
 static void decode_report(const BYTE *report, DWORD report_len)
 {
     XBOX_INPUT_STATE next;
@@ -366,14 +378,7 @@ static void decode_report(const BYTE *report, DWORD report_len)
 
     decode_buttons(report, report_len, &next);
 
-    EnterCriticalSection(&s_lock);
-    if (memcmp(&next.Gamepad, &s_state.Gamepad, sizeof next.Gamepad) != 0) {
-        LONG pkt = InterlockedIncrement(&s_packet);
-        s_state.Gamepad = next.Gamepad;
-        s_state.dwPacketNumber = (DWORD)pkt;
-        InterlockedExchange(&s_connected, 1);
-    }
-    LeaveCriticalSection(&s_lock);
+    publish_state(&next);
 }
 
 /* ---- raw report logging ----------------------------------------------- */
@@ -582,6 +587,104 @@ static void path_to_utf8(const WCHAR *w, char *out, size_t cap)
     out[cap - 1] = 0;
 }
 
+static WORD steam_u16(const BYTE *p)
+{
+    return (WORD)(p[0] | ((WORD)p[1] << 8));
+}
+
+static DWORD steam_u32(const BYTE *p)
+{
+    return (DWORD)p[0] | ((DWORD)p[1] << 8)
+         | ((DWORD)p[2] << 16) | ((DWORD)p[3] << 24);
+}
+
+static BYTE steam_trigger(BYTE lo, BYTE hi)
+{
+    DWORD raw = (DWORD)(lo | ((WORD)hi << 8));
+    if (raw > 32767)
+        raw = 32767;
+    return (BYTE)((raw * 255u + 16383u) / 32767u);
+}
+
+static int s_steam_log_ready;
+static DWORD s_steam_log_btn;
+static WORD s_steam_log_lt, s_steam_log_rt;
+
+/* Steam Controller 2026 (Triton): report 0x42, 54 bytes, little-endian.
+ * Buttons 2..5; triggers 6..7 and 8..9 (0..32767); sticks 10..17 (i16,
+ * Y positive up). Report 0x45 shares this prefix. */
+static void decode_steam_triton(const BYTE *report, DWORD report_len)
+{
+    XBOX_INPUT_STATE next;
+    DWORD btn;
+    WORD lt, rt;
+    SHORT lx, ly, rx, ry;
+
+    if (!report || report_len < 18)
+        return;
+    if (report[0] != 0x42 && report[0] != 0x45)
+        return;
+
+    btn = steam_u32(report + 2);
+    lt = steam_u16(report + 6);
+    rt = steam_u16(report + 8);
+    lx = (SHORT)steam_u16(report + 10);
+    ly = (SHORT)steam_u16(report + 12);
+    rx = (SHORT)steam_u16(report + 14);
+    ry = (SHORT)steam_u16(report + 16);
+
+    memset(&next, 0, sizeof next);
+    next.Gamepad.sThumbLX = lx;
+    next.Gamepad.sThumbLY = ly;
+    next.Gamepad.sThumbRX = rx;
+    next.Gamepad.sThumbRY = ry;
+    next.Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] =
+        steam_trigger(report[6], report[7]);
+    next.Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] =
+        steam_trigger(report[8], report[9]);
+
+    if (btn & 0x00000001u) next.Gamepad.bAnalogButtons[XBOX_BUTTON_A] = 255;
+    if (btn & 0x00000002u) next.Gamepad.bAnalogButtons[XBOX_BUTTON_B] = 255;
+    if (btn & 0x00000004u) next.Gamepad.bAnalogButtons[XBOX_BUTTON_X] = 255;
+    if (btn & 0x00000008u) next.Gamepad.bAnalogButtons[XBOX_BUTTON_Y] = 255;
+    if (btn & 0x00080000u) next.Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] = 255;
+    if (btn & 0x00000200u) next.Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] = 255;
+
+    if (btn & 0x00000040u) next.Gamepad.wButtons |= XBOX_GAMEPAD_START;
+    if (btn & 0x00004000u) next.Gamepad.wButtons |= XBOX_GAMEPAD_BACK;
+    if (btn & 0x00000020u) next.Gamepad.wButtons |= XBOX_GAMEPAD_RIGHT_THUMB;
+    if (btn & 0x00008000u) next.Gamepad.wButtons |= XBOX_GAMEPAD_LEFT_THUMB;
+    if (btn & 0x00000400u) next.Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_DOWN;
+    if (btn & 0x00000800u) next.Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_RIGHT;
+    if (btn & 0x00001000u) next.Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_LEFT;
+    if (btn & 0x00002000u) next.Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_UP;
+
+    if (!s_steam_log_ready || btn != s_steam_log_btn
+            || lt != s_steam_log_lt || rt != s_steam_log_rt) {
+        fprintf(stderr, "  [HID] vendor state rawbtn=0x%08lX rawlt=%u rawrt=%u"
+                " lx=%d ly=%d rx=%d ry=%d -> buttons=0x%04X"
+                " a=%u b=%u x=%u y=%u black=%u white=%u lt=%u rt=%u\n",
+                (unsigned long)btn, (unsigned)lt, (unsigned)rt,
+                (int)lx, (int)ly, (int)rx, (int)ry,
+                (unsigned)next.Gamepad.wButtons,
+                (unsigned)next.Gamepad.bAnalogButtons[XBOX_BUTTON_A],
+                (unsigned)next.Gamepad.bAnalogButtons[XBOX_BUTTON_B],
+                (unsigned)next.Gamepad.bAnalogButtons[XBOX_BUTTON_X],
+                (unsigned)next.Gamepad.bAnalogButtons[XBOX_BUTTON_Y],
+                (unsigned)next.Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK],
+                (unsigned)next.Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE],
+                (unsigned)next.Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER],
+                (unsigned)next.Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER]);
+        fflush(stderr);
+        s_steam_log_ready = 1;
+        s_steam_log_btn = btn;
+        s_steam_log_lt = lt;
+        s_steam_log_rt = rt;
+    }
+
+    publish_state(&next);
+}
+
 static DWORD WINAPI vendor_reader_thread(LPVOID arg)
 {
     VendorReader *r = (VendorReader *)arg;
@@ -621,6 +724,11 @@ static DWORD WINAPI vendor_reader_thread(LPVOID arg)
                     count, (unsigned long)got,
                     got > shown ? " (truncated)" : "", hex, r->path);
             fflush(stderr);
+        }
+        {
+            DWORD off;
+            for (off = 0; off + 18 <= got; off += 54)
+                decode_steam_triton(buf + off, got - off);
         }
         if (changed) {
             changes++;
