@@ -13,6 +13,9 @@
 #include "xinput_xbox.h"
 #include "keyboard.h"
 #include "mkb_input.h"
+#ifdef _WIN32
+#include "raw_input_gamepad.h"
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -64,6 +67,7 @@ static DWORD g_last_packet[XBOX_MAX_CONTROLLERS] = { 0 };
 
 void xbox_InputInit(void)
 {
+    raw_input_gamepad_init();
     for (DWORD i = 0; i < XBOX_MAX_CONTROLLERS; i++) {
         XINPUT_STATE state;
         DWORD result = XInputGetState(i, &state);
@@ -83,11 +87,19 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (result != ERROR_SUCCESS) {
         g_controller_connected[dwPort] = FALSE;
         if (dwPort == 0) {
+            /* Generic HID gamepad fallback (Raw Input): covers pads that
+             * XInput does not enumerate, including a Steam Controller
+             * without Steam Input's virtual Xbox pad. */
+            memset(pState, 0, sizeof *pState);
+            if (raw_input_gamepad_poll(pState)) {
+                g_controller_connected[dwPort] = TRUE;
+                keyboard_merge(pState);
+                mkb_merge(dwPort, pState);
+                return ERROR_SUCCESS;
+            }
             /* Keyboard and mouse stand in for an absent pad, so the game is
              * playable with no controller plugged in. */
-            int kb;
-            memset(pState, 0, sizeof *pState);
-            kb = xbox_InputKeyboardPoll(pState);
+            int kb = xbox_InputKeyboardPoll(pState);
             if (mkb_merge(dwPort, pState))
                 g_controller_connected[dwPort] = TRUE;
             if (kb || mkb_enabled())
@@ -143,13 +155,27 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 
     xi_vib.wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
     xi_vib.wRightMotorSpeed = pVibration->wRightMotorSpeed;
-    return XInputSetState(dwPort, &xi_vib);
+    {
+        DWORD result = XInputSetState(dwPort, &xi_vib);
+        if (result != ERROR_SUCCESS && dwPort == 0) {
+            XBOX_INPUT_STATE hid;
+            if (raw_input_gamepad_poll(&hid))
+                return ERROR_SUCCESS;   /* no rumble path over plain HID */
+        }
+        return result;
+    }
 }
 
 BOOL xbox_InputIsConnected(DWORD dwPort)
 {
     if (dwPort >= XBOX_MAX_CONTROLLERS) return FALSE;
-    return g_controller_connected[dwPort];
+    if (g_controller_connected[dwPort]) return TRUE;
+    if (dwPort == 0) {
+        XBOX_INPUT_STATE hid;
+        if (raw_input_gamepad_poll(&hid))
+            return TRUE;
+    }
+    return FALSE;
 }
 
 DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILITIES *pCaps)
@@ -161,7 +187,18 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
         return ERROR_DEVICE_NOT_CONNECTED;
 
     result = XInputGetCapabilities(dwPort, dwFlags, &xi_caps);
-    if (result != ERROR_SUCCESS) return result;
+    if (result != ERROR_SUCCESS) {
+        if (dwPort == 0) {
+            XBOX_INPUT_STATE hid;
+            if (raw_input_gamepad_poll(&hid)) {
+                memset(pCaps, 0, sizeof *pCaps);
+                pCaps->Type = 1;
+                pCaps->SubType = 1;
+                return ERROR_SUCCESS;
+            }
+        }
+        return result;
+    }
 
     memset(pCaps, 0, sizeof(XBOX_INPUT_CAPABILITIES));
     pCaps->Type = xi_caps.Type;
