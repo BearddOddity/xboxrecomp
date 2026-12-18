@@ -31,19 +31,31 @@
 #pragma comment(lib, "hid.lib")
 #endif
 
+#ifndef RIDEV_DEVNOTIFY
+#define RIDEV_DEVNOTIFY 0x00002000
+#endif
+
 /* ---- shared state ------------------------------------------------------ */
 
 static CRITICAL_SECTION s_lock;
-static LONG s_lock_init;
+static INIT_ONCE s_lock_once = INIT_ONCE_STATIC_INIT;
 static volatile LONG s_started;
 static volatile LONG s_connected;
 static XBOX_INPUT_STATE s_state;
 static volatile LONG s_packet;
 
+static BOOL CALLBACK lock_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    (void)once;
+    (void)param;
+    (void)ctx;
+    InitializeCriticalSection(&s_lock);
+    return TRUE;
+}
+
 static void lock_init(void)
 {
-    if (InterlockedCompareExchange(&s_lock_init, 1, 0) == 0)
-        InitializeCriticalSection(&s_lock);
+    InitOnceExecuteOnce(&s_lock_once, lock_init_once, NULL, NULL);
 }
 
 int raw_input_gamepad_enabled(void)
@@ -63,12 +75,47 @@ typedef struct {
 static HidDevice s_dev;
 static int s_have_dev;
 
+/* Raw report logging: the first reports show the layout even when a pad
+ * sends no input, then only changes and a periodic sample are logged. */
+static unsigned long s_report_count;
+static unsigned long s_report_changes;
+static DWORD s_last_len;
+static BYTE s_last_report[64];
+
+static void device_name(HANDLE hDevice, char *out, size_t cap)
+{
+    UINT size = 0;
+    WCHAR *w;
+
+    if (!out || cap == 0)
+        return;
+    out[0] = 0;
+    if (!hDevice)
+        return;
+    if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, NULL, &size)
+            == (UINT)-1 || size == 0)
+        return;
+    w = (WCHAR *)malloc((size_t)size * sizeof(WCHAR));
+    if (!w)
+        return;
+    if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, w, &size)
+            != (UINT)-1) {
+        w[size < 1 ? 0 : size - 1] = 0;
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL);
+    }
+    free(w);
+}
+
 static void hid_device_close(void)
 {
     if (s_dev.prep)
         free(s_dev.prep);
     memset(&s_dev, 0, sizeof s_dev);
     s_have_dev = 0;
+    s_report_count = 0;
+    s_report_changes = 0;
+    s_last_len = 0;
+    memset(s_last_report, 0, sizeof s_last_report);
 }
 
 static int hid_device_open(HANDLE hDevice)
@@ -76,6 +123,7 @@ static int hid_device_open(HANDLE hDevice)
     UINT size = 0;
     PHIDP_PREPARSED_DATA prep;
     HIDP_CAPS caps;
+    char name[192];
 
     if (s_have_dev && s_dev.hDevice == hDevice)
         return 1;
@@ -85,7 +133,7 @@ static int hid_device_open(HANDLE hDevice)
         return 0;
 
     if (GetRawInputDeviceInfoW(hDevice, RIDI_PREPARSEDDATA, NULL, &size)
-            != 0 || size == 0)
+            == (UINT)-1 || size == 0)
         return 0;
     prep = (PHIDP_PREPARSED_DATA)malloc(size);
     if (!prep)
@@ -104,18 +152,21 @@ static int hid_device_open(HANDLE hDevice)
     s_dev.prep = prep;
     s_dev.caps = caps;
     s_have_dev = 1;
+    device_name(hDevice, name, sizeof name);
     fprintf(stderr, "  [HID] gamepad attached (page 0x%04X usage 0x%04X,"
-            " report %u bytes, %u buttons, %u values)\n",
-            caps.UsagePage, caps.Usage, caps.InputReportByteLength,
-            caps.NumberInputButtonCaps, caps.NumberInputValueCaps);
+            " report %u bytes, %u button caps, %u value caps, name=%s)\n",
+            (unsigned)caps.UsagePage, (unsigned)caps.Usage,
+            (unsigned)caps.InputReportByteLength,
+            (unsigned)caps.NumberInputButtonCaps,
+            (unsigned)caps.NumberInputValueCaps, name);
     fflush(stderr);
     return 1;
 }
 
-static int find_value_cap(UINT usage, HIDP_VALUE_CAPS *out)
+static int find_value_cap(USAGE usage, HIDP_VALUE_CAPS *out)
 {
     HIDP_VALUE_CAPS *arr;
-    ULONG count;
+    USHORT count;
     int found = 0;
 
     if (!s_have_dev || !out)
@@ -128,14 +179,15 @@ static int find_value_cap(UINT usage, HIDP_VALUE_CAPS *out)
         return 0;
     if (HidP_GetValueCaps(HidP_Input, arr, &count, s_dev.prep)
             == HIDP_STATUS_SUCCESS) {
-        ULONG i;
+        USHORT i;
         for (i = 0; i < count; i++) {
             int match;
             if (arr[i].UsagePage != HID_USAGE_PAGE_GENERIC)
                 continue;
             match = arr[i].IsRange
-                ? (usage >= arr[i].UsageMin && usage <= arr[i].UsageMax)
-                : (usage == arr[i].Usage);
+                ? (usage >= arr[i].Range.UsageMin
+                   && usage <= arr[i].Range.UsageMax)
+                : (usage == arr[i].NotRange.Usage);
             if (match) {
                 *out = arr[i];
                 found = 1;
@@ -147,9 +199,7 @@ static int find_value_cap(UINT usage, HIDP_VALUE_CAPS *out)
     return found;
 }
 
-/* The report pointer is needed by HidP_GetUsageValue; keep the signature
- * separate so the axis logic stays readable. */
-static int get_axis(UINT usage, const BYTE *report, DWORD report_len,
+static int get_axis(USAGE usage, const BYTE *report, DWORD report_len,
                     LONG *raw, HIDP_VALUE_CAPS *vc)
 {
     ULONG value = 0;
@@ -158,9 +208,9 @@ static int get_axis(UINT usage, const BYTE *report, DWORD report_len,
         return 0;
     if (!find_value_cap(usage, vc))
         return 0;
-    if (HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_GENERIC, 0, usage,
-                           &value, s_dev.prep, (PCHAR)report, report_len)
-            != HIDP_STATUS_SUCCESS)
+    if (HidP_GetUsageValue(HidP_Input, vc->UsagePage, vc->LinkCollection,
+                           usage, &value, s_dev.prep, (PCHAR)report,
+                           report_len) != HIDP_STATUS_SUCCESS)
         return 0;
     *raw = (LONG)value;
     return 1;
@@ -182,6 +232,13 @@ static SHORT axis_signed(const HIDP_VALUE_CAPS *vc, LONG raw)
     if (x < -32768.0) x = -32768.0;
     if (x > 32767.0) x = 32767.0;
     return (SHORT)(x < 0.0 ? x - 0.5 : x + 0.5);
+}
+
+/* HID Y axes commonly run minimum at the top, maximum at the bottom.
+ * Xbox LY/RY are positive up, so flip them. */
+static SHORT axis_up(SHORT v)
+{
+    return v == -32768 ? 32767 : (SHORT)(-v);
 }
 
 static BYTE axis_trigger(const HIDP_VALUE_CAPS *vc, LONG raw)
@@ -254,13 +311,13 @@ static void decode_report(const BYTE *report, DWORD report_len)
     if (get_axis(0x30, report, report_len, &raw, &vc))
         next.Gamepad.sThumbLX = axis_signed(&vc, raw);
     if (get_axis(0x31, report, report_len, &raw, &vc))
-        next.Gamepad.sThumbLY = axis_signed(&vc, raw);
+        next.Gamepad.sThumbLY = axis_up(axis_signed(&vc, raw));
     has_rx = get_axis(0x33, report, report_len, &raw, &vc);
     if (has_rx)
         next.Gamepad.sThumbRX = axis_signed(&vc, raw);
     has_ry = get_axis(0x34, report, report_len, &raw, &vc);
     if (has_ry)
-        next.Gamepad.sThumbRY = axis_signed(&vc, raw);
+        next.Gamepad.sThumbRY = axis_up(axis_signed(&vc, raw));
     has_z = get_axis(0x32, report, report_len, &raw, &vc);
     if (has_z) {
         if (has_rx || has_ry) {
@@ -278,13 +335,17 @@ static void decode_report(const BYTE *report, DWORD report_len)
                 next.Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] =
                     axis_trigger(&vc, raw);
         } else {
-            next.Gamepad.sThumbRY = axis_signed(&vc, raw);
+            next.Gamepad.sThumbRY = axis_up(axis_signed(&vc, raw));
         }
     }
 
-    /* Hat switch (usage 0x39): 0=N, 1=NE, ... 7=NW, 8=null. */
+    /* Hat switch (usage 0x39): 0=N, 1=NE, ... 7=NW, 8=null. Some
+     * descriptors number 1..8 with 0 as null. */
     if (get_axis(0x39, report, report_len, &raw, &vc)) {
-        switch (raw) {
+        LONG hat = raw - vc.LogicalMin;
+        if (hat < 0 || hat > 8)
+            hat = 8;
+        switch (hat) {
         case 0: next.Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_UP; break;
         case 1: next.Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_UP
                                        | XBOX_GAMEPAD_DPAD_RIGHT; break;
@@ -313,7 +374,64 @@ static void decode_report(const BYTE *report, DWORD report_len)
     LeaveCriticalSection(&s_lock);
 }
 
+/* ---- raw report logging ----------------------------------------------- */
+
+static void log_report(const BYTE *report, DWORD len)
+{
+    char hex[3 * 64 + 4];
+    size_t pos = 0;
+    DWORD shown = len > 64 ? 64 : len;
+    DWORD i;
+    int changed;
+
+    if (!report || !len)
+        return;
+    changed = (len != s_last_len)
+        || memcmp(report, s_last_report, shown < sizeof s_last_report
+                                          ? shown : sizeof s_last_report) != 0;
+
+    if (s_report_count < 8
+            || (changed && s_report_changes < 64)
+            || (s_report_count > 0 && s_report_count % 600 == 0)) {
+        for (i = 0; i < shown; i++)
+            pos += (size_t)snprintf(hex + pos, sizeof hex - pos, "%s%02X",
+                                    i ? " " : "", report[i]);
+        if (len > shown)
+            snprintf(hex + pos, sizeof hex - pos, " ...");
+        fprintf(stderr, "  [HID] report #%lu len=%lu%s %s\n",
+                s_report_count, (unsigned long)len,
+                len > shown ? " (truncated)" : "", hex);
+        fflush(stderr);
+    }
+    if (changed) {
+        s_report_changes++;
+        s_last_len = len;
+        memset(s_last_report, 0, sizeof s_last_report);
+        memcpy(s_last_report, report,
+               len < sizeof s_last_report ? len : sizeof s_last_report);
+    }
+    s_report_count++;
+}
+
 /* ---- raw input window -------------------------------------------------- */
+
+static void process_raw_hid(RAWINPUT *ri)
+{
+    DWORD i;
+
+    if (!ri || ri->header.dwType != RIM_TYPEHID)
+        return;
+    if (!hid_device_open(ri->header.hDevice))
+        return;
+    if (!ri->data.hid.dwSizeHid)
+        return;
+    for (i = 0; i < ri->data.hid.dwCount; i++) {
+        const BYTE *rep = ri->data.hid.bRawData
+                        + (size_t)i * ri->data.hid.dwSizeHid;
+        log_report(rep, ri->data.hid.dwSizeHid);
+        decode_report(rep, ri->data.hid.dwSizeHid);
+    }
+}
 
 static void handle_raw(HRAWINPUT h)
 {
@@ -333,27 +451,39 @@ static void handle_raw(HRAWINPUT h)
             ri = (RAWINPUT *)heap;
         else
             ri = NULL;
-        if (ri && ri->header.dwType == RIM_TYPEHID
-                && hid_device_open(ri->header.hDevice))
-            decode_report(ri->data.hid.bRawData, ri->data.hid.dwSizeHid);
+        if (ri)
+            process_raw_hid(ri);
         free(heap);
         return;
     }
     if (GetRawInputData(h, RID_INPUT, stack_buf, &size,
                         sizeof(RAWINPUTHEADER)) == (UINT)-1)
         return;
-    if (ri->header.dwType != RIM_TYPEHID)
-        return;
-    if (!hid_device_open(ri->header.hDevice))
-        return;
-    decode_report(ri->data.hid.bRawData, ri->data.hid.dwSizeHid);
+    process_raw_hid(ri);
 }
+
+static void log_hid_devices(void);
 
 static LRESULT CALLBACK hid_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    (void)w;
     if (m == WM_INPUT) {
         handle_raw((HRAWINPUT)l);
+        return 0;
+    }
+    if (m == WM_INPUT_DEVICE_CHANGE) {
+        if (w == GIDC_REMOVAL) {
+            if (s_have_dev && s_dev.hDevice == (HANDLE)(ULONG_PTR)l) {
+                fprintf(stderr, "  [HID] device removed\n");
+                fflush(stderr);
+                hid_device_close();
+                EnterCriticalSection(&s_lock);
+                memset(&s_state, 0, sizeof s_state);
+                InterlockedExchange(&s_connected, 0);
+                LeaveCriticalSection(&s_lock);
+            }
+        } else if (w == GIDC_ARRIVAL) {
+            log_hid_devices();
+        }
         return 0;
     }
     if (m == WM_CLOSE || m == WM_DESTROY)
@@ -361,10 +491,11 @@ static LRESULT CALLBACK hid_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcA(h, m, w, l);
 }
 
-static void mark_if_present(void)
+static void log_hid_devices(void)
 {
     UINT n = 0, i, size;
     RAWINPUTDEVICELIST *list;
+    int found_gamepad = 0;
 
     if (GetRawInputDeviceList(NULL, &n, sizeof(RAWINPUTDEVICELIST)) == (UINT)-1
             || !n)
@@ -379,6 +510,7 @@ static void mark_if_present(void)
     }
     for (i = 0; i < n; i++) {
         RID_DEVICE_INFO info;
+        char name[192];
         if (list[i].dwType != RIM_TYPEHID)
             continue;
         size = sizeof info;
@@ -387,16 +519,25 @@ static void mark_if_present(void)
         if (GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICEINFO,
                                    &info, &size) == (UINT)-1)
             continue;
+        device_name(list[i].hDevice, name, sizeof name);
+        fprintf(stderr, "  [HID] raw device: page=0x%04X usage=0x%04X"
+                " vid=0x%04lX pid=0x%04lX name=%s\n",
+                (unsigned)info.hid.usUsagePage,
+                (unsigned)info.hid.usUsage,
+                (unsigned long)info.hid.dwVendorId,
+                (unsigned long)info.hid.dwProductId, name);
+        fflush(stderr);
         if (info.hid.usUsagePage == HID_USAGE_PAGE_GENERIC
                 && (info.hid.usUsage == 0x04 || info.hid.usUsage == 0x05
-                    || info.hid.usUsage == 0x08)) {
-            EnterCriticalSection(&s_lock);
-            InterlockedExchange(&s_connected, 1);
-            LeaveCriticalSection(&s_lock);
-            break;
-        }
+                    || info.hid.usUsage == 0x08))
+            found_gamepad = 1;
     }
     free(list);
+    if (found_gamepad) {
+        EnterCriticalSection(&s_lock);
+        InterlockedExchange(&s_connected, 1);
+        LeaveCriticalSection(&s_lock);
+    }
 }
 
 static DWORD WINAPI hid_thread(LPVOID unused)
@@ -407,6 +548,7 @@ static DWORD WINAPI hid_thread(LPVOID unused)
     MSG msg;
 
     (void)unused;
+    lock_init();
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc   = hid_wndproc;
     wc.hInstance     = GetModuleHandleA(NULL);
@@ -415,16 +557,20 @@ static DWORD WINAPI hid_thread(LPVOID unused)
     hwnd = CreateWindowExA(0, "XboxRecompHIDGamepad", "hid", WS_OVERLAPPED,
                            0, 0, 0, 0, NULL, NULL,
                            GetModuleHandleA(NULL), NULL);
-    if (!hwnd)
+    if (!hwnd) {
+        fprintf(stderr, "  [HID] window creation failed (%lu)\n",
+                (unsigned long)GetLastError());
+        fflush(stderr);
         return 0;
+    }
 
     memset(rid, 0, sizeof rid);
     rid[0].usUsagePage = HID_USAGE_PAGE_GENERIC; rid[0].usUsage = 0x04;
     rid[1].usUsagePage = HID_USAGE_PAGE_GENERIC; rid[1].usUsage = 0x05;
     rid[2].usUsagePage = HID_USAGE_PAGE_GENERIC; rid[2].usUsage = 0x08;
-    rid[0].dwFlags = RIDEV_INPUTSINK;
-    rid[1].dwFlags = RIDEV_INPUTSINK;
-    rid[2].dwFlags = RIDEV_INPUTSINK;
+    rid[0].dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
+    rid[1].dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
+    rid[2].dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
     rid[0].hwndTarget = hwnd;
     rid[1].hwndTarget = hwnd;
     rid[2].hwndTarget = hwnd;
@@ -435,7 +581,7 @@ static DWORD WINAPI hid_thread(LPVOID unused)
         return 0;
     }
 
-    mark_if_present();
+    log_hid_devices();
     fprintf(stderr, "  [HID] Raw Input gamepad fallback on\n");
     fflush(stderr);
 
@@ -448,11 +594,22 @@ static DWORD WINAPI hid_thread(LPVOID unused)
 
 void raw_input_gamepad_init(void)
 {
+    HANDLE th;
+
     if (!raw_input_gamepad_enabled())
         return;
     lock_init();
-    if (InterlockedCompareExchange(&s_started, 1, 0) == 0)
-        CloseHandle(CreateThread(NULL, 0, hid_thread, NULL, 0, NULL));
+    if (InterlockedCompareExchange(&s_started, 1, 0) != 0)
+        return;
+    th = CreateThread(NULL, 0, hid_thread, NULL, 0, NULL);
+    if (!th) {
+        fprintf(stderr, "  [HID] CreateThread failed (%lu)\n",
+                (unsigned long)GetLastError());
+        fflush(stderr);
+        InterlockedExchange(&s_started, 0);
+        return;
+    }
+    CloseHandle(th);
 }
 
 int raw_input_gamepad_poll(XBOX_INPUT_STATE *pState)
@@ -462,11 +619,10 @@ int raw_input_gamepad_poll(XBOX_INPUT_STATE *pState)
     if (!pState)
         return 0;
     lock_init();
-    connected = InterlockedCompareExchange(&s_connected, 0, 0) != 0;
-    if (!connected)
-        return 0;
     EnterCriticalSection(&s_lock);
-    *pState = s_state;
+    connected = InterlockedCompareExchange(&s_connected, 0, 0) != 0;
+    if (connected)
+        *pState = s_state;
     LeaveCriticalSection(&s_lock);
-    return 1;
+    return connected;
 }
