@@ -1360,13 +1360,14 @@ static void d3d_device_init(void)
     }
 }
 
-/* Once the executor has consumed every submitted command (GET == PUT), a
- * gap between D3D's GPU-read word and its write sequence is release
- * bookkeeping, not queued work. Fill the word to the write sequence only in
- * that state: while GET trails PUT the executor's own semaphore releases stay
- * in charge, so D3D still sees real backpressure and cannot overwrite work
- * the executor has not walked yet. This keeps D3D's fence/ring wait moving
- * without the old always-caught-up mirror. */
+/* Once the executor has consumed every submitted command (GET == PUT), any
+ * difference between D3D's GPU-read word and its write sequence is stale
+ * bookkeeping, not queued work. Set the word to the write sequence in either
+ * direction (a reset can leave it ahead, which makes D3D's signed space check
+ * spin too), but only in that state: while GET trails PUT the executor's own
+ * semaphore releases stay in charge, so D3D still sees real backpressure and
+ * cannot overwrite work the executor has not walked yet. This keeps D3D's
+ * fence/ring wait moving without the old always-caught-up mirror. */
 static void d3d_caught_up_tick(volatile uint32_t *regs, int flip_held)
 {
     static int said;
@@ -1428,12 +1429,13 @@ static void d3d_caught_up_tick(volatile uint32_t *regs, int flip_held)
                                        + g_memory_offset);
     sem = (volatile uint32_t *)((uintptr_t)sem_va + g_memory_offset);
     lag = (int32_t)(write_seq - *sem);
-    if (lag > 0) {
+    if (lag != 0) {
+        uint32_t old = *sem;
         *sem = write_seq;
-        if (said < 3) {
+        if (said < 5) {
             said++;
             fprintf(stderr, "  [D3D] caught up: semaphore 0x%08X -> 0x%08X\n",
-                    write_seq - (uint32_t)lag, write_seq);
+                    old, write_seq);
             fflush(stderr);
         }
     }
