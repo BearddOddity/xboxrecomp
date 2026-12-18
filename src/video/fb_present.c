@@ -139,6 +139,7 @@ static void fb_overlay(void)
         if (!(regs[NV_PVIDEO_BUFFER / 4] & (1u << (bank * 4u)))) continue;
         if (!bytes || physical + bytes > 0x04000000u) {
             pvideo_log(regs, bank, "out of range");
+            nv2a_hook_pvideo_consume(bank);
             continue;
         }
         va = (uintptr_t)(0x80000000u + (uint32_t)physical) +
@@ -148,11 +149,13 @@ static void fb_overlay(void)
             (mapping.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
             bytes > mapping.RegionSize - (size_t)(va - (uintptr_t)mapping.BaseAddress)) {
             pvideo_log(regs, bank, "not mapped");
+            nv2a_hook_pvideo_consume(bank);
             continue;
         }
         snapshot = (uint8_t *)malloc((size_t)bytes);
         if (!snapshot) {
             pvideo_log(regs, bank, "no memory");
+            nv2a_hook_pvideo_consume(bank);
             continue;
         }
         memcpy(snapshot, (const void *)va, (size_t)bytes);
@@ -160,6 +163,10 @@ static void fb_overlay(void)
                             s_fb_width, s_fb_height, bank)) {
             pvideo_log(regs, bank, "scanout refused");
             free(snapshot);
+            /* The title polls BUFFER before it reuses the memory. A pending
+             * bank must always be handed back, even when this frame cannot be
+             * drawn, or the movie player waits forever. */
+            nv2a_hook_pvideo_consume(bank);
             continue;
         }
         pvideo_log(regs, bank, "presented");

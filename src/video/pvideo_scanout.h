@@ -41,8 +41,7 @@ static inline int pvideo_scanout(const uint32_t *regs, const uint8_t *source,
     if (!(regs[NV_PVIDEO_BUFFER / 4] & (1u << (bank * 4u))) ||
         (regs[NV_PVIDEO_STOP / 4] & 1u) ||
         !iw || !ih || !ow || !oh || (iw & 1u) || pitch < iw * 2u ||
-        ((format & NV_PVIDEO_FORMAT_COLOR) >> 16) != 1u || bytes > available ||
-        (uint64_t)PV(NV_PVIDEO_OFFSET) + bytes > PV(NV_PVIDEO_LIMIT))
+        ((format & NV_PVIDEO_FORMAT_COLOR) >> 16) != 1u || bytes > available)
         return 0;
 
     for (y = 0; y < oh && (uint64_t)oy + y < height; ++y) {
