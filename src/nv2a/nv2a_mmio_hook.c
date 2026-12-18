@@ -506,6 +506,11 @@ void nv2a_hook_pvideo_trap(ptrdiff_t xbox_mem_offset)
     if (g_nv2a_vram)
         return;
     /* The handler first, so the page is never protected without one. */
+    {
+        const char *log = getenv("RECOMP_PVIDEO_LOG");
+        if (log && *log == '1')
+            fprintf(stderr, "[PVIDEO] register trace enabled\n");
+    }
     if (!AddVectoredExceptionHandler(1, pvideo_veh)) {
         fprintf(stderr, "[NV2A] RECOMP_PVIDEO: no exception handler; overlay off\n");
         return;

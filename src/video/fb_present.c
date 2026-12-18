@@ -119,6 +119,16 @@ static void fb_overlay(void)
             fprintf(stderr, "[PVIDEO] no register snapshot\n");
         return;
     }
+    {
+        const char *trace = getenv("RECOMP_PVIDEO_LOG");
+        if (trace && *trace == '1') {
+            static int calls, shown;
+            if (calls++ % 120 == 0 && shown++ < 24)
+                fprintf(stderr, "[PVIDEO] overlay call %d: BUFFER=%08X STOP=%08X FMT0=%08X FMT1=%08X\n",
+                        calls, regs[NV_PVIDEO_BUFFER / 4], regs[NV_PVIDEO_STOP / 4],
+                        regs[NV_PVIDEO_FORMAT / 4], regs[(NV_PVIDEO_FORMAT + 4) / 4]);
+        }
+    }
     if ((regs[NV_PVIDEO_STOP / 4] & 1u) ||
         (s_pvideo_source &&
          regs[(NV_PVIDEO_SIZE_IN + s_pvideo_bank * 4) / 4] == UINT32_MAX)) {
