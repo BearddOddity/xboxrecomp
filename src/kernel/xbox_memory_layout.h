@@ -254,7 +254,8 @@ uint32_t xbox_Nv2aFenceWordVa(void);
  * For the pushbuffer executor's semaphore releases. */
 uint32_t xbox_D3dSemaphoreVa(void);
 
-/* Whether RECOMP_D3D_CAUGHT_UP_FILL=1 is active for the executor-owned word. */
+/* Whether RECOMP_D3D_CAUGHT_UP_FILL is active for the executor-owned word
+ * (set to anything but empty or a leading '0'). */
 int xbox_D3dCaughtUpFillEnabled(void);
 
 /* Fill *sem with write_seq only when the executor has consumed everything

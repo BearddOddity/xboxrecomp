@@ -171,6 +171,16 @@ int main(int argc, char **argv)
     check(*guest(SEM) == 1234, "fill catches up a stable GET == PUT word");
     xbox_MemoryLayoutShutdown();
 
+    setenv("RECOMP_D3D_CAUGHT_UP_FILL", "0", 1);
+    xbox_MemoryLayoutInit(xbe, n);
+    check(xbox_D3dCaughtUpFillEnabled() == 0,
+          "fill switch =0 turns the fill off");
+    build_device();
+    usleep(100000);
+    check(*guest(SEM) == 7, "executor mode: no caught-up fill when switch is 0");
+    xbox_MemoryLayoutShutdown();
+    unsetenv("RECOMP_D3D_CAUGHT_UP_FILL");
+
     setenv("RECOMP_D3D_CAUGHT_UP", "1", 1);
     xbox_MemoryLayoutInit(xbe, n);
     check(xbox_D3dSemaphoreVa() == 0 && xbox_D3dCaughtUpFillEnabled() == 0,

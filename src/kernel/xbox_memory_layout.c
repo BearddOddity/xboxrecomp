@@ -1351,7 +1351,12 @@ static void d3d_device_init(void)
     }
     if (getenv("RECOMP_PB_EXEC") && !getenv("RECOMP_D3D_CAUGHT_UP")) {
         g_d3d_device_va = va;
-        g_d3d_fill_enabled = getenv("RECOMP_D3D_CAUGHT_UP_FILL") != NULL;
+        /* Set to anything but empty or a leading '0', as RECOMP_HEADLESS is
+         * read: =0 turns the fill off rather than on. */
+        {
+            const char *fill = getenv("RECOMP_D3D_CAUGHT_UP_FILL");
+            g_d3d_fill_enabled = fill && *fill && *fill != '0';
+        }
         fprintf(stderr, "  D3D device pointer at 0x%08X: the pushbuffer"
                         " executor writes its GPU semaphore%s\n", va,
                 g_d3d_fill_enabled
