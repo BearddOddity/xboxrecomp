@@ -156,7 +156,15 @@ is built late, or moved by a reset, is picked up when it appears:
 - With `RECOMP_PB_EXEC`, the executor writes its `0x1D70` releases into the
   word (the honest version below), and the log shows `[D3D] GPU semaphore at
   0x...`. No fence-wait replacement is needed: the title's own wait runs, kick
-  off included.
+  off included. Reactivating `RECOMP_D3D_CAUGHT_UP=1` still selects the fence
+  mirror instead.
+- With `RECOMP_PB_EXEC` and the opt-in `RECOMP_D3D_CAUGHT_UP_FILL=1`, the poll
+  thread also copies the write sequence into the word once the executor has
+  consumed everything submitted (`GET == PUT`). It fills only when the
+  register pair and write sequence stay unchanged across the confirmation
+  reads, so a submission in progress is never marked done ahead of the
+  executor. The same switch keeps PGRAPH `0x400B10`'s fence bits aligned with
+  the semaphore under every pushbuffer walker.
 
 A project's own `nv2a_pb_set_semaphore_target()` call still wins over the
 switch.
