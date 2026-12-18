@@ -55,6 +55,7 @@ extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
 extern void xbox_FramebufferWindowSetAA(uint32_t sy);
 extern uint32_t xbox_Nv2aFenceWordVa(void);
+extern uint32_t xbox_D3dSemaphoreVa(void);
 extern int nv2a_pb_dma_walk(void);   /* nv2a_pb_scan.c: RECOMP_PB_WALK=dma */
 extern void xbox_FramebufferWindowStart(void);
 extern uint32_t g_xbox_image_lo, g_xbox_image_hi;
@@ -4604,20 +4605,22 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * ever: the title froze at the first screen whose walk was long enough to
      * enter it. So for a mirrored fence the latch carries the mirror's fence
      * bits and the marker's address, which is what a GPU that had consumed
-     * everything would report. */
-    if (method == 0x0310 && subch == 5 && nv2a_pb_dma_walk()) {
+     * everything would report. The latch is updated under both walkers so a
+     * segment scan cannot leave 0x400B10 at zero and trap D3D's wait once the
+     * semaphore's low five bits are non-zero. */
+    if (method == 0x0310 && subch == 5) {
         volatile uint32_t *r = xbox_Nv2aRegPtr(0x400B10);
+        uint32_t sem_va;
 
         if (!r)
             return;
-        if (!s_sem_va) {
-            uint32_t va = xbox_Nv2aFenceWordVa();
-
-            if (va) {
-                uint32_t sem = *(volatile uint32_t *)
-                               ((uint8_t *)xbox_GetMemoryOffset() + va);
-                param = (param & ~0x7Cu) | ((sem & 0x1Fu) << 2);
-            }
+        sem_va = s_sem_va ? s_sem_va : xbox_D3dSemaphoreVa();
+        if (!sem_va)
+            sem_va = xbox_Nv2aFenceWordVa();
+        if (sem_va) {
+            uint32_t sem = *(volatile uint32_t *)
+                           ((uint8_t *)xbox_GetMemoryOffset() + sem_va);
+            param = (param & ~0x7Cu) | ((sem & 0x1Fu) << 2);
         }
         *r = param;
         return;

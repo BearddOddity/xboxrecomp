@@ -77,8 +77,7 @@ the thread that would otherwise answer.
   [D3D8LTCG Device Context](d3d8ltcg-device-context.md#when-something-does-read-the-pushbuffer).
 - **Method `0x0310` on subchannel 5.** D3D's `KickOff` ends every kick with it,
   carrying `((pushbuffer address * 8 | fence & 0x1F) << 2) | wrap & 3`. The
-  GPU latches it in PGRAPH `0x400B10`, and D3D waits for the fence bits there.
-  The executor latches the value. Without it `0x400B10` read 0 and the wait
+  GPU latches it in PGRAPH `0x400B10`, and D3D waits for the fence bits there. The executor latches the value under both walkers (the segment scan too), using the current semaphore word's low five bits when there is no backend semaphore target. Without it `0x400B10` read 0 and the wait
   ended only when the semaphore was a multiple of 32.
 - **`DMA_GET`.** It is the GPU's fetch pointer — nothing at or past it has been
   read — and D3D's fence wait relies on that: when its fence is far enough

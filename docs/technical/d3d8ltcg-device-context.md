@@ -221,8 +221,7 @@ jne  loop
 ```
 
 Nothing wrote `0x400B10`, so the loop ended only when the semaphore's low five
-bits happened to be zero. The register is the latch of method `0x0310` on
-subchannel 5, which `KickOff` ends every kick with. A related trap: when D3D
+bits happened to be zero. The register is the latch of method `0x0310` on subchannel 5, which `KickOff` ends every kick with. The latch is written under both pushbuffer walkers (`RECOMP_PB_EXEC`, with or without `RECOMP_PB_WALK=dma`); with no backend semaphore it carries the current semaphore word's fence bits so a caught-up mirror and the latch agree. A related trap: when D3D
 judges the GPU far behind (by `DMA_GET`), it patches a "signal me" NOP into the
 pushbuffer at the fence and sleeps on an event, and a `DMA_GET` that lagged the
 executor — it used to move only when a walk reached PUT — made it patch commands
