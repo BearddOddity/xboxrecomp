@@ -23,6 +23,8 @@ Games are named only as examples. Every fix below is generic: it can hit any gam
 
 Two games (Wreckless, Van Helsing) were proven again from a clean SDK checkout and a brand-new project, with no hand edits.
 
+**Update, 18 Dec:** Burnout 3 now gets past its loading screen to its menus, saves a profile and starts a race, with a test version of the toolkit. Those fixes still have to become opt-in switches and pass the other games before they join the toolkit, so it stays in the "stuck" row for now.
+
 ## How we ran each game
 
 The same steps, unattended, for every game. You can copy this.
@@ -128,7 +130,7 @@ Want to help? These are open. Each is a symptom any game might show.
 | Black after the intro movie, game still running | The renderer skips many GPU command kinds this game uses |
 | Spins on a GPU flush with a zeroed device pointer | D3D's device pointer is 0 when the wait starts |
 | Loader waits on an event nothing sets | No switch moves it yet |
-| LOADING animation for ever after the last movie | Main thread loops; only an idle worker is blocked |
+| LOADING animation for ever after the last movie | A candidate fix gets one game to its menus: once the GPU model has read everything, set D3D's GPU-read word to its write sequence and keep PGRAPH's fence latch in step. It is being made opt-in and tested on the other games |
 | Crash at start: a worker calls through a queue slot holding -1 | Either memory that should start as zero, or a missed function that fills the queue |
 | Loading bar stops | A music stream is opened but never serviced |
 
