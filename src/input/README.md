@@ -8,7 +8,8 @@ Maps the Xbox controller API to Windows XInput. The original Xbox used `XInputGe
 |------|-----|---------|
 | `xinput_xbox.h` | 189 | Public header — types, button constants, function prototypes |
 | `xinput_device.c` | | Maps Xbox calls to Windows XInput, with the port-0 HID fallback when XInput has no pad |
-| `raw_input_gamepad.c` | | Windows Raw Input gamepad fallback and Steam Controller 2026 (Triton) vendor report decoder, enabled by `RECOMP_HID=1` |
+| `raw_input_gamepad.c` | | Windows Raw Input gamepad fallback and Steam Controller 2026 (Triton) vendor report decoder, each started by its `RECOMP_HID` profile |
+| `hid_profiles.c` | | Parses `RECOMP_HID` into controller profiles (`generic`, `steam2026`, ...); portable, unit-tested |
 | `keyboard.c` | | The key table and the one key map, every host |
 | `keyboard_sdl.c` | | The SDL window's key and focus events into that table (POSIX) |
 | `input_map.c` | | Named bindings over that table, pad remapping, deadzones, merging (`xbox_input_map`) |
@@ -208,12 +209,30 @@ starts from that.
 
 ## Windows HID fallback and Steam Controller 2026
 
-On Windows, `RECOMP_HID=1` (default off) starts a Raw Input fallback on
-`xbox_InputGetState`/`IsConnected`/`GetCapabilities` for port 0. It covers pads
-that XInput does not enumerate: generic HID joysticks plus the Steam Controller
-2026 (Triton family, `VID 0x28DE`, PIDs `0x1302` wired, `0x1303` BLE,
-`0x1304` puck). XInput still owns the port when it returns a pad; the fallback
-only runs when XInput reports no device.
+On Windows, `RECOMP_HID` (default off) starts a HID fallback on
+`xbox_InputGetState`/`IsConnected`/`GetCapabilities` for port 0, for pads that
+XInput does not enumerate. XInput still owns the port when it returns a pad;
+the fallback only runs when XInput reports no device.
+
+`RECOMP_HID` takes a list of controller profiles, so each controller is opted
+into by name and asking for one never changes how another is read:
+
+| Value | Reads |
+|---|---|
+| `generic` (or `1`, `on`) | Plain HID joysticks and gamepads through Raw Input |
+| `steam2026` (or `steam-triton`) | Steam Controller 2026 (Triton family, `VID 0x28DE`, PIDs `0x1302` wired, `0x1303` BLE, `0x1304` puck) from its vendor collection |
+| `generic,steam2026` | Both |
+| `all` | Every profile this build knows |
+| unset, `0`, `off` | Nothing (default) |
+
+Names are case-insensitive and may be separated by commas, spaces or `+`. An
+unknown name is reported once (`[HID] RECOMP_HID: unknown profile ...`) and
+ignored. `[HID] profiles: ...` at start-up lists what is on.
+
+To add a controller: give it a bit and a row in `hid_profile_table`
+(`hid_profiles.c`), a row in `s_vendor_profiles` (`raw_input_gamepad.c`) with
+its VID/PID path fragments, report stride and decoder, and document it here.
+Existing values keep their meaning.
 
 The Steam Controller vendor collection (`mi_04 col03`, page `0xFF00`) sends
 report `0x42` (54 bytes) and sometimes `0x45`/`0x47` with the same prefix. Some

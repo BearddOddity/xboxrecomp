@@ -7,6 +7,12 @@
  * This covers controllers that XInput does not enumerate: plain HID
  * gamepads, and a Steam Controller used without Steam Input's virtual
  * Xbox pad.
+ *
+ * What is read is chosen by controller profile (RECOMP_HID, parsed in
+ * hid_profiles.c): "generic" is the Raw Input listener; a vendor profile
+ * such as "steam2026" opens its device's own HID collection and decodes its
+ * reports. Only the named profiles start, so asking for one controller never
+ * changes how another is read.
  */
 
 #ifndef _WIN32_WINNT
@@ -18,6 +24,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "raw_input_gamepad.h"
+#include "hid_profiles.h"
 
 #include <windows.h>
 #include <hidsdi.h>
@@ -60,10 +67,34 @@ static void lock_init(void)
     InitOnceExecuteOnce(&s_lock_once, lock_init_once, NULL, NULL);
 }
 
+/* The profiles RECOMP_HID names, read once. */
+static unsigned hid_profiles(void)
+{
+    static volatile LONG done;
+    static unsigned bits;
+
+    if (!InterlockedCompareExchange(&done, 0, 0)) {
+        char unknown[32];
+        unsigned b = hid_profiles_parse(getenv("RECOMP_HID"), unknown,
+                                        sizeof unknown);
+        if (unknown[0]) {
+            size_t i;
+            fprintf(stderr, "  [HID] RECOMP_HID: unknown profile '%s'; known:",
+                    unknown);
+            for (i = 0; i < hid_profile_count; i++)
+                fprintf(stderr, " %s", hid_profile_table[i].name);
+            fprintf(stderr, " (also 1, all)\n");
+            fflush(stderr);
+        }
+        bits = b;
+        InterlockedExchange(&done, 1);
+    }
+    return bits;
+}
+
 int raw_input_gamepad_enabled(void)
 {
-    const char *e = getenv("RECOMP_HID");
-    return e && *e && *e != '0';
+    return hid_profiles() != 0;
 }
 
 /* ---- HID parsing ------------------------------------------------------- */
@@ -549,9 +580,12 @@ static void log_hid_devices(void)
 
 /* ---- Steam Controller vendor collections (Triton family) ---- */
 
+typedef struct VendorProfile VendorProfile;
+
 typedef struct {
     HANDLE h;
     char path[512];
+    const VendorProfile *profile;
 } VendorReader;
 
 static WCHAR lower_w(WCHAR c)
@@ -685,6 +719,24 @@ static void decode_steam_triton(const BYTE *report, DWORD report_len)
     publish_state(&next);
 }
 
+/* A controller read from its own vendor HID collection instead of Raw
+ * Input. One row per profile bit in hid_profiles.h; a new controller is a
+ * new row and a decoder. */
+struct VendorProfile {
+    unsigned bit;                 /* HID_PROFILE_* */
+    const WCHAR *vid;             /* device path fragment, e.g. L"vid_28de" */
+    const WCHAR *pids[4];         /* path fragments, NULL-terminated */
+    DWORD stride;                 /* bytes per report in a batched read */
+    DWORD min_len;                /* shortest report the decoder reads */
+    void (*decode)(const BYTE *report, DWORD report_len);
+};
+
+static const VendorProfile s_vendor_profiles[] = {
+    { HID_PROFILE_STEAM2026, L"vid_28de",
+      { L"pid_1302", L"pid_1303", L"pid_1304", NULL },
+      54, 18, decode_steam_triton },
+};
+
 static DWORD WINAPI vendor_reader_thread(LPVOID arg)
 {
     VendorReader *r = (VendorReader *)arg;
@@ -727,8 +779,9 @@ static DWORD WINAPI vendor_reader_thread(LPVOID arg)
         }
         {
             DWORD off;
-            for (off = 0; off + 18 <= got; off += 54)
-                decode_steam_triton(buf + off, got - off);
+            const VendorProfile *vp = r->profile;
+            for (off = 0; off + vp->min_len <= got; off += vp->stride)
+                vp->decode(buf + off, got - off);
         }
         if (changed) {
             changes++;
@@ -743,7 +796,23 @@ static DWORD WINAPI vendor_reader_thread(LPVOID arg)
     return 0;
 }
 
-static void open_steam_vendor_collections(void)
+static const VendorProfile *vendor_profile_for(const WCHAR *path,
+                                               unsigned enabled)
+{
+    size_t i, j;
+
+    for (i = 0; i < sizeof s_vendor_profiles / sizeof s_vendor_profiles[0]; i++) {
+        const VendorProfile *vp = &s_vendor_profiles[i];
+        if (!(enabled & vp->bit) || !path_contains_ci(path, vp->vid))
+            continue;
+        for (j = 0; vp->pids[j]; j++)
+            if (path_contains_ci(path, vp->pids[j]))
+                return vp;
+    }
+    return NULL;
+}
+
+static void open_vendor_collections(unsigned enabled)
 {
     GUID guid;
     HDEVINFO devs;
@@ -766,6 +835,7 @@ static void open_steam_vendor_collections(void)
         HANDLE h;
         VendorReader *r;
         HANDLE th;
+        const VendorProfile *vp;
 
         memset(&iface, 0, sizeof iface);
         iface.cbSize = sizeof iface;
@@ -785,10 +855,8 @@ static void open_steam_vendor_collections(void)
             free(detail);
             continue;
         }
-        if (!path_contains_ci(detail->DevicePath, L"vid_28de")
-                || (!path_contains_ci(detail->DevicePath, L"pid_1302")
-                    && !path_contains_ci(detail->DevicePath, L"pid_1303")
-                    && !path_contains_ci(detail->DevicePath, L"pid_1304"))) {
+        vp = vendor_profile_for(detail->DevicePath, enabled);
+        if (!vp) {
             free(detail);
             continue;
         }
@@ -816,6 +884,7 @@ static void open_steam_vendor_collections(void)
             continue;
         }
         r->h = h;
+        r->profile = vp;
         snprintf(r->path, sizeof r->path, "%s", path);
         th = CreateThread(NULL, 0, vendor_reader_thread, r, 0, NULL);
         if (!th) {
@@ -840,6 +909,20 @@ static DWORD WINAPI hid_thread(LPVOID unused)
 
     (void)unused;
     lock_init();
+    {
+        unsigned enabled = hid_profiles();
+        size_t i;
+        fprintf(stderr, "  [HID] profiles:");
+        for (i = 0; i < hid_profile_count; i++)
+            if (enabled & hid_profile_table[i].bit)
+                fprintf(stderr, " %s", hid_profile_table[i].name);
+        fprintf(stderr, "\n");
+        fflush(stderr);
+        if (enabled & ~HID_PROFILE_GENERIC)
+            open_vendor_collections(enabled);
+        if (!(enabled & HID_PROFILE_GENERIC))
+            return 0;   /* vendor readers run on their own threads */
+    }
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc   = hid_wndproc;
     wc.hInstance     = GetModuleHandleA(NULL);
@@ -875,7 +958,6 @@ static DWORD WINAPI hid_thread(LPVOID unused)
     log_hid_devices();
     fprintf(stderr, "  [HID] Raw Input gamepad fallback on\n");
     fflush(stderr);
-    open_steam_vendor_collections();
 
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
