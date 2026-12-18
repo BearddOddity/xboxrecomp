@@ -63,7 +63,7 @@ static void lock_init(void)
 int raw_input_gamepad_enabled(void)
 {
     const char *e = getenv("RECOMP_HID");
-    return !(e && *e && *e == '0');
+    return e && *e && *e != '0';
 }
 
 /* ---- HID parsing ------------------------------------------------------- */
@@ -547,7 +547,7 @@ static void log_hid_devices(void)
     }
 }
 
-/* ---- Steam Controller vendor collections (VID 0x28DE PID 0x1304) ---- */
+/* ---- Steam Controller vendor collections (Triton family) ---- */
 
 typedef struct {
     HANDLE h;
@@ -612,7 +612,7 @@ static WORD s_steam_log_lt, s_steam_log_rt;
 
 /* Steam Controller 2026 (Triton): report 0x42, 54 bytes, little-endian.
  * Buttons 2..5; triggers 6..7 and 8..9 (0..32767); sticks 10..17 (i16,
- * Y positive up). Report 0x45 shares this prefix. */
+ * Y positive up). Reports 0x45 and 0x47 share this prefix. */
 static void decode_steam_triton(const BYTE *report, DWORD report_len)
 {
     XBOX_INPUT_STATE next;
@@ -622,7 +622,7 @@ static void decode_steam_triton(const BYTE *report, DWORD report_len)
 
     if (!report || report_len < 18)
         return;
-    if (report[0] != 0x42 && report[0] != 0x45)
+    if (report[0] != 0x42 && report[0] != 0x45 && report[0] != 0x47)
         return;
 
     btn = steam_u32(report + 2);
@@ -786,7 +786,9 @@ static void open_steam_vendor_collections(void)
             continue;
         }
         if (!path_contains_ci(detail->DevicePath, L"vid_28de")
-                || !path_contains_ci(detail->DevicePath, L"pid_1304")) {
+                || (!path_contains_ci(detail->DevicePath, L"pid_1302")
+                    && !path_contains_ci(detail->DevicePath, L"pid_1303")
+                    && !path_contains_ci(detail->DevicePath, L"pid_1304"))) {
             free(detail);
             continue;
         }

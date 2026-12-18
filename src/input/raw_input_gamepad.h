@@ -7,7 +7,7 @@
  * the Xbox pad layout, so titles using either the USB pad or XInput
  * ordinals get a working controller without a vendor driver.
  *
- *   RECOMP_HID=0   disables this fallback (default: on)
+ *   RECOMP_HID=1   enables this fallback (default: off)
  */
 
 #ifndef XBOXRECOMP_RAW_INPUT_GAMEPAD_H
@@ -28,7 +28,7 @@ void raw_input_gamepad_init(void);
  */
 int raw_input_gamepad_poll(XBOX_INPUT_STATE *pState);
 
-/* Nonzero when the HID fallback is enabled (RECOMP_HID is not "0"). */
+/* Nonzero when the HID fallback is enabled (RECOMP_HID is set and not "0"). */
 int raw_input_gamepad_enabled(void);
 
 #ifdef __cplusplus
