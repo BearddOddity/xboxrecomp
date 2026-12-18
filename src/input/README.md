@@ -244,8 +244,10 @@ through `xbox_InputGetState`, including analog buttons and sticks. The HID
 reader prints `[HID] vendor state` when the raw button word or trigger changes.
 
 Verified state: the scripted pad path (`RECOMP_PAD_SCRIPT`) is verified through
-title menus. The Steam Controller vendor decoder has been observed with live
-stick reports, but a physical button press has not been verified yet.
+title menus. The Steam Controller vendor decoder is verified end to end on
+Windows: physical button presses appear in `[HID] vendor state` reports, reach
+`xbox_InputGetState` as `InputGetState=0` state, and drive the title, profile
+and menu screens. Live stick reports were also observed.
 
 ## Bindings, remapping and deadzones
 
