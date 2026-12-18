@@ -1367,9 +1367,12 @@ static void d3d_device_init(void)
  * in charge, so D3D still sees real backpressure and cannot overwrite work
  * the executor has not walked yet. This keeps D3D's fence/ring wait moving
  * without the old always-caught-up mirror. */
-static void d3d_caught_up_tick(volatile uint32_t *regs)
+static void d3d_caught_up_tick(volatile uint32_t *regs, int flip_held)
 {
     static int said;
+    static DWORD last_seen_ms;
+    static int wait_said;
+    static uint32_t last_put, last_get;
     uint32_t dev, sem_va, put, get, write_seq;
     volatile uint32_t *sem;
     int32_t lag;
@@ -1378,9 +1381,40 @@ static void d3d_caught_up_tick(volatile uint32_t *regs)
         return;
     put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
     get = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
-    if (get != put)
+    if (get != put) {
+        DWORD now_ms = GetTickCount();
+        if (put != last_put || get != last_get) {
+            last_put = put;
+            last_get = get;
+            last_seen_ms = now_ms;
+        } else if (wait_said < 10 && now_ms - last_seen_ms > 1000) {
+            uint32_t sem_now = 0, seq_now = 0;
+            if (fence_readable(g_d3d_device_va, 4)) {
+                dev = *(volatile uint32_t *)((uintptr_t)g_d3d_device_va
+                                             + g_memory_offset);
+                if (fence_readable(dev + g_d3d_put_off, 4)
+                        && fence_readable(dev + g_d3d_get_off, 4)) {
+                    seq_now = *(volatile uint32_t *)((uintptr_t)(dev + g_d3d_put_off)
+                                                     + g_memory_offset);
+                    sem_va = *(volatile uint32_t *)((uintptr_t)(dev + g_d3d_get_off)
+                                                    + g_memory_offset);
+                    if (gpu_word_ok(sem_va))
+                        sem_now = *(volatile uint32_t *)((uintptr_t)sem_va
+                                                         + g_memory_offset);
+                }
+            }
+            wait_said++;
+            fprintf(stderr, "  [D3D] not caught up: PUT=0x%08X GET=0x%08X"
+                    " seq=0x%08X sem=0x%08X flip=%d\n",
+                    put, get, seq_now, sem_now, flip_held);
+            fflush(stderr);
+            last_seen_ms = now_ms;
+        }
         return;
-    if (!fence_readable(g_d3d_device_va, 4))
+    }
+    last_put = put;
+    last_get = get;
+    last_seen_ms = GetTickCount();    if (!fence_readable(g_d3d_device_va, 4))
         return;
     dev = *(volatile uint32_t *)((uintptr_t)g_d3d_device_va + g_memory_offset);
     if (!fence_readable(dev + g_d3d_put_off, 4)
@@ -2029,8 +2063,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 }
             }
         }
-        if (!flip_held)
-            d3d_caught_up_tick(regs);
+        d3d_caught_up_tick(regs, flip_held);
         if (s_nv2a_trace) {
             static uint32_t last_start = 0xFFFFFFFFu;
             uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);
