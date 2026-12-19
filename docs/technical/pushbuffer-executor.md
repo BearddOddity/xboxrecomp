@@ -318,18 +318,29 @@ the CPU rasteriser draws as before.
   `tests/gpu_hlsl` runs the program decode and arithmetic against
   `nv2a_vsh_run` on random programs and, when `glslangValidator` is found,
   compiles every entry point.
-- **Surfaces** stay on the GPU. The one each flip shows is read back into
-  guest memory before the window copies it, so the window, frame dumps and
-  the overlay path see the same bytes as with the CPU rasteriser. A texture at
-  a render target's address samples the target; anything else that needs a
-  target's bytes reads it back first. A surface the title's CPU wrote is
-  uploaded again before it is drawn on.
-- **Matches the CPU route:** window z compared as it is, depth written
-  whenever the depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING`
-  is on, alpha test on 8-bit values, a stage with no texture reads (1,1,1,1).
+- **Surfaces** stay on the GPU, one render target per address and shape, so
+  a title reusing one block of memory for targets of several sizes keeps
+  them all. The one the window will show (the executor's drawn surface) is
+  read back into guest memory before the window copies it, so the window,
+  frame dumps and the overlay path see the same bytes as with the CPU
+  rasteriser. A texture inside a target, in its layout, samples the target
+  (a part of a linear one through a coordinate scale and offset); one that
+  reads it in another layout reads it back first. A surface the title's CPU
+  wrote is uploaded again before it is drawn on.
+- **Textures:** DXT goes up compressed (BC1-3), 32-bit formats are copied,
+  the rest decoded by `nv2a_backend_decode_texture`, with every mip level the
+  title stored. Cube faces the title drew as targets are copied in on the GPU.
+- **Matches the CPU route:** drawing cut at the clip rectangle, clears over
+  the same rectangle, window z compared as it is, depth written whenever the
+  depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING` is on, alpha
+  test on 8-bit values, a stage with no texture reads (1,1,1,1).
 - **Not done yet:** polygon offset, clip-plane and dot-product stage modes
-  (they read zero, as on the CPU route), shadow-map depth compares, cube maps.
-  A vertex program that writes constants sees only its own vertex's writes.
+  (they read zero, as on the CPU route), shadow-map depth compares. A vertex
+  program that writes constants sees only its own vertex's writes.
+- **Its 5 s lines** say what it drew, why targets were read back or uploaded,
+  which textures were re-made most, and the milliseconds spent decoding,
+  reading back, uploading and hashing: where to look when a title runs
+  slower on the GPU than on the CPU.
 
 ## Switches
 
