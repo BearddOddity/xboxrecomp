@@ -67,6 +67,16 @@ def probe_cmd(exe, secs, env_file, logs, xbe, final_secs=None):
     return cmd
 
 
+_SUMMARY = ("plain run:", "Helped:", "No switch", "No new switch", "final run",
+            "Helped past the stall:", "Kept:")
+
+
+def probe_summary(lines):
+    """The lines of env_probe's output that say what it found: the picks,
+    the final run, and what the late pass added past a late freeze."""
+    return [ln.rstrip() for ln in lines if ln.startswith(_SUMMARY)]
+
+
 def _run(cmd, log, cwd=None, env=None):
     t = time.monotonic()
     with open(log, "a", encoding="utf-8") as fh:
@@ -142,9 +152,8 @@ def main(argv=None):
                             os.path.join(out, "logs"), xbe, args.final_secs),
              os.path.join(out, "probe.txt"), proj, dict(env, RECOMP_GAME_DIR=args.game_dir))
         with open(os.path.join(out, "probe.txt"), encoding="utf-8", errors="replace") as fh:
-            for ln in fh:
-                if ln.startswith(("plain run:", "Helped:", "No switch")):
-                    print("  " + ln.rstrip())
+            for ln in probe_summary(fh):
+                print("  " + ln)
         lines = seed_input(os.path.join(out, "logs"))
         if not lines:
             print("no unresolved call targets: done")
