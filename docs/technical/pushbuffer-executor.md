@@ -297,6 +297,34 @@ gives a swizzled or DXT texture's mip level offsets for a back end that uploads
 the levels. `tests/nv2a_backend_pipeline` checks each of these. Extend
 `Nv2aBatch` when more is needed rather than adding callbacks.
 
+### The Direct3D 11 back end (`RECOMP_GPU_BACKEND=d3d11`)
+
+`src/video/gpu_d3d11.c` is a back end in this tree, Windows only and off unless
+`RECOMP_GPU_BACKEND=d3d11` is set. It registers when the title first sets a
+display mode or clears (`xbox_FramebufferWindowStart`), asks for all three
+flags above and draws on the host GPU (WARP, the software device, when there
+is no hardware one). If no device can be made, or the device is lost later,
+the CPU rasteriser draws as before.
+
+- **Shaders** come from `gpu_hlsl.c`: one shader interprets the register
+  combiners (`nv2a_combiner.c`'s rules, with the executor's stage fetch), and
+  each vertex program becomes its own vertex shader, cached by its microcode.
+  `tests/gpu_hlsl` runs the program decode and arithmetic against
+  `nv2a_vsh_run` on random programs and, when `glslangValidator` is found,
+  compiles every entry point.
+- **Surfaces** stay on the GPU. The one each flip shows is read back into
+  guest memory before the window copies it, so the window, frame dumps and
+  the overlay path see the same bytes as with the CPU rasteriser. A texture at
+  a render target's address samples the target; anything else that needs a
+  target's bytes reads it back first. A surface the title's CPU wrote is
+  uploaded again before it is drawn on.
+- **Matches the CPU route:** window z compared as it is, depth written
+  whenever the depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING`
+  is on, alpha test on 8-bit values, a stage with no texture reads (1,1,1,1).
+- **Not done yet:** polygon offset, clip-plane and dot-product stage modes
+  (they read zero, as on the CPU route), shadow-map depth compares, cube maps.
+  A vertex program that writes constants sees only its own vertex's writes.
+
 ## Switches
 
 | Variable | Does |
