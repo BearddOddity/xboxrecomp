@@ -250,7 +250,8 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 `nv2a_backend.h` is the interface. A game project registers `clear`, `draw` and
 `flip`, and receives:
 
-- the colour surface and its anti-aliasing factor;
+- the colour surface, its anti-aliasing factor and its `SET_SURFACE_FORMAT`
+  word (swizzled or not, Z16 or Z24S8);
 - triangle lists in surface pixels, **already clipped at the near plane** by the
   executor, with per-vertex colour, `1/w`, and texel-space UVs — whichever path
   produced them (program, fixed-function or pre-transformed);
