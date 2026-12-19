@@ -389,7 +389,10 @@ toolkit's `CMakeLists.txt` instead of your project's.
 **Shortcut:** once `tools.new_game` has made the project, one command runs the
 first loop of Steps 3-8 unattended: lift, build (with `build_watch`), try the
 runtime switches (`tools.env_probe --lock`, results in `recomp.env`), and feed
-the functions the runs found missing back into the lifter, then go again:
+the functions the runs found missing back into the lifter, then go again.
+A title that loads for minutes needs a longer last probe run: add
+`--final-secs 300` (passed to `env_probe`; leave it out for the probe's own
+default):
 
 ```bash
 py -3 -m tools.first_boot path/to/my_xbox_game --game-dir "D:/games/My Game"   # from the xboxrecomp clone

@@ -57,6 +57,16 @@ def new_seeds(seed_output):
     return int(found[-1]) if found else 0
 
 
+def probe_cmd(exe, secs, env_file, logs, xbe, final_secs=None):
+    """The tools.env_probe arguments for one round. --final-secs goes through
+    only when it was given, so the probe's own default stays the default."""
+    cmd = ["tools.env_probe", exe, "--secs", str(secs), "--lock",
+           "--env", env_file, "--logs", logs, "--xbe", xbe]
+    if final_secs is not None:
+        cmd += ["--final-secs", str(final_secs)]
+    return cmd
+
+
 def _run(cmd, log, cwd=None, env=None):
     t = time.monotonic()
     with open(log, "a", encoding="utf-8") as fh:
@@ -77,6 +87,10 @@ def main(argv=None):
     ap.add_argument("--xbe", help="the XBE to lift (default: <game-dir>/default.xbe)")
     ap.add_argument("--rounds", type=int, default=4, help="most lift-build-probe rounds (4)")
     ap.add_argument("--secs", type=float, default=30, help="seconds per probe run (30)")
+    ap.add_argument("--final-secs", type=float, default=None,
+                    help="length of env_probe's last run with every pick, passed"
+                         " through (default: env_probe's own); a title that loads"
+                         " for minutes needs 300")
     ap.add_argument("--stall", type=float, default=10,
                     help="minutes before build_watch builds a chunk at /Od (10)")
     args = ap.parse_args(argv)
@@ -124,9 +138,8 @@ def main(argv=None):
         out = os.path.join(proj, "first_boot", "round%d" % rnd)
         shutil.rmtree(out, ignore_errors=True)
         os.makedirs(out)
-        _run(py + ["tools.env_probe", exe[0], "--secs", str(args.secs), "--lock",
-                   "--env", os.path.join(proj, "recomp.env"), "--logs", os.path.join(out, "logs"),
-                   "--xbe", xbe],
+        _run(py + probe_cmd(exe[0], args.secs, os.path.join(proj, "recomp.env"),
+                            os.path.join(out, "logs"), xbe, args.final_secs),
              os.path.join(out, "probe.txt"), proj, dict(env, RECOMP_GAME_DIR=args.game_dir))
         with open(os.path.join(out, "probe.txt"), encoding="utf-8", errors="replace") as fh:
             for ln in fh:
