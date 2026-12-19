@@ -155,6 +155,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_HEADLESS` | off | No window and a dummy audio driver. | `fb_present_sdl.c`, `apu_sdl2.c` |
 | `RECOMP_CLOSE_KEEPS_RUNNING=1` | off | Closing the window only closes it instead of exiting the process. | `fb_present.c` |
 | `RECOMP_D3D_PRESENT` | off | Presents through a D3D11 swap chain. | `gpu_present.c` |
+| `RECOMP_GPU_BACKEND=d3d11` | off (CPU rasteriser) | The host GPU draws what the executor decodes (Direct3D 11, Windows): render targets, depth, textures with their mip levels, the register combiners and vertex programs run as shaders. The surface each flip shows is read back into guest memory, so the window and frame dumps work as before. If the device cannot be made the CPU rasteriser draws. A `[GPU-D3D11]` line every 5 s counts draws, uploads, read-backs and shaders built. See [Render Back Ends](../technical/pushbuffer-executor.md#render-back-ends). | `gpu_d3d11.c`, `gpu_hlsl.c` |
 | `RECOMP_PRESENT_VSYNC` | on | `0` turns vsync off. | `gpu_present.c`, `fb_present_sdl.c` |
 | `RECOMP_PRESENT_FILTER` | default | Sampler filter for the D3D11 present. | `gpu_present.c` |
 | `RECOMP_VIDEO_WIDESCREEN=1` | off | Advertises the widescreen EEPROM flag to the title. This does not resize the host window or renderer output. | `kernel_xbox.c` |

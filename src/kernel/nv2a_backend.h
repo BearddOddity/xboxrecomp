@@ -20,14 +20,19 @@
  * so a back end only ever sees surface pixels. Blend, depth, alpha, cull and
  * stencil state arrive in Nv2aRenderState.
  *
- * ponytail: register-combiner state and texture stages 1-3 are not passed on:
- * a back end sees stage 0 and the diffuse colour. Extend Nv2aBatch when that
- * matters rather than adding callbacks.
+ * A back end that draws "texture x diffuse" sees stage 0 and the diffuse
+ * colour. One that emulates the pixel pipeline itself (all four texture stages
+ * and the register combiners) sets NV2A_BACKEND_WANT_PIPELINE in
+ * Nv2aBackend.flags and then also receives Nv2aBatch.ex / stages / comb. The
+ * executor builds that data only for such a back end, so every other path is
+ * unchanged. Extend Nv2aBatch rather than adding callbacks.
  */
 #ifndef NV2A_BACKEND_H
 #define NV2A_BACKEND_H
 
 #include <stdint.h>
+
+#include "nv2a_combiner.h"      /* Nv2aCombiner: the pixel pipeline's registers */
 
 /* The colour surface being drawn into, in real (anti-aliased) pixels.
  * aa_sx/aa_sy give the anti-aliasing factor, so width/aa_sx is the logical
@@ -38,6 +43,25 @@ typedef struct {
     uint32_t pitch;             /* bytes per row */
     uint32_t bytes_per_pixel;   /* 2 or 4 */
     uint32_t aa_sx, aa_sy;      /* 1 or 2 each */
+    /* SET_SURFACE_FORMAT as the title wrote it: colour format in bits 0-3,
+     * zeta format in bits 4-7 (1 Z16, 2 Z24S8), type in bits 8-11 (2:
+     * swizzled, log2 width and height in bits 16-23 and 24-31), anti-aliasing
+     * in bits 12-15. A back end that keeps surfaces of its own needs it to put
+     * a swizzled surface back into guest memory the way the title reads it,
+     * and to read the depth clear value (Z16: the low 16 bits). Appended
+     * last, so a back end built against the older struct is unaffected. */
+    uint32_t format;
+    /* Where the clip rectangle starts (real pixels): the CPU rasteriser
+     * draws nothing outside clip_x .. clip_x + width, clip_y .. clip_y +
+     * height, and a title can narrow it to a window of a bigger surface
+     * (an options list scrolled under a frame). A back end should scissor
+     * to it. Appended last. */
+    uint32_t clip_x, clip_y;
+    /* What a CLEAR_SURFACE fills now, as the CPU rasteriser fills it, x0 .. x1
+     * and y0 .. y1 exclusive: the clip rectangle for a linear surface; for a
+     * swizzled one SET_CLEAR_RECT when the title sent both halves, cut to
+     * the surface. Appended last. */
+    uint32_t clear_x0, clear_y0, clear_x1, clear_y1;
 } Nv2aSurface;
 
 /* A texture as the title programmed it. uv in Nv2aVertex are in texels. */
@@ -51,6 +75,17 @@ typedef struct {
      * a linear texture) and the raw SET_TEXTURE_FILTER word (MIN in bits
      * 16-23). A back end that ignores them samples level 0. */
     uint32_t levels, filter;
+    /* Palettised formats (P8, colour code 0x0B): guest address of the palette
+     * (A8R8G8B8 entries) and how many entries it holds; 0 for every other
+     * format. A back end that ignores them cannot draw a P8 texture, and the
+     * executor's own sampler already reads the palette. Appended last, so a
+     * back end built against the older struct is unaffected. */
+    uint32_t palette, palette_len;
+    /* Only with NV2A_BACKEND_CUBE_MAPS: 1 for a cube map, whose six faces
+     * (+X -X +Y -Y +Z -Z, each with its mip levels) start face_stride bytes
+     * apart from offset; 0 otherwise. A cube map's stage coordinates are the
+     * direction, not normalised. Appended last. */
+    uint32_t cube, face_stride;
 } Nv2aTexture;
 
 typedef struct {
@@ -82,12 +117,77 @@ typedef struct {
     uint32_t stencil_write_mask, stencil_fail, stencil_zfail, stencil_zpass;
 } Nv2aRenderState;
 
+/* What the NV2A's pixel pipeline sees per vertex, for a back end that emulates
+ * the register combiners rather than drawing texture x colour. Parallel to
+ * Nv2aBatch.vertices. d0/d1 are clamped to 0..1 (d1 is 0,0,0,1 with specular
+ * off); fog is the fog factor before the pixel stage clamps it (1 = no fog);
+ * t[] are the texture coordinates s t r q per stage, with s and t already
+ * divided by the texture size for a linear (texel-addressed) texture, so a
+ * back end samples t.xy / t.w. */
+typedef struct {
+    float d0[4], d1[4];
+    float fog;
+    float t[4][4];
+} Nv2aVertexEx;
+
 typedef struct {
     const Nv2aVertex  *vertices;    /* triangle list: count is a multiple of 3 */
     uint32_t           count;
     const Nv2aTexture *texture;     /* NULL: untextured */
     const Nv2aRenderState *state;
+    /* Only with NV2A_BACKEND_WANT_PIPELINE (NULL otherwise). Appended last. */
+    const Nv2aVertexEx *ex;         /* per vertex, parallel to vertices */
+    const Nv2aTexture  *stages[4];  /* texture per stage; NULL = none bound */
+    const Nv2aCombiner *comb;       /* the pixel pipeline's registers */
 } Nv2aBatch;
+
+/* A vertex-program batch handed over untransformed, for a back end that runs
+ * the program on the GPU (NV2A_BACKEND_GPU_VERTEX_PROGRAMS + Nv2aBackend.draw_vp).
+ * The executor only gathers the program's inputs:
+ *
+ *   attrs: vertex_count vertices, each the inputs v[i] for every bit i set in
+ *          attr_mask, as float4, packed in ascending i (so the stride is
+ *          16 * popcount(attr_mask) bytes). Component conversion (D3DCOLOR,
+ *          shorts, current values for absent arrays) is already done.
+ *   indices: index_count (a multiple of 3) triangle-list indices into attrs;
+ *          strips, fans and quads are already expanded.
+ *   program: program_len microcode slots (4 dwords each) from the start slot to
+ *          the FINAL instruction, in the format xemu's vsh.c documents.
+ *   constants: the 192 float4 constants c[0..191]. The program may write
+ *          constants; the back end applies those writes to a private copy.
+ *   *_gen: change whenever the program / the constants change, for caching
+ *          compiled shaders and constant uploads.
+ *
+ * The program leaves oPos in surface pixels with w = clip w (the XDK tail does
+ * the viewport scale and the perspective divide), so a back end scales x and y
+ * by aa_sx / aa_sy, as for pre-transformed vertices. Like the executor's own
+ * path, it then draws a w of +0 or +infinity at w = 1 (a program that never
+ * divided by w, or a 0 RHW). Fog is the fixed pipeline's job, so its registers
+ * ride along; oD1 is used as the program writes it, as the executor's own path
+ * does. Triangle strips arrive in the order the executor's own path draws
+ * them, so RECOMP_STRIP_ALT_WINDING applies to both. */
+typedef struct {
+    uint32_t        vertex_count;
+    const float    *attrs;
+    uint32_t        index_count;
+    const uint32_t *indices;
+    uint32_t        attr_mask;
+    uint32_t        program_len;
+    const uint32_t (*program)[4];
+    uint32_t        program_gen;
+    const float   (*constants)[4];
+    uint32_t        constants_gen;
+    float           aa_sx, aa_sy;
+    uint32_t        specular_on;                /* oD1 is used as written (else 0,0,0,1);
+                                                   the executor reports 1, as its CPU path uses it */
+    uint32_t        fog_enable, fog_mode;       /* SET_FOG_ENABLE / SET_FOG_MODE */
+    float           fog_p0, fog_p1;             /* SET_FOG_PARAMS */
+    float           tex_scale[4][2];            /* s,t multiplier per stage: 1/size for
+                                                   texel-addressed (linear) textures, else 1 */
+    const Nv2aRenderState *state;
+    const Nv2aTexture *stages[4];
+    const Nv2aCombiner *comb;
+} Nv2aVpBatch;
 
 typedef struct {
     /* flags: CLEAR_SURFACE bits (Z 0x1, stencil 0x2, colour 0xF0).
@@ -96,7 +196,38 @@ typedef struct {
                   uint32_t flags, uint32_t argb, uint32_t zstencil);
     void (*draw)(const Nv2aSurface *s, const Nv2aBatch *b);
     void (*flip)(void);
+    /* NV2A_BACKEND_* bits. Appended last: a back end whose initialiser stops
+     * at flip leaves it 0, which asks for nothing. */
+    uint32_t flags;
+    /* Only with NV2A_BACKEND_GPU_VERTEX_PROGRAMS: vertex-program batches go
+     * here instead of to draw(), untransformed. Leave NULL otherwise. */
+    void (*draw_vp)(const Nv2aSurface *s, const Nv2aVpBatch *b);
 } Nv2aBackend;
+
+/* Nv2aBackend.flags bits (0: the historical behaviour). */
+
+/* The back end clips triangles in homogeneous space, so a vertex-program or
+ * fixed-function triangle that reaches behind the eye is handed over whole,
+ * with the signed 1/w in Nv2aVertex.rhw (negative behind the eye), instead of
+ * being clipped to the near plane by the executor. A vertex with w == 0 still
+ * drops its triangle. The CPU rasteriser path is unchanged. */
+#define NV2A_BACKEND_CLIPS_HOMOGENEOUS 0x1u
+
+/* The back end runs vertex programs itself (draw_vp). The executor then skips
+ * its CPU interpreter for vertex-program batches and hands the raw program
+ * inputs over; Nv2aVpBatch carries the stage textures and combiner registers
+ * itself. Needs a loaded program and indices below 64 K; anything else takes
+ * the CPU route unchanged. */
+#define NV2A_BACKEND_GPU_VERTEX_PROGRAMS 0x2u
+
+/* The back end wants Nv2aBatch.ex / stages / comb. */
+#define NV2A_BACKEND_WANT_PIPELINE     0x4u
+
+/* With WANT_PIPELINE or GPU_VERTEX_PROGRAMS: stages whose texture is a cube
+ * map are handed over (Nv2aTexture.cube, face_stride) instead of left NULL.
+ * The CPU rasteriser samples them (CUBEMAP stage mode: the face the
+ * direction points at; other modes: face 0). */
+#define NV2A_BACKEND_CUBE_MAPS         0x8u
 
 /* Register (or, with NULL, remove) the back end. Call before the title starts
  * submitting work; the executor must also be enabled (RECOMP_PB_EXEC). */

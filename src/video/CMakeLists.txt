@@ -16,7 +16,9 @@ if(TARGET xbox_d3d8)
 endif()
 if(WIN32)
     # gpu_present.c: the framebuffer window's D3D11 presenter.
-    target_sources(xbox_video PRIVATE gpu_present.c)
+    # gpu_d3d11.c: the executor's D3D11 back end (RECOMP_GPU_BACKEND=d3d11),
+    # with its shader text from gpu_hlsl.c (portable: tests/gpu_hlsl).
+    target_sources(xbox_video PRIVATE gpu_present.c gpu_d3d11.c gpu_hlsl.c)
     target_link_libraries(xbox_video PUBLIC mfplat mfreadwrite mfuuid mf ole32
                           d3d11 dxgi dxguid d3dcompiler)
 else()

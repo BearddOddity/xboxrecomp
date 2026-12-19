@@ -270,6 +270,7 @@ typedef struct {
     uint32_t color;                     /* NV097 colour-format code      */
     uint32_t addr_u, addr_v;            /* wrap mode per axis            */
     uint32_t palette;                   /* guest address of the CLUT, P8 */
+    uint32_t palette_len;               /* CLUT entries, from SET_TEXTURE_PALETTE */
     uint32_t levels;                    /* mip levels, from FORMAT       */
     uint32_t filter;                    /* SET_TEXTURE_FILTER            */
     uint32_t border;                    /* SET_TEXTURE_BORDER_COLOR      */
@@ -418,6 +419,16 @@ static uint8_t  s_tex_set[(NV_TEX_LAST - NV_TEX_FIRST) / 4 + 1];
 static int tex_size_from_format(uint32_t fmt)
 {
     return d3d8_format_is_swizzled(fmt) || d3d8_format_dxt_block_bytes(fmt);
+}
+
+/* The row pitch a back end is handed: CONTROL1's, for a texel-addressed
+ * format only. The register keeps whatever the last linear texture on the
+ * stage wrote, and a swizzled or DXT texture bound after it ignores it here
+ * as the sampler does; handed on, it made a back end read the texture as one
+ * linear level, pitch x height bytes long. */
+static uint32_t tex_backend_pitch(const Texture *t)
+{
+    return tex_size_from_format(t->color) ? 0u : t->pitch;
 }
 
 static void tex_update_valid(Texture *t)
@@ -809,6 +820,30 @@ static int backend_draws(void)
     return s_backend && s_backend->draw;
 }
 
+/* The rectangle CLEAR_SURFACE fills, x0 .. x1 and y0 .. y1 exclusive: the
+ * clip; for a swizzled surface CLEAR_RECT instead when the title sent both
+ * halves, cut to the surface. The clear covers CLEAR_RECT, not the surface
+ * clip: SSX 3 clears its 128x128 shadow maps whole but draws them through a
+ * 124x124 clip, and samples them clamped -- the ring the clip leaves must be
+ * the clear colour, or everything outside a shadow is dark. */
+static void clear_rect(int swizzled, uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y1)
+{
+    *x0 = s_gpu.clip_x; *x1 = s_gpu.clip_x + s_gpu.clip_w;
+    *y0 = s_gpu.clip_y; *y1 = s_gpu.clip_y + s_gpu.clip_h;
+    if (!swizzled)
+        return;
+    if ((s_gpu.clear_rect_set & 3) == 3) {
+        *x0 = s_gpu.clear_rect_h & 0xFFFF; *x1 = (s_gpu.clear_rect_h >> 16) + 1;
+        *y0 = s_gpu.clear_rect_v & 0xFFFF; *y1 = (s_gpu.clear_rect_v >> 16) + 1;
+    }
+    {
+        uint32_t sw = 1u << ((s_gpu.format >> 16) & 0xF);
+        uint32_t sh = 1u << ((s_gpu.format >> 24) & 0xF);
+        if (*x1 > sw) *x1 = sw;
+        if (*y1 > sh) *y1 = sh;
+    }
+}
+
 static void current_surface(Nv2aSurface *out)
 {
     out->color_va        = dma_resolve(s_gpu.color_offset);
@@ -818,6 +853,11 @@ static void current_surface(Nv2aSurface *out)
     out->bytes_per_pixel = surface_bpp();
     out->aa_sx           = s_gpu.aa_sx > 1.5f ? 2 : 1;
     out->aa_sy           = s_gpu.aa_sy > 1.5f ? 2 : 1;
+    out->format          = s_gpu.format;
+    out->clip_x          = s_gpu.clip_x;
+    out->clip_y          = s_gpu.clip_y;
+    clear_rect(((s_gpu.format >> 8) & 0xF) == 2, &out->clear_x0, &out->clear_y0,
+               &out->clear_x1, &out->clear_y1);
 }
 
 /* Render state in the NV2A's own values, gathered from what the executor
@@ -868,7 +908,8 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out)
     s_gpu.texs[0].color  = tex->color;
     s_gpu.texs[0].addr_u = 3;
     s_gpu.texs[0].addr_v = 3;
-    s_gpu.texs[0].palette = 0;          /* ponytail: no palettised formats */
+    s_gpu.texs[0].palette = tex->palette;       /* 0 unless the caller passes a P8 palette */
+    s_gpu.texs[0].palette_len = tex->palette_len;
     s_gpu.texs[0].levels = 1;
     s_gpu.texs[0].filter = 0;
     s_gpu.texs[0].cube   = 0;
@@ -944,24 +985,12 @@ static void clear_surface(uint32_t param)
 
     surface_swizzle_update();
     if (s_swz_on) {
-        /* The clear covers CLEAR_RECT, not the surface clip: SSX 3 clears
-         * its 128x128 shadow maps whole but draws them through a 124x124
-         * clip, and samples them clamped -- the ring the clip leaves must be
-         * the clear colour, or everything outside a shadow is dark. */
         uint8_t *base = mem + s_gpu.color_base;
-        uint32_t sw = 1u << ((s_gpu.format >> 16) & 0xF);
-        uint32_t sh = 1u << ((s_gpu.format >> 24) & 0xF);
-        uint32_t x0 = s_gpu.clip_x, x1 = s_gpu.clip_x + s_gpu.clip_w;
-        uint32_t y0 = s_gpu.clip_y, y1 = s_gpu.clip_y + s_gpu.clip_h;
+        uint32_t x0, x1, y0, y1;
         uint16_t v16 = (uint16_t)(((s_gpu.clear_color >> 8) & 0xF800)
                                 | ((s_gpu.clear_color >> 5) & 0x07E0)
                                 | ((s_gpu.clear_color >> 3) & 0x001F));
-        if ((s_gpu.clear_rect_set & 3) == 3) {
-            x0 = s_gpu.clear_rect_h & 0xFFFF; x1 = (s_gpu.clear_rect_h >> 16) + 1;
-            y0 = s_gpu.clear_rect_v & 0xFFFF; y1 = (s_gpu.clear_rect_v >> 16) + 1;
-        }
-        if (x1 > sw) x1 = sw;
-        if (y1 > sh) y1 = sh;
+        clear_rect(1, &x0, &y0, &x1, &y1);
         for (y = y0; y < y1; y++)
             for (x = x0; x < x1; x++) {
                 size_t i = swizzle_deposit(x, s_swz_mx) | swizzle_deposit(y, s_swz_my);
@@ -2315,14 +2344,128 @@ static int s_xf_no_tex;
 static Nv2aVertex *s_bverts;     /* about 5.5 MB: allocated by the first vertex */
 static uint32_t   s_bcount;
 
+/* The pixel pipeline for a back end that sets NV2A_BACKEND_WANT_PIPELINE
+ * (Nv2aBatch.ex / stages / comb): per-vertex colours, fog and the four stages'
+ * texture coordinates, the four stages' textures, and the combiner registers.
+ * Nothing here is allocated or filled for any other back end. */
+static Nv2aVertexEx *s_bex;          /* parallel to s_bverts; allocated on first use */
+static Nv2aTexture   s_stage_tex[4];
+static int           s_stage_on[4];
+static Nv2aCombiner  s_comb;
+
+static float fog_factor(float d);    /* defined with the pixel loop below */
+
+static int backend_wants_pipeline(void)
+{
+    return s_backend && (s_backend->flags & NV2A_BACKEND_WANT_PIPELINE);
+}
+
+/* Draws, and clips behind the eye itself (see NV2A_BACKEND_CLIPS_HOMOGENEOUS). */
+static int backend_clips_homogeneous(void)
+{
+    return s_backend && s_backend->draw
+        && (s_backend->flags & NV2A_BACKEND_CLIPS_HOMOGENEOUS);
+}
+
 static Nv2aVertex *backend_slot(void)
 {
     if (!s_bverts
         && !(s_bverts = (Nv2aVertex *)calloc(NV_BACKEND_MAX_VERTS, sizeof *s_bverts)))
         return NULL;
+    if (backend_wants_pipeline() && !s_bex
+        && !(s_bex = (Nv2aVertexEx *)calloc(NV_BACKEND_MAX_VERTS, sizeof *s_bex)))
+        return NULL;
     if (s_bcount + 3 > NV_BACKEND_MAX_VERTS)
         return NULL;
     return &s_bverts[s_bcount];
+}
+
+static uint32_t tex_face_stride(const Texture *t);
+
+/* Texture stage i as the title programmed it. Off unless its shader stage
+ * takes a texture (not none, pass-through or clip plane; a cube map only to
+ * a back end that asks for them) and the texture is usable. */
+static int backend_stage_texture(int i, Nv2aTexture *o)
+{
+    const Texture *t = &s_gpu.texs[i];
+    uint32_t mode = (s_gpu.rc.stage_program >> (i * 5)) & 0x1F;
+
+    if (!mode || mode == 4 || mode == 5)
+        return 0;
+    if (t->cube && !(s_backend && (s_backend->flags & NV2A_BACKEND_CUBE_MAPS)))
+        return 0;
+    if (!t->offset || !t->width || !t->height
+        || !(tex_size_from_format(t->color) || t->pitch))
+        return 0;
+    o->offset = t->offset;
+    o->width  = t->width;
+    o->height = t->height;
+    o->pitch  = tex_backend_pitch(t);
+    o->color  = t->color;
+    o->addr_u = t->addr_u;
+    o->addr_v = t->addr_v;
+    o->levels = o->pitch ? 1 : t->levels;
+    o->filter = t->filter;
+    o->palette = t->palette;
+    o->palette_len = t->palette_len;
+    o->cube = t->cube ? 1u : 0u;
+    o->face_stride = t->cube ? tex_face_stride(t) : 0u;
+    return 1;
+}
+
+/* Decode the four stages once, before a batch's first vertex: a vertex's
+ * texture coordinates are normalised by its stage's texture. */
+static void backend_pipeline_sync(void)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        s_stage_on[i] = backend_stage_texture(i, &s_stage_tex[i]);
+}
+
+static void backend_ex_clamp(float d[4], const float s[4])
+{
+    int k;
+    for (k = 0; k < 4; k++)
+        d[k] = s[k] != s[k] ? 1.0f : s[k] < 0.0f ? 0.0f : s[k] > 1.0f ? 1.0f : s[k];
+}
+
+/* A linear texture is addressed in texels: normalise s and t and leave q, so
+ * s/q and t/q stay the same projection. */
+static void backend_ex_normalise(Nv2aVertexEx *x)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        if (s_stage_on[i] && !tex_size_from_format(s_stage_tex[i].color)) {
+            x->t[i][0] /= (float)s_stage_tex[i].width;
+            x->t[i][1] /= (float)s_stage_tex[i].height;
+        }
+}
+
+static void backend_ex_from_xf(const Nv2aVshOutput *v, Nv2aVertexEx *x)
+{
+    backend_ex_clamp(x->d0, v->d0);
+    backend_ex_clamp(x->d1, v->d1);
+    x->fog = fog_factor(v->fog[0]);
+    memcpy(x->t, v->tex, sizeof x->t);
+    backend_ex_normalise(x);
+}
+
+/* A pre-transformed vertex: the diffuse colour it carries, no specular, fog
+ * from the eye distance (1/rhw), and the texture-coordinate attributes. */
+static void backend_ex_from_screen(uint32_t index, float rhw, uint32_t diffuse,
+                                   Nv2aVertexEx *x)
+{
+    int i;
+    x->d0[0] = ((diffuse >> 16) & 0xFF) / 255.0f;
+    x->d0[1] = ((diffuse >>  8) & 0xFF) / 255.0f;
+    x->d0[2] = ( diffuse        & 0xFF) / 255.0f;
+    x->d0[3] = ((diffuse >> 24) & 0xFF) / 255.0f;
+    x->d1[0] = x->d1[1] = x->d1[2] = 0.0f;
+    x->d1[3] = 1.0f;
+    x->fog = fog_factor(rhw != 0.0f ? fabsf(1.0f / rhw) : INFINITY);
+    for (i = 0; i < 4; i++)
+        fetch_attr(&s_gpu.attr[9 + i], index, x->t[i]);
+    backend_ex_normalise(x);
 }
 
 static void backend_from_xf(const Nv2aVshOutput *v, Nv2aVertex *o)
@@ -2359,16 +2502,33 @@ static void backend_flush(int textured)
     batch.count = s_bcount;
     batch.texture = NULL;
     batch.state = &rs;
+    batch.ex = NULL;
+    batch.stages[0] = batch.stages[1] = batch.stages[2] = batch.stages[3] = NULL;
+    batch.comb = NULL;
+    if (s_bex && backend_wants_pipeline()) {
+        int i;
+        backend_pipeline_sync();
+        for (i = 0; i < 4; i++)
+            batch.stages[i] = s_stage_on[i] ? &s_stage_tex[i] : NULL;
+        s_comb = s_gpu.rc;
+        s_comb.fog_color = s_gpu.fog_color;
+        batch.comb = &s_comb;
+        batch.ex = s_bex;
+    }
     if (textured && s_gpu.texs[0].valid) {
         tex.offset = s_gpu.texs[0].offset;
         tex.width  = s_gpu.texs[0].width;
         tex.height = s_gpu.texs[0].height;
-        tex.pitch  = s_gpu.texs[0].pitch;
+        tex.pitch  = tex_backend_pitch(&s_gpu.texs[0]);
         tex.color  = s_gpu.texs[0].color;
         tex.addr_u = s_gpu.texs[0].addr_u;
         tex.addr_v = s_gpu.texs[0].addr_v;
-        tex.levels = s_gpu.texs[0].pitch ? 1 : s_gpu.texs[0].levels;
+        tex.levels = tex.pitch ? 1 : s_gpu.texs[0].levels;
         tex.filter = s_gpu.texs[0].filter;
+        tex.palette = s_gpu.texs[0].palette;
+        tex.palette_len = s_gpu.texs[0].palette_len;
+        tex.cube = 0;
+        tex.face_stride = 0;
         batch.texture = &tex;
     }
     s_backend->draw(&surf, &batch);
@@ -2407,6 +2567,8 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
 
         if (!o)
             return;
+        if (s_bex && !s_bcount)
+            backend_pipeline_sync();
         for (k = 0; k < 3; k++) {
             o[k].x = p[k][0];
             o[k].y = p[k][1];
@@ -2415,6 +2577,8 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
             o[k].diffuse = vertex_color(ix[k]);
             o[k].u = textured ? uv[k][0] : 0.0f;
             o[k].v = textured ? uv[k][1] : 0.0f;
+            if (s_bex)
+                backend_ex_from_screen(ix[k], o[k].rhw, o[k].diffuse, &s_bex[s_bcount + k]);
         }
         s_bcount += 3;
         return;
@@ -3436,7 +3600,14 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     T.zhi = fmaxf(a[2], fmaxf(b[2], c[2]));
     if (T.bpp != 4 && T.bpp != 2)
         return;
-    if (a[3] <= 0.0f || b[3] <= 0.0f || c[3] <= 0.0f) {
+    if (backend_clips_homogeneous()) {
+        /* The back end clips behind the eye itself: keep the signed w, drop
+         * only a vertex it cannot invert. */
+        if (fabsf(a[3]) <= 1e-6f || fabsf(b[3]) <= 1e-6f || fabsf(c[3]) <= 1e-6f) {
+            s_gpu.tris_behind++;
+            return;
+        }
+    } else if (a[3] <= 0.0f || b[3] <= 0.0f || c[3] <= 0.0f) {
         s_gpu.tris_behind++;
         return;
     }
@@ -3451,6 +3622,13 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
             backend_from_xf(va, &o[0]);
             backend_from_xf(vb, &o[1]);
             backend_from_xf(vc, &o[2]);
+            if (s_bex) {
+                if (!s_bcount)
+                    backend_pipeline_sync();
+                backend_ex_from_xf(va, &s_bex[s_bcount]);
+                backend_ex_from_xf(vb, &s_bex[s_bcount + 1]);
+                backend_ex_from_xf(vc, &s_bex[s_bcount + 2]);
+            }
             s_bcount += 3;
         }
         return;
@@ -3632,7 +3810,7 @@ static void raster_xf_clipped(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
                 inside = 0;
         }
     }
-    if (inside) {
+    if (inside || backend_clips_homogeneous()) {   /* a back end clips for itself */
         raster_xf_triangle(a, b, c);
         return;
     }
@@ -3933,6 +4111,227 @@ static void raster_batch_program(void)
         backend_flush(!s_xf_no_tex);
 }
 
+/* ── Vertex programs on the GPU ─────────────────────────────────────────
+ *
+ * With NV2A_BACKEND_GPU_VERTEX_PROGRAMS the back end runs the program itself,
+ * so none of the per-vertex CPU work above is needed for these batches: the
+ * executor expands the primitive into an indexed triangle list, gathers each
+ * distinct vertex's program inputs once (only the inputs the microcode
+ * reads), and passes the microcode and the constants along (Nv2aVpBatch in
+ * nv2a_backend.h). Anything it cannot express (no program loaded, vertex
+ * indices past 64 K) takes the CPU route unchanged. */
+typedef struct {
+    float *attrs;
+    uint32_t *idx;
+    uint32_t mask, floats, nv, ni;
+    int overflow;
+} GvpCtx;
+
+#define GVP_MAX_IDX (NV_MAX_INDICES * 3)
+static float    *s_gvp_attrs;                    /* allocated on first use */
+static uint32_t *s_gvp_idx;
+static uint32_t *s_gvp_slot_gen, *s_gvp_slot;
+static uint32_t  s_gvp_gen;
+
+static void gvp_add(GvpCtx *c, uint32_t index)
+{
+    if (index >= NV_MAX_INDICES) {
+        c->overflow = 1;
+        return;
+    }
+    if (s_gvp_slot_gen[index] != s_gvp_gen) {
+        float *dst = c->attrs + (size_t)c->nv * c->floats;
+        uint32_t a;
+        for (a = 0; a < NV_VERTEX_ATTRS; a++)
+            if (c->mask & (1u << a)) {
+                /* As transform_vertex reads them: an attribute with no
+                 * array is its current value (SET_VERTEX_DATA*). */
+                if (!s_gpu.attr[a].size)
+                    memcpy(dst, s_gpu.imm_attr[a], 4 * sizeof(float));
+                else
+                    fetch_attr(&s_gpu.attr[a], index, dst);
+                dst += 4;
+            }
+        s_gvp_slot_gen[index] = s_gvp_gen;
+        s_gvp_slot[index] = c->nv++;
+    }
+    c->idx[c->ni++] = s_gvp_slot[index];
+}
+
+static void gvp_tri(GvpCtx *c, uint32_t i0, uint32_t i1, uint32_t i2)
+{
+    if (c->ni + 3 > GVP_MAX_IDX) {
+        c->overflow = 1;
+        return;
+    }
+    gvp_add(c, i0);
+    gvp_add(c, i1);
+    gvp_add(c, i2);
+}
+
+/* The batch's primitive as triangles, in the order the CPU route draws them. */
+static void gvp_expand(GvpCtx *c)
+{
+    const uint32_t *ix = s_gpu.idx;
+    uint32_t i, n = s_gpu.idx_count;
+
+    switch (s_gpu.prim) {
+    case NV_PRIM_TRIANGLES:
+        for (i = 0; i + 2 < n; i += 3)
+            gvp_tri(c, ix[i], ix[i + 1], ix[i + 2]);
+        break;
+    case NV_PRIM_TRIANGLE_STRIP:
+        for (i = 0; i + 2 < n; i++) {
+            if ((i & 1) && strip_alt_winding())
+                gvp_tri(c, ix[i + 1], ix[i], ix[i + 2]);
+            else
+                gvp_tri(c, ix[i], ix[i + 1], ix[i + 2]);
+        }
+        break;
+    case NV_PRIM_TRIANGLE_FAN:
+    case NV_PRIM_POLYGON:
+        for (i = 1; i + 1 < n; i++)
+            gvp_tri(c, ix[0], ix[i], ix[i + 1]);
+        break;
+    case NV_PRIM_QUADS:
+        for (i = 0; i + 3 < n; i += 4) {
+            gvp_tri(c, ix[i], ix[i + 1], ix[i + 2]);
+            gvp_tri(c, ix[i], ix[i + 2], ix[i + 3]);
+        }
+        break;
+    case NV_PRIM_QUAD_STRIP:
+        for (i = 0; i + 3 < n; i += 2) {
+            gvp_tri(c, ix[i], ix[i + 1], ix[i + 3]);
+            gvp_tri(c, ix[i], ix[i + 3], ix[i + 2]);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* Length of the program in slots (through the FINAL instruction; 0 if there
+ * is none) and which inputs v[i] it reads. Each instruction has one
+ * input-register field, shared by whichever of its sources select "input". */
+static uint32_t gvp_scan(uint32_t *mask)
+{
+    const uint32_t (*prog)[4] = nv2a_vsh_program_slots();
+    uint32_t pc, len = 0, m = 0;
+
+    for (pc = nv2a_vsh_start_slot(); pc < NV2A_VSH_SLOTS; pc++) {
+        const uint32_t *t = prog[pc];
+        /* source A, B, C mux == 2 (input); register field in dword 1 bits 9-12 */
+        if (((t[2] >> 26) & 3u) == 2 || ((t[2] >> 11) & 3u) == 2 || ((t[3] >> 28) & 3u) == 2)
+            m |= 1u << ((t[1] >> 9) & 0xFu);
+        len++;
+        if (t[3] & 1)
+            break;
+        if (pc + 1 == NV2A_VSH_SLOTS)
+            return 0;                             /* no FINAL: nothing to run */
+    }
+    *mask = m;
+    return len;
+}
+
+static uint32_t gvp_hash(const void *p, size_t bytes)
+{
+    const uint32_t *w = (const uint32_t *)p;
+    uint32_t h = 2166136261u;
+    size_t i;
+
+    for (i = 0; i < bytes / 4; i++)
+        h = (h ^ w[i]) * 16777619u;
+    return h ? h : 1u;
+}
+
+static int backend_batch_gpu_vp(void)
+{
+    Nv2aSurface surf;
+    Nv2aRenderState rs;
+    Nv2aVpBatch vb;
+    GvpCtx c;
+    uint32_t len, mask = 0, k;
+
+    if (!s_gvp_attrs) {
+        s_gvp_attrs = (float *)malloc((size_t)NV_MAX_INDICES * NV_VERTEX_ATTRS * 4 * sizeof(float));
+        s_gvp_idx = (uint32_t *)malloc(GVP_MAX_IDX * sizeof(uint32_t));
+        s_gvp_slot_gen = (uint32_t *)calloc(NV_MAX_INDICES, sizeof(uint32_t));
+        s_gvp_slot = (uint32_t *)calloc(NV_MAX_INDICES, sizeof(uint32_t));
+        if (!s_gvp_attrs || !s_gvp_idx || !s_gvp_slot_gen || !s_gvp_slot) {
+            free(s_gvp_attrs); free(s_gvp_idx); free(s_gvp_slot_gen); free(s_gvp_slot);
+            s_gvp_attrs = NULL; s_gvp_idx = s_gvp_slot_gen = s_gvp_slot = NULL;
+            return 0;
+        }
+    }
+    len = gvp_scan(&mask);
+    if (!len)
+        return 0;
+    memset(&c, 0, sizeof c);
+    c.attrs = s_gvp_attrs;
+    c.idx = s_gvp_idx;
+    c.mask = mask;
+    for (k = 0; k < NV_VERTEX_ATTRS; k++)
+        c.floats += (mask >> k & 1u) ? 4u : 0u;
+    if (++s_gvp_gen == 0) {
+        memset(s_gvp_slot_gen, 0, NV_MAX_INDICES * sizeof(uint32_t));
+        s_gvp_gen = 1;
+    }
+    gvp_expand(&c);
+    if (c.overflow)
+        return 0;                                 /* the CPU route handles it */
+    if (!c.ni)
+        return 1;                                 /* nothing to draw is still handled */
+
+    backend_pipeline_sync();
+    s_comb = s_gpu.rc;
+    s_comb.fog_color = s_gpu.fog_color;
+    current_surface(&surf);
+    current_render_state(&rs);
+    memset(&vb, 0, sizeof vb);
+    vb.vertex_count = c.nv;
+    vb.attrs = c.attrs;
+    vb.index_count = c.ni;
+    vb.indices = c.idx;
+    vb.attr_mask = mask;
+    vb.program_len = len;
+    vb.program = (const uint32_t (*)[4])&nv2a_vsh_program_slots()[nv2a_vsh_start_slot()];
+    vb.program_gen = gvp_hash(vb.program, (size_t)len * 16u);
+    vb.constants = nv2a_vsh_constants();
+    vb.constants_gen = gvp_hash(vb.constants, sizeof(float) * 4u * NV2A_VSH_CONSTANTS);
+    vb.aa_sx = s_gpu.aa_sx;
+    vb.aa_sy = s_gpu.aa_sy;
+    vb.specular_on = 1;                           /* the CPU path uses oD1 as the program writes it */
+    vb.fog_enable = s_gpu.fog_enable;
+    vb.fog_mode = s_gpu.fog_mode;
+    vb.fog_p0 = s_gpu.fog_param[0];
+    vb.fog_p1 = s_gpu.fog_param[1];
+    for (k = 0; k < 4; k++) {
+        vb.tex_scale[k][0] = vb.tex_scale[k][1] = 1.0f;
+        if (s_stage_on[k] && !tex_size_from_format(s_stage_tex[k].color)) {
+            vb.tex_scale[k][0] = 1.0f / (float)s_stage_tex[k].width;
+            vb.tex_scale[k][1] = 1.0f / (float)s_stage_tex[k].height;
+        }
+        vb.stages[k] = s_stage_on[k] ? &s_stage_tex[k] : NULL;
+    }
+    vb.state = &rs;
+    vb.comb = &s_comb;
+    s_gpu.batches_program++;
+    s_gpu.verts_program += c.nv;
+    if (s_gpu.texs[0].valid)
+        note_texture_use();
+    s_backend->draw_vp(&surf, &vb);
+    s_gpu.tris_drawn += c.ni / 3;
+    note_drawn();
+    return 1;
+}
+
+static int gpu_vp_wanted(void)
+{
+    return s_backend && s_backend->draw_vp
+        && (s_backend->flags & NV2A_BACKEND_GPU_VERTEX_PROGRAMS)
+        && batch_uses_program();
+}
+
 static void raster_batch(void)
 {
     uint32_t i;
@@ -3940,6 +4339,8 @@ static void raster_batch(void)
     int textured = 0;
 
     if (s_gpu.idx_count < 3)
+        return;
+    if (gpu_vp_wanted() && backend_batch_gpu_vp())
         return;
     if (batch_uses_program() || batch_is_ffp()) {
         xf_reuse_begin();
@@ -4508,6 +4909,7 @@ static void tex_stage_method(uint32_t method, uint32_t param)
     case NV097_SET_TEXTURE_PALETTE:
         /* The low six bits carry the DMA context and the entry count. */
         t->palette = dma_resolve(param & ~0x3Fu);
+        t->palette_len = 256u >> ((param >> 2) & 3);
         break;
     case NV097_SET_TEXTURE_ADDRESS:
         /* Four bits per axis: 1 wrap, 2 mirror, 3 clamp-to-edge, 4 border
@@ -4926,6 +5328,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         s_gpu.rc_seen = 1;
         break;
     case 0x1E70: s_gpu.rc.stage_program = param; break;
+    case 0x1E78: s_gpu.rc.other_stage_input = param; break;   /* SHADER_OTHER_STAGE_INPUT */
     case 0x17F8: s_gpu.clip_plane_mode = param; break;
 
     /* Alpha test and fog. */

@@ -39,6 +39,7 @@
  * them. */
 #include "keyboard.h"   /* src/input */
 #include "gpu_present.h"
+#include "gpu_d3d11.h"
 #include "recomp_exit_hook.h"   /* src/platform */
 #include <stdbool.h>
 #include "pvideo_scanout.h"
@@ -714,6 +715,10 @@ void xbox_FramebufferWindowStart(void)
 {
     HANDLE th;
 
+    /* RECOMP_GPU_BACKEND=d3d11: the host GPU draws from here on. This is the
+     * first call that knows the title is about to draw (its display mode or
+     * its first clear), and it is idempotent. */
+    gpu_d3d11_backend_start();
     if (!getenv("RECOMP_FB_WINDOW"))
         return;
     if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)

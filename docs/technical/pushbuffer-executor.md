@@ -250,7 +250,9 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 `nv2a_backend.h` is the interface. A game project registers `clear`, `draw` and
 `flip`, and receives:
 
-- the colour surface and its anti-aliasing factor;
+- the colour surface, its anti-aliasing factor and its `SET_SURFACE_FORMAT`
+  word (swizzled or not, Z16 or Z24S8), the clip rectangle (origin and size)
+  and the rectangle a clear fills, as the CPU rasteriser fills it;
 - triangle lists in surface pixels, **already clipped at the near plane** by the
   executor, with per-vertex colour, `1/w`, and texel-space UVs — whichever path
   produced them (program, fixed-function or pre-transformed);
@@ -275,15 +277,74 @@ of the code here:
 - **Stencil.** A title can mark pixels with a stencil-writing mesh and then draw
   a full-screen quad that only the marked pixels pass. A back end that ignores
   `stencil_*` draws that quad over the whole surface.
+- **Scissor to the clip.** The CPU rasteriser draws nothing outside
+  `clip_x`, `clip_y`, `width`, `height`. A title can narrow the clip to a
+  window of a bigger surface and draw text that runs past it, counting on the
+  clip to cut it off.
 - **Cull from projected positions.** D3D11 decides facing after clipping, so a
   triangle that reaches behind the eye keeps its true winding; the NV2A decides
   from the projected, mirrored one. Decide culling per triangle from the
   projected screen positions and draw with the rasteriser's culling off.
 
-Not passed on yet: the register-combiner state, and texture stages 1–3 (a back
-end sees stage 0 and the diffuse colour), so effects that need a second stage
-or a combiner program only appear on the CPU rasteriser. Extend `Nv2aBatch`
-when it matters rather than adding callbacks.
+By default a back end sees stage 0 and the diffuse colour. `Nv2aBackend.flags`
+asks for more, and the executor builds the extra data only for a back end that
+sets the bit, so every other path is unchanged:
+
+| Flag | The back end gets |
+|---|---|
+| `NV2A_BACKEND_WANT_PIPELINE` | `Nv2aBatch.ex` (per vertex: both colours, the fog factor, the four stages' coordinates, texel-addressed ones already divided by the texture size), `stages[4]` (each stage's texture, `NULL` when its shader stage takes none) and `comb` (the combiner registers plus the fog colour and `SHADER_OTHER_STAGE_INPUT`): what it needs to run the NV2A's pixel pipeline itself. |
+| `NV2A_BACKEND_CLIPS_HOMOGENEOUS` | triangles that reach behind the eye whole, with the signed `1/w` in `rhw` (negative behind the eye), instead of cut at the near plane. A vertex with w = 0 still drops its triangle. |
+| `NV2A_BACKEND_GPU_VERTEX_PROGRAMS` | vertex-program batches untransformed, through `draw_vp` (`Nv2aVpBatch`): the distinct vertices' program inputs (only the inputs the program reads; an input with no array at its current value), an indexed triangle list in the order the CPU route draws (so `RECOMP_STRIP_ALT_WINDING` applies to both), the microcode up to its FINAL instruction, the 192 constants, the fog registers, the stage textures and the combiners. A batch with no program loaded or with indices past 64 K takes the CPU route. |
+| `NV2A_BACKEND_CUBE_MAPS` | cube-map stages (`Nv2aTexture.cube`, `face_stride`: the six faces, each with its levels, that many bytes apart) instead of the stage left off. Coordinates of a cube stage are the direction, not normalised. |
+
+P8 textures carry their palette (`Nv2aTexture.palette`, `palette_len`), and
+`nv2a_backend_decode_texture` reads it. `d3d8_mip_level` (`d3d8_swizzle.h`)
+gives a swizzled or DXT texture's mip level offsets for a back end that uploads
+the levels. `Nv2aTexture.pitch` is set for a texel-addressed (linear) texture
+only: `SET_TEXTURE_CONTROL1` keeps the last linear texture's pitch, and a
+swizzled or DXT texture bound after it arrives with pitch 0 and its mip
+levels, as the CPU sampler reads it. `tests/nv2a_backend_pipeline` checks each
+of these. Extend
+`Nv2aBatch` when more is needed rather than adding callbacks.
+
+### The Direct3D 11 back end (`RECOMP_GPU_BACKEND=d3d11`)
+
+`src/video/gpu_d3d11.c` is a back end in this tree, Windows only and off unless
+`RECOMP_GPU_BACKEND=d3d11` is set. It registers when the title first sets a
+display mode or clears (`xbox_FramebufferWindowStart`), asks for all three
+flags above and draws on the host GPU (WARP, the software device, when there
+is no hardware one). If no device can be made, or the device is lost later,
+the CPU rasteriser draws as before.
+
+- **Shaders** come from `gpu_hlsl.c`: one shader interprets the register
+  combiners (`nv2a_combiner.c`'s rules, with the executor's stage fetch), and
+  each vertex program becomes its own vertex shader, cached by its microcode.
+  `tests/gpu_hlsl` runs the program decode and arithmetic against
+  `nv2a_vsh_run` on random programs and, when `glslangValidator` is found,
+  compiles every entry point.
+- **Surfaces** stay on the GPU, one render target per address and shape, so
+  a title reusing one block of memory for targets of several sizes keeps
+  them all. The one the window will show (the executor's drawn surface) is
+  read back into guest memory before the window copies it, so the window,
+  frame dumps and the overlay path see the same bytes as with the CPU
+  rasteriser. A texture inside a target, in its layout, samples the target
+  (a part of a linear one through a coordinate scale and offset); one that
+  reads it in another layout reads it back first. A surface the title's CPU
+  wrote is uploaded again before it is drawn on.
+- **Textures:** DXT goes up compressed (BC1-3), 32-bit formats are copied,
+  the rest decoded by `nv2a_backend_decode_texture`, with every mip level the
+  title stored. Cube faces the title drew as targets are copied in on the GPU.
+- **Matches the CPU route:** drawing cut at the clip rectangle, clears over
+  the same rectangle, window z compared as it is, depth written whenever the
+  depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING` is on, alpha
+  test on 8-bit values, a stage with no texture reads (1,1,1,1).
+- **Not done yet:** polygon offset, clip-plane and dot-product stage modes
+  (they read zero, as on the CPU route), shadow-map depth compares. A vertex
+  program that writes constants sees only its own vertex's writes.
+- **Its 5 s lines** say what it drew, why targets were read back or uploaded,
+  which textures were re-made most, and the milliseconds spent decoding,
+  reading back, uploading and hashing: where to look when a title runs
+  slower on the GPU than on the CPU.
 
 ## Switches
 

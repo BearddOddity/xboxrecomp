@@ -1,0 +1,659 @@
+/*
+ * gpu_hlsl.c -- HLSL for the D3D11 render back end. See gpu_hlsl.h.
+ *
+ * Vertex programs. The decode is nv2a_vsh_interp.c's, field for field (its
+ * table at the top of that file): a source mux of 1 reads a temp (13-15 read
+ * R0), 2 an input, 3 or 0 a constant, c + a0.x when relative and c[0] when
+ * that leaves 0-191; temp 12 is oPos; with both units busy the ILU writes R1;
+ * both units read before either writes; ARL writes only a0.x. Arithmetic is
+ * run_mac() and run_ilu(): RCP of 0 is +infinity, RCC keeps its result's
+ * size within 5.42101e-20 .. 1.884467e19, LOG of 0 is -infinity, and a MAC op
+ * that computes nothing (ARL, 14, 15) passes A through to an output write.
+ *
+ * The one difference is c[] writes. The CPU interpreter writes the live
+ * constants when the title enabled it (SET_TRANSFORM_PROGRAM_CXT_WRITE_EN),
+ * so a vertex sees what the vertices before it wrote. A shader runs vertices
+ * side by side, so it writes a private copy and a vertex sees only its own
+ * writes.
+ *
+ * The pixel pipeline is nv2a_combiner.c (eval_generic) and the executor's
+ * stage fetch (rc_stage_fetch): stage modes none (0,0,0,1), 2D/3D projective
+ * (s/q, t/q; q = 0 reads as 1), cube map (the face the direction points
+ * at; without a cube texture s, t), pass-through (the clamped coordinate);
+ * a stage with no texture reads
+ * (1,1,1,1) as a failed fetch does, and the modes the CPU path reads as zero
+ * (clip plane, bump, dot product) read zero here too.
+ */
+#include "gpu_hlsl.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- decode ------------------------------------------------------------- */
+
+static uint32_t fld(const uint32_t *w, int dw, int lo, int n)
+{
+    return (w[dw] >> lo) & ((1u << n) - 1u);
+}
+
+static void dec_src(const uint32_t *ins, int which, GpuVpSrc *d)
+{
+    uint32_t swz, reg, mux;
+
+    if (which == 0) {
+        d->neg = (uint8_t)fld(ins, 1, 8, 1);  swz = fld(ins, 1, 0, 8);
+        mux = fld(ins, 2, 26, 2);              reg = fld(ins, 2, 28, 4);
+    } else if (which == 1) {
+        d->neg = (uint8_t)fld(ins, 2, 25, 1); swz = fld(ins, 2, 17, 8);
+        mux = fld(ins, 2, 11, 2);              reg = fld(ins, 2, 13, 4);
+    } else {
+        d->neg = (uint8_t)fld(ins, 2, 10, 1); swz = fld(ins, 2, 2, 8);
+        mux = fld(ins, 3, 28, 2);
+        reg = (fld(ins, 2, 0, 2) << 2) | fld(ins, 3, 30, 2);
+    }
+    d->sw[0] = (uint8_t)((swz >> 6) & 3);
+    d->sw[1] = (uint8_t)((swz >> 4) & 3);
+    d->sw[2] = (uint8_t)((swz >> 2) & 3);
+    d->sw[3] = (uint8_t)(swz & 3);
+    d->c = (uint8_t)fld(ins, 1, 13, 8);
+    d->rel = (uint8_t)fld(ins, 3, 1, 1);
+    d->idx = 0;
+    if (mux == 1) {
+        d->mux = GPU_VP_TEMP;
+        d->idx = (uint8_t)(reg <= 12 ? reg : 0);
+    } else if (mux == 2) {
+        d->mux = GPU_VP_INPUT;
+        d->idx = (uint8_t)fld(ins, 1, 9, 4);
+    } else {
+        d->mux = GPU_VP_CONST;
+    }
+}
+
+uint32_t gpu_vp_decode(const uint32_t (*prog)[4], uint32_t len, GpuVpIns *out)
+{
+    uint32_t s;
+
+    if (len > GPU_VP_SLOTS)
+        len = GPU_VP_SLOTS;
+    for (s = 0; s < len; s++) {
+        const uint32_t *w = prog[s];
+        GpuVpIns *d = &out[s];
+        uint32_t tdst = fld(w, 3, 20, 4), it, omask, oaddr;
+        int k;
+
+        memset(d, 0, sizeof *d);
+        d->mac = (uint8_t)fld(w, 1, 21, 4);
+        d->ilu = (uint8_t)fld(w, 1, 25, 3);
+        it = d->mac ? 1u : tdst;
+        d->mac_dst = (uint8_t)(tdst <= 12 ? tdst : GPU_VP_NO_DST);
+        d->ilu_dst = (uint8_t)(it <= 12 ? it : GPU_VP_NO_DST);
+        d->mac_mask = (uint8_t)((d->mac && d->mac != 13) ? fld(w, 3, 24, 4) : 0);
+        d->ilu_mask = (uint8_t)(d->ilu ? fld(w, 3, 16, 4) : 0);
+        omask = fld(w, 3, 12, 4);
+        oaddr = fld(w, 3, 3, 8);
+        d->out_mask = (uint8_t)omask;
+        d->out_addr = (uint8_t)oaddr;
+        d->out_from_ilu = (uint8_t)fld(w, 3, 2, 1);
+        if (!omask)
+            d->out_kind = GPU_VP_OUT_NONE;
+        else if (!fld(w, 3, 11, 1))
+            d->out_kind = oaddr < 192 ? GPU_VP_OUT_CONST : GPU_VP_OUT_NONE;
+        else if (oaddr == 0)
+            d->out_kind = GPU_VP_OUT_OPOS;
+        else
+            d->out_kind = oaddr < 13 ? GPU_VP_OUT_REG : GPU_VP_OUT_NONE;
+        if (d->mac)
+            d->reads |= 1;
+        if (d->mac == 2 || (d->mac >= 4 && d->mac <= 12))
+            d->reads |= 2;
+        if (d->mac == 3 || d->mac == 4 || d->ilu)
+            d->reads |= 4;
+        for (k = 0; k < 3; k++)
+            dec_src(w, k, &d->src[k]);
+        if (fld(w, 3, 0, 1))
+            return s + 1;
+    }
+    return 0;
+}
+
+int gpu_vp_writes_constants(const GpuVpIns *ins, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        if (ins[i].out_kind == GPU_VP_OUT_CONST)
+            return 1;
+    return 0;
+}
+
+/* ---- the same rules in C ------------------------------------------------- */
+
+static void ev_read(const GpuVpSrc *s, const float in[16][4], float c[192][4],
+                    float r[13][4], int a0, float out[4])
+{
+    const float *p;
+    int k;
+
+    if (s->mux == GPU_VP_TEMP)
+        p = r[s->idx];
+    else if (s->mux == GPU_VP_INPUT)
+        p = in[s->idx];
+    else {
+        int ci = (int)s->c + (s->rel ? a0 : 0);
+        if (ci < 0 || ci >= 192)
+            ci = 0;
+        p = c[ci];
+    }
+    for (k = 0; k < 4; k++)
+        out[k] = s->neg ? -p[s->sw[k]] : p[s->sw[k]];
+}
+
+static void ev_write(float *d, const float s[4], uint32_t mask)
+{
+    if (mask & 8) d[0] = s[0];
+    if (mask & 4) d[1] = s[1];
+    if (mask & 2) d[2] = s[2];
+    if (mask & 1) d[3] = s[3];
+}
+
+static void splat(float r[4], float f) { r[0] = r[1] = r[2] = r[3] = f; }
+
+static float rcc(float x)
+{
+    float f = 1.0f / x, a = fabsf(f);
+    if (a < 5.42101e-20f) a = 5.42101e-20f;
+    if (a > 1.884467e19f) a = 1.884467e19f;
+    return f < 0.0f ? -a : a;
+}
+
+static float pow_c(float b, float e)
+{
+    return powf(b, e);
+}
+
+void gpu_vp_eval(const GpuVpIns *ins, uint32_t n, const float in[16][4],
+                 const float c0[192][4], float opos[4], float o[13][4])
+{
+    static float c[192][4];
+    float r[13][4];
+    int a0 = 0;
+    uint32_t i;
+    int k;
+
+    memcpy(c, c0, sizeof c);
+    memset(r, 0, sizeof r);
+    r[12][3] = 1.0f;
+    memset(o, 0, 13 * sizeof o[0]);
+    o[3][3] = o[4][3] = 1.0f;
+    o[9][3] = o[10][3] = o[11][3] = o[12][3] = 1.0f;
+
+    for (i = 0; i < n; i++) {
+        const GpuVpIns *d = &ins[i];
+        float A[4] = {0, 0, 0, 0}, B[4] = {0, 0, 0, 0}, C[4] = {0, 0, 0, 0};
+        float m[4] = {0, 0, 0, 0}, l[4] = {0, 0, 0, 0};
+
+        if (d->reads & 1) ev_read(&d->src[0], in, c, r, a0, A);
+        if (d->reads & 2) ev_read(&d->src[1], in, c, r, a0, B);
+        if (d->reads & 4) ev_read(&d->src[2], in, c, r, a0, C);
+        switch (d->mac) {
+        case 0: break;
+        case 2: for (k = 0; k < 4; k++) m[k] = A[k] * B[k]; break;
+        case 3: for (k = 0; k < 4; k++) m[k] = A[k] + C[k]; break;
+        case 4: for (k = 0; k < 4; k++) m[k] = A[k] * B[k] + C[k]; break;
+        case 5: splat(m, A[0] * B[0] + A[1] * B[1] + A[2] * B[2]); break;
+        case 6: splat(m, A[0] * B[0] + A[1] * B[1] + A[2] * B[2] + B[3]); break;
+        case 7: splat(m, A[0] * B[0] + A[1] * B[1] + A[2] * B[2] + A[3] * B[3]); break;
+        case 8: m[0] = 1.0f; m[1] = A[1] * B[1]; m[2] = A[2]; m[3] = B[3]; break;
+        case 9: for (k = 0; k < 4; k++) m[k] = A[k] < B[k] ? A[k] : B[k]; break;
+        case 10: for (k = 0; k < 4; k++) m[k] = A[k] >= B[k] ? A[k] : B[k]; break;
+        case 11: for (k = 0; k < 4; k++) m[k] = A[k] < B[k] ? 1.0f : 0.0f; break;
+        case 12: for (k = 0; k < 4; k++) m[k] = A[k] >= B[k] ? 1.0f : 0.0f; break;
+        case 13: memcpy(m, A, sizeof m); a0 = (int)floorf(A[0] + 0.001f); break;
+        default: memcpy(m, A, sizeof m); break;            /* mov, 14, 15 */
+        }
+        switch (d->ilu) {
+        case 0: break;
+        case 2: splat(l, C[0] == 0.0f ? INFINITY : 1.0f / C[0]); break;
+        case 3: splat(l, rcc(C[0])); break;
+        case 4: splat(l, 1.0f / sqrtf(fabsf(C[0]))); break;
+        case 5: { float f = floorf(C[0]);
+                  l[0] = exp2f(f); l[1] = C[0] - f; l[2] = exp2f(C[0]); l[3] = 1.0f; break; }
+        case 6: { float ax = fabsf(C[0]);
+                  if (ax == 0.0f) { l[0] = l[2] = -INFINITY; l[1] = 1.0f; }
+                  else { float e = floorf(log2f(ax));
+                         l[0] = e; l[1] = ax / exp2f(e); l[2] = log2f(ax); }
+                  l[3] = 1.0f; break; }
+        case 7: { float nl = C[0] > 0.0f ? C[0] : 0.0f, nh = C[1] > 0.0f ? C[1] : 0.0f;
+                  float p = C[3] < -127.9961f ? -127.9961f : (C[3] > 127.9961f ? 127.9961f : C[3]);
+                  l[0] = 1.0f; l[1] = nl; l[2] = C[0] > 0.0f ? pow_c(nh, p) : 0.0f; l[3] = 1.0f;
+                  break; }
+        default: memcpy(l, C, sizeof l); break;            /* mov */
+        }
+        if (d->mac_mask && d->mac_dst != GPU_VP_NO_DST)
+            ev_write(r[d->mac_dst], m, d->mac_mask);
+        if (d->ilu_mask && d->ilu_dst != GPU_VP_NO_DST)
+            ev_write(r[d->ilu_dst], l, d->ilu_mask);
+        if (d->out_kind != GPU_VP_OUT_NONE) {
+            const float *src = d->out_from_ilu ? l : m;
+            if (d->out_kind == GPU_VP_OUT_CONST)
+                ev_write(c[d->out_addr], src, d->out_mask);
+            else if (d->out_kind == GPU_VP_OUT_OPOS)
+                ev_write(r[12], src, d->out_mask);
+            else
+                ev_write(o[d->out_addr], src, d->out_mask);
+        }
+    }
+    memcpy(opos, r[12], 4 * sizeof(float));
+}
+
+/* ---- HLSL text ------------------------------------------------------------ */
+
+typedef struct { char *p; size_t n, cap; int bad; } Buf;
+
+static void put(Buf *b, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    if (b->bad)
+        return;
+    for (;;) {
+        va_start(ap, fmt);
+        n = b->cap > b->n ? vsnprintf(b->p + b->n, b->cap - b->n, fmt, ap) : -1;
+        va_end(ap);
+        if (n >= 0 && (size_t)n < b->cap - b->n) {
+            b->n += (size_t)n;
+            return;
+        }
+        {
+            size_t cap = b->cap ? b->cap * 2 : 16384;
+            char *p = (char *)realloc(b->p, cap);
+            if (!p) {
+                b->bad = 1;
+                return;
+            }
+            b->p = p;
+            b->cap = cap;
+        }
+    }
+}
+
+static const char k_comp[4] = { 'x', 'y', 'z', 'w' };
+
+static const char *mask_str(uint32_t m, char out[6])
+{
+    int i, n = 0;
+    out[n++] = '.';
+    for (i = 0; i < 4; i++)
+        if (m & (8u >> i))
+            out[n++] = k_comp[i];
+    out[n] = 0;
+    return out;
+}
+
+static void src_str(char *out, size_t cap, const GpuVpSrc *s, const char *cb)
+{
+    char base[96];
+
+    if (s->mux == GPU_VP_TEMP)
+        snprintf(base, sizeof base, "r[%u]", s->idx);
+    else if (s->mux == GPU_VP_INPUT)
+        snprintf(base, sizeof base, "v%u", s->idx);
+    else if (s->rel)
+        snprintf(base, sizeof base, "%s[((uint)(%u + ar) < 192u) ? %u + ar : 0]",
+                 cb, s->c, s->c);
+    else
+        snprintf(base, sizeof base, "%s[%u]", cb, s->c < 192 ? s->c : 0);
+    snprintf(out, cap, "%s%s.%c%c%c%c", s->neg ? "-" : "", base,
+             k_comp[s->sw[0]], k_comp[s->sw[1]], k_comp[s->sw[2]], k_comp[s->sw[3]]);
+}
+
+/* The shared text: constant buffers, interpolants, the fog unit, the
+ * clip-space position from a surface position, and the pixel pipeline. */
+static const char k_pipeline[] =
+"cbuffer Draw : register(b0) {\n"
+"  float4 scr;    /* surface width, height (real pixels), 1/16777215 */\n"
+"  float4 zclip;  /* SET_CLIP_MIN, SET_CLIP_MAX (window z), near w, on */\n"
+"  float4 aa;     /* anti-aliasing scale x, y; specular on; fog on */\n"
+"  float4 fogp;   /* fog mode, p0, p1 */\n"
+"  float4 ts01;   /* texture scale: stage 0 s t, stage 1 s t */\n"
+"  float4 ts23;\n"
+"  uint4  cull;   /* 0 none, 1 drop front, 2 drop back, 3 all; front is CCW */\n"
+"  uint4  atest;  /* on, function, reference */\n"
+"};\n"
+"cbuffer Comb : register(b1) {\n"
+"  uint4  cw[8];  /* colour ICW, colour OCW, alpha ICW, alpha OCW */\n"
+"  float4 k0[9];\n"
+"  float4 k1[9];\n"
+"  uint4  misc;   /* control, final0, final1, stage program */\n"
+"  float4 fogc;\n"
+"  uint4  texon;  /* per stage: 1 texture, 2 alpha reads 1, 4 cube map */\n"
+"  float4 fill;\n"
+"  float4 uvx[4]; /* per stage: scale s t, offset s t (a part of a render target) */\n"
+"  float4 qz;     /* vs_quad's window z (0..1) */\n"
+"};\n"
+"struct VOut {\n"
+"  float4 pos : SV_Position;\n"
+"  float4 d0 : COLOR0;\n"
+"  float4 d1 : COLOR1;\n"
+"  float4 t0 : TEXCOORD0;\n"
+"  float4 t1 : TEXCOORD1;\n"
+"  float4 t2 : TEXCOORD2;\n"
+"  float4 t3 : TEXCOORD3;\n"
+"  float4 fog : TEXCOORD4;\n"
+"  float4 sp : TEXCOORD5;\n"
+"  float4 clip : SV_ClipDistance0;\n"
+"};\n"
+/* The executor's fog_factor(): fog off reads 1; an infinite distance is no
+ * fog in LINEAR and EXP and full fog in the others. */
+"float fog_factor(float d) {\n"
+"  uint mode = (uint)fogp.x;\n"
+"  float f;\n"
+"  if (aa.w == 0) return 1;\n"
+"  if (isinf(d)) return (mode == 0x801 || mode == 0x802 || mode == 0x803) ? 0 : 1;\n"
+"  if (mode == 0x800 || mode == 0x802) f = fogp.y + exp2(d * fogp.z * 16.0) - 1.5;\n"
+"  else if (mode == 0x801 || mode == 0x803) f = fogp.y + exp2(-d * d * fogp.z * fogp.z * 32.0) - 1.5;\n"
+"  else f = fogp.y + d * fogp.z - 1.0;\n"
+"  if (mode == 0x802 || mode == 0x803 || mode == 0x804) f = abs(f);\n"
+"  if (f != f) f = 1;\n"
+"  return saturate(f);\n"
+"}\n"
+/* A surface position (real pixels, window z) and w to clip space. Every
+ * term is the clip-space value times something linear in it, so D3D's
+ * clipper and interpolation see the title's own projection: the near plane
+ * cuts at w = near, and SET_CLIP_MIN/MAX clip window z when set. */
+"VOut vout(float sx, float sy, float z, float w, float4 d0, float4 d1, float fog,\n"
+"          float4 t0, float4 t1, float4 t2, float4 t3) {\n"
+"  VOut o;\n"
+"  o.pos = float4((sx / scr.x * 2 - 1) * w, (1 - sy / scr.y * 2) * w, z * scr.z * w, w);\n"
+"  o.clip = float4(zclip.w != 0 ? (z - zclip.x) * w : 1,\n"
+"                  zclip.w != 0 ? (zclip.y - z) * w : 1, w - zclip.z, 1);\n"
+"  o.sp = float4(sx, sy, 0, 0);\n"
+"  o.d0 = d0; o.d1 = d1;\n"
+"  o.fog = float4(fog, 0, 0, 0);\n"
+"  o.t0 = t0; o.t1 = t1; o.t2 = t2; o.t3 = t3;\n"
+"  return o;\n"
+"}\n"
+"#ifndef GPU_VP\n"
+/* Batches the executor transformed (fixed function, pre-transformed, or a
+ * vertex program run on the CPU): surface pixels, window z and 1/w. A 1/w of
+ * 0 (a pre-transformed quad that gives none) draws at w = 1. */
+"struct SIn {\n"
+"  float4 pos : POSITION;\n"
+"  float4 d0 : COLOR0;\n"
+"  float4 d1 : COLOR1;\n"
+"  float4 t0 : TEXCOORD0;\n"
+"  float4 t1 : TEXCOORD1;\n"
+"  float4 t2 : TEXCOORD2;\n"
+"  float4 t3 : TEXCOORD3;\n"
+"  float4 fog : TEXCOORD4;\n"
+"};\n"
+"VOut vs_screen(SIn i) {\n"
+"  float rhw = i.pos.w;\n"
+"  float w = (rhw != 0 && !isinf(rhw) && rhw == rhw) ? 1.0 / rhw : 1.0;\n"
+"  return vout(i.pos.x, i.pos.y, i.pos.z, w, i.d0, i.d1, i.fog.x, i.t0, i.t1, i.t2, i.t3);\n"
+"}\n"
+/* Culling from the projected positions, as the NV2A decides it (the
+ * surface's y points down: a positive area is clockwise). */
+"[maxvertexcount(3)]\n"
+"void gs_cull(triangle VOut v[3], inout TriangleStream<VOut> s) {\n"
+"  float area = (v[1].sp.x - v[0].sp.x) * (v[2].sp.y - v[0].sp.y)\n"
+"             - (v[2].sp.x - v[0].sp.x) * (v[1].sp.y - v[0].sp.y);\n"
+"  bool front = (cull.y != 0) ? (area < 0) : (area > 0);\n"
+"  if (cull.x == 3 || area == 0 || area != area) return;\n"
+"  if ((cull.x == 1 && front) || (cull.x == 2 && !front)) return;\n"
+"  s.Append(v[0]); s.Append(v[1]); s.Append(v[2]);\n"
+"  s.RestartStrip();\n"
+"}\n"
+"Texture2D tx0 : register(t0);\n"
+"Texture2D tx1 : register(t1);\n"
+"Texture2D tx2 : register(t2);\n"
+"Texture2D tx3 : register(t3);\n"
+"TextureCube cx0 : register(t4);\n"
+"TextureCube cx1 : register(t5);\n"
+"TextureCube cx2 : register(t6);\n"
+"TextureCube cx3 : register(t7);\n"
+"SamplerState sm0 : register(s0);\n"
+"SamplerState sm1 : register(s1);\n"
+"SamplerState sm2 : register(s2);\n"
+"SamplerState sm3 : register(s3);\n"
+"static float4 R[16];\n"
+/* PS_INPUTMAPPING (nv2a_combiner.c map_in). */
+"float3 imap(float3 x, uint m) {\n"
+"  float3 p = max(x, 0);\n"
+"  switch (m) {\n"
+"  case 0: return p;\n"
+"  case 1: return 1 - saturate(x);\n"
+"  case 2: return 2 * p - 1;\n"
+"  case 3: return -2 * p + 1;\n"
+"  case 4: return p - 0.5;\n"
+"  case 5: return -p + 0.5;\n"
+"  case 6: return x;\n"
+"  default: return -x;\n"
+"  }\n"
+"}\n"
+"float3 rgb_in(uint b) { float4 v = R[b & 15]; return imap((b & 16) ? v.aaa : v.rgb, (b >> 5) & 7); }\n"
+"float alpha_in(uint b) { float4 v = R[b & 15]; return imap(((b & 16) ? v.a : v.b).xxx, (b >> 5) & 7).x; }\n"
+/* PS_COMBINEROUTPUT scale and bias (map_out). */
+"float3 omap(float3 x, uint m) {\n"
+"  if (m == 0x08) return x - 0.5;\n"
+"  if (m == 0x10) return x * 2;\n"
+"  if (m == 0x18) return (x - 0.5) * 2;\n"
+"  if (m == 0x20) return x * 4;\n"
+"  if (m == 0x30) return x * 0.5;\n"
+"  return x;\n"
+"}\n"
+/* The executor's rc_stage_fetch. A stage reading part of a render target
+ * maps its coordinates into the target (uvx); a format with no alpha over a
+ * target reads alpha 1; a cube map samples the face the direction points at
+ * (in any other mode, face 0 is bound as a 2D texture). */
+"float4 stage(Texture2D t, TextureCube cu, SamplerState s, float4 tc, uint mode, uint on, float4 x) {\n"
+"  float4 c;\n"
+"  if (mode == 0) return float4(0, 0, 0, 1);\n"
+"  if (mode == 4) return saturate(tc);\n"
+"  if (mode != 1 && mode != 2 && mode != 3) return float4(0, 0, 0, 0);\n"
+"  if ((on & 1) == 0) return float4(1, 1, 1, 1);\n"
+"  if (mode == 3 && (on & 4) != 0) {\n"
+"    c = cu.Sample(s, tc.xyz);\n"
+"  } else {\n"
+"    float q = (mode != 3 && tc.w != 0) ? tc.w : 1;\n"
+"    c = t.Sample(s, tc.xy / q * x.xy + x.zw);\n"
+"  }\n"
+"  if ((on & 2) != 0) c.a = 1;\n"
+"  return c;\n"
+"}\n"
+/* The executor's alpha_test_pass(): 8-bit compare, GL functions. */
+"void alpha_test(float a) {\n"
+"  if (atest.x == 0) return;\n"
+"  int v = (int)(saturate(a) * 255.0 + 0.5), r = (int)(atest.z & 255);\n"
+"  bool ok = true;\n"
+"  switch (atest.y) {\n"
+"  case 0x200: ok = false; break;\n"
+"  case 0x201: ok = v <  r; break;\n"
+"  case 0x202: ok = v == r; break;\n"
+"  case 0x203: ok = v <= r; break;\n"
+"  case 0x204: ok = v >  r; break;\n"
+"  case 0x205: ok = v != r; break;\n"
+"  case 0x206: ok = v >= r; break;\n"
+"  default: ok = true; break;\n"
+"  }\n"
+"  if (!ok) discard;\n"
+"}\n"
+"float4 ps_comb(VOut i) : SV_Target {\n"
+"  uint prog = misc.w, n = min(misc.x & 0xFF, 8), fl = misc.x >> 8, st;\n"
+"  float4 tc0 = i.t0, tc1 = i.t1, tc2 = i.t2, tc3 = i.t3;\n"
+"  R[0] = 0; R[1] = 0; R[2] = 0;\n"
+"  R[3] = float4(fogc.rgb, i.fog.x);\n"
+"  R[4] = i.d0; R[5] = i.d1; R[6] = 0; R[7] = 0;\n"
+"  R[8]  = stage(tx0, cx0, sm0, tc0,  prog        & 31, texon.x, uvx[0]);\n"
+"  R[9]  = stage(tx1, cx1, sm1, tc1, (prog >> 5)  & 31, texon.y, uvx[1]);\n"
+"  R[10] = stage(tx2, cx2, sm2, tc2, (prog >> 10) & 31, texon.z, uvx[2]);\n"
+"  R[11] = stage(tx3, cx3, sm3, tc3, (prog >> 15) & 31, texon.w, uvx[3]);\n"
+"  R[12] = float4(0, 0, 0, (prog & 31) ? R[8].a : 1);\n"
+"  R[13] = 0; R[14] = 0; R[15] = 0;\n"
+"  [loop] for (st = 0; st < n; st++) {\n"
+"    uint ci = cw[st].x, co = cw[st].y, ai = cw[st].z, ao = cw[st].w;\n"
+"    uint cf = co >> 12, af = ao >> 12, d;\n"
+"    R[1] = k0[(fl & 0x010) ? st : 0];\n"
+"    R[2] = k1[(fl & 0x100) ? st : 0];\n"
+"    bool mx = (fl & 1) ? R[12].a >= 0.5 : (((int)(R[12].a * 255.0)) & 1) != 0;\n"
+"    float3 A = rgb_in(ci >> 24), B = rgb_in(ci >> 16), C = rgb_in(ci >> 8), D = rgb_in(ci);\n"
+"    float aA = alpha_in(ai >> 24), aB = alpha_in(ai >> 16), aC = alpha_in(ai >> 8), aD = alpha_in(ai);\n"
+"    float3 pab = (cf & 2) ? dot(A, B).xxx : A * B;\n"
+"    float3 pcd = (cf & 1) ? dot(C, D).xxx : C * D;\n"
+"    float3 sum = (cf & 4) ? (mx ? pcd : pab) : pab + pcd;\n"
+"    float3 ab = clamp(omap(pab, cf & 0x38), -1, 1);\n"
+"    float3 cd = clamp(omap(pcd, cf & 0x38), -1, 1);\n"
+"    float3 ms = clamp(omap(sum, cf & 0x38), -1, 1);\n"
+"    float apab = aA * aB, apcd = aC * aD;\n"
+"    float asum = (af & 4) ? (mx ? apcd : apab) : apab + apcd;\n"
+"    float aab = clamp(omap(apab.xxx, af & 0x38).x, -1, 1);\n"
+"    float acd = clamp(omap(apcd.xxx, af & 0x38).x, -1, 1);\n"
+"    float ams = clamp(omap(asum.xxx, af & 0x38).x, -1, 1);\n"
+"    d = (co >> 4) & 15; if (d) { R[d].rgb = ab; if (cf & 0x80) R[d].a = ab.b; }\n"
+"    d = co & 15;        if (d) { R[d].rgb = cd; if (cf & 0x40) R[d].a = cd.b; }\n"
+"    d = (co >> 8) & 15; if (d) R[d].rgb = ms;\n"
+"    d = (ao >> 4) & 15; if (d) R[d].a = aab;\n"
+"    d = ao & 15;        if (d) R[d].a = acd;\n"
+"    d = (ao >> 8) & 15; if (d) R[d].a = ams;\n"
+"    R[0] = 0;\n"
+"  }\n"
+"  float4 c = R[12];\n"
+"  if (misc.y != 0 || misc.z != 0) {\n"
+"    uint f0 = misc.y, f1 = misc.z, ff = f1 & 0xFF;\n"
+"    R[1] = k0[8]; R[2] = k1[8];\n"
+"    float3 a = (ff & 0x40) ? 1 - R[5].rgb : R[5].rgb;\n"
+"    float3 b = (ff & 0x20) ? 1 - R[12].rgb : R[12].rgb;\n"
+"    R[14] = float4((ff & 0x80) ? saturate(a + b) : a + b, 0);\n"
+"    float3 E = rgb_in(f1 >> 24), F = rgb_in(f1 >> 16);\n"
+"    R[15] = float4(E * F, 0);\n"
+"    float3 A = rgb_in(f0 >> 24), B = rgb_in(f0 >> 16), C = rgb_in(f0 >> 8), D = rgb_in(f0);\n"
+"    c.rgb = D + C * (1 - A) + B * A;\n"
+"    c.a = alpha_in(f1 >> 8);\n"
+"  }\n"
+"  c = saturate(c);\n"
+"  alpha_test(c.a);\n"
+"  return c;\n"
+"}\n"
+/* A clear the views' own clears cannot do (part of a surface, or some
+ * colour channels): a triangle over the viewport, which is the clear's
+ * rectangle, at window z qz.x. */
+"float4 vs_quad(uint id : SV_VertexID) : SV_Position {\n"
+"  float2 p = float2((id << 1) & 2, id & 2);\n"
+"  return float4(p * float2(2, -2) + float2(-1, 1), qz.x, 1);\n"
+"}\n"
+"float4 ps_fill(float4 p : SV_Position) : SV_Target { return fill; }\n"
+"#endif\n";
+
+const char *gpu_hlsl_pipeline(void)
+{
+    return k_pipeline;
+}
+
+static void emit_ins(Buf *b, const GpuVpIns *d, const char *cb)
+{
+    char A[160], B[160], C[160], mk[6], om[6];
+
+    src_str(A, sizeof A, &d->src[0], cb);
+    src_str(B, sizeof B, &d->src[1], cb);
+    src_str(C, sizeof C, &d->src[2], cb);
+    put(b, "  {\n    float4 A = %s, B = %s, C = %s, m = 0, l = 0;\n",
+        (d->reads & 1) ? A : "0", (d->reads & 2) ? B : "0", (d->reads & 4) ? C : "0");
+    switch (d->mac) {
+    case 0:  break;
+    case 2:  put(b, "    m = A * B;\n"); break;
+    case 3:  put(b, "    m = A + C;\n"); break;
+    case 4:  put(b, "    m = A * B + C;\n"); break;
+    case 5:  put(b, "    m = dot(A.xyz, B.xyz).xxxx;\n"); break;
+    case 6:  put(b, "    m = (dot(A.xyz, B.xyz) + B.w).xxxx;\n"); break;
+    case 7:  put(b, "    m = dot(A, B).xxxx;\n"); break;
+    case 8:  put(b, "    m = float4(1, A.y * B.y, A.z, B.w);\n"); break;
+    case 9:  put(b, "    m = (A < B) ? A : B;\n"); break;
+    case 10: put(b, "    m = (A >= B) ? A : B;\n"); break;
+    case 11: put(b, "    m = (A < B) ? float4(1, 1, 1, 1) : float4(0, 0, 0, 0);\n"); break;
+    case 12: put(b, "    m = (A >= B) ? float4(1, 1, 1, 1) : float4(0, 0, 0, 0);\n"); break;
+    case 13: put(b, "    m = A; ar = (int)floor(A.x + 0.001);\n"); break;
+    default: put(b, "    m = A;\n"); break;
+    }
+    switch (d->ilu) {
+    case 0: break;
+    case 2: put(b, "    l = (C.x == 0 ? asfloat(0x7F800000u) : 1.0 / C.x).xxxx;\n"); break;
+    case 3: put(b, "    { float f = 1.0 / C.x, a = clamp(abs(f), 5.42101e-20, 1.884467e19);\n"
+                   "      l = (f < 0 ? -a : a).xxxx; }\n"); break;
+    case 4: put(b, "    l = (1.0 / sqrt(abs(C.x))).xxxx;\n"); break;
+    case 5: put(b, "    { float f = floor(C.x); l = float4(exp2(f), C.x - f, exp2(C.x), 1); }\n"); break;
+    case 6: put(b, "    { float ax = abs(C.x);\n"
+                   "      if (ax == 0) l = float4(-asfloat(0x7F800000u), 1, -asfloat(0x7F800000u), 1);\n"
+                   "      else { float e = floor(log2(ax)); l = float4(e, ax / exp2(e), log2(ax), 1); } }\n"); break;
+    case 7: put(b, "    { float nl = C.x > 0 ? C.x : 0, nh = C.y > 0 ? C.y : 0;\n"
+                   "      float p = clamp(C.w, -127.9961, 127.9961);\n"
+                   "      l = float4(1, nl, C.x > 0 ? pow_c(nh, p) : 0, 1); }\n"); break;
+    default: put(b, "    l = C;\n"); break;
+    }
+    if (d->mac_mask && d->mac_dst != GPU_VP_NO_DST)
+        put(b, "    r[%u]%s = m%s;\n", d->mac_dst, mask_str(d->mac_mask, mk), mk);
+    if (d->ilu_mask && d->ilu_dst != GPU_VP_NO_DST)
+        put(b, "    r[%u]%s = l%s;\n", d->ilu_dst, mask_str(d->ilu_mask, mk), mk);
+    if (d->out_kind != GPU_VP_OUT_NONE) {
+        const char *src = d->out_from_ilu ? "l" : "m";
+        mask_str(d->out_mask, om);
+        if (d->out_kind == GPU_VP_OUT_CONST)
+            put(b, "    cl[%u]%s = %s%s;\n", d->out_addr, om, src, om);
+        else if (d->out_kind == GPU_VP_OUT_OPOS)
+            put(b, "    r[12]%s = %s%s;\n", om, src, om);
+        else
+            put(b, "    o[%u]%s = %s%s;\n", d->out_addr, om, src, om);
+    }
+    put(b, "  }\n");
+}
+
+char *gpu_hlsl_vp(const GpuVpIns *ins, uint32_t n, uint32_t attr_mask)
+{
+    Buf b = { NULL, 0, 0, 0 };
+    int cw = gpu_vp_writes_constants(ins, n);
+    uint32_t i, a;
+
+    put(&b, "#define GPU_VP 1\n%s", k_pipeline);
+    put(&b, "cbuffer VPC : register(b2) { float4 c[192]; };\n");
+    /* powf(): pow(0, 0) is 1, pow(0, e > 0) is 0, pow(0, e < 0) +infinity. */
+    put(&b, "float pow_c(float b, float e) {\n"
+            "  if (b == 0) return e == 0 ? 1 : (e > 0 ? 0 : asfloat(0x7F800000u));\n"
+            "  return pow(b, e);\n}\n");
+    put(&b, "struct VIn {\n");
+    for (a = 0; a < 16; a++)
+        if (attr_mask & (1u << a))
+            put(&b, "  float4 v%u : ATTR%u;\n", a, a);
+    if (!attr_mask)
+        put(&b, "  uint id : SV_VertexID;\n");
+    put(&b, "};\nVOut vs_vp(VIn vin) {\n");
+    for (a = 0; a < 16; a++)
+        put(&b, (attr_mask & (1u << a)) ? "  float4 v%u = vin.v%u;\n"
+                                        : "  float4 v%u = float4(0, 0, 0, 1);\n", a, a);
+    put(&b, "  float4 r[13], o[13];\n  int ar = 0, q;\n"
+            "  [unroll] for (q = 0; q < 13; q++) { r[q] = 0; o[q] = 0; }\n"
+            "  r[12].w = 1; o[3].w = 1; o[4].w = 1;\n"
+            "  o[9].w = 1; o[10].w = 1; o[11].w = 1; o[12].w = 1;\n");
+    if (cw)
+        put(&b, "  float4 cl[192];\n  [loop] for (q = 0; q < 192; q++) cl[q] = c[q];\n");
+    for (i = 0; i < n; i++)
+        emit_ins(&b, &ins[i], cw ? "cl" : "c");
+    /* The executor's fixups: a w of +0 or +infinity draws at w = 1, -0 stays
+     * behind the eye; the program's viewport is in logical pixels. */
+    put(&b,
+        "  float4 P = r[12];\n"
+        "  float w = P.w;\n"
+        "  if ((w == 0 || isinf(w)) && (asuint(w) & 0x80000000u) == 0) w = 1;\n"
+        "  float4 t0 = o[9], t1 = o[10], t2 = o[11], t3 = o[12];\n"
+        "  t0.xy *= ts01.xy; t1.xy *= ts01.zw; t2.xy *= ts23.xy; t3.xy *= ts23.zw;\n"
+        "  return vout(P.x * aa.x, P.y * aa.y, P.z, w, saturate(o[3]),\n"
+        "              aa.z != 0 ? saturate(o[4]) : float4(0, 0, 0, 1),\n"
+        "              fog_factor(o[5].x), t0, t1, t2, t3);\n"
+        "}\n");
+    if (b.bad) {
+        free(b.p);
+        return NULL;
+    }
+    return b.p;
+}
