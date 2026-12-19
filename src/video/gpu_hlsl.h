@@ -1,0 +1,94 @@
+/*
+ * gpu_hlsl.h -- HLSL for the D3D11 render back end (RECOMP_GPU_BACKEND=d3d11).
+ *
+ * Portable C, no graphics API: it only writes shader source, so it builds and
+ * is tested on every host. gpu_d3d11.c compiles what it writes.
+ *
+ *   gpu_hlsl_pipeline()  the shaders every draw shares: constant buffers, the
+ *                        vertex shader for batches the executor transformed
+ *                        (vs_screen), the culling geometry shader (gs_cull),
+ *                        the NV2A pixel pipeline (ps_comb: four texture stages,
+ *                        the register combiners and the final combiner), and
+ *                        a quad for masked clears (vs_quad, ps_fill).
+ *   gpu_vp_decode() /    a title's vertex program as a vertex shader with the
+ *   gpu_hlsl_vp()        same output layout, so ps_comb draws both.
+ *
+ * The executor's CPU path is the specification: the decode follows the field
+ * table and the read/write rules of nv2a_vsh_interp.c, the pixel pipeline
+ * follows nv2a_combiner.c and the executor's stage fetch, and gpu_vp_eval()
+ * runs a decoded program with the generated shader's rules, so a test can
+ * hold the decode against nv2a_vsh_run().
+ */
+#ifndef XBOXRECOMP_GPU_HLSL_H
+#define XBOXRECOMP_GPU_HLSL_H
+
+#include <stdint.h>
+
+#define GPU_VP_SLOTS 136                /* program memory, as NV2A_VSH_SLOTS */
+
+enum { GPU_VP_TEMP = 1, GPU_VP_INPUT = 2, GPU_VP_CONST = 3 };
+enum { GPU_VP_OUT_NONE, GPU_VP_OUT_OPOS, GPU_VP_OUT_REG, GPU_VP_OUT_CONST };
+#define GPU_VP_NO_DST 0xFF
+
+typedef struct {
+    uint8_t mux;        /* GPU_VP_TEMP (idx 0-12, 12 = oPos), _INPUT, _CONST */
+    uint8_t idx;        /* temp or input; a constant's index is in c */
+    uint8_t c, rel;     /* constant index, and whether a0.x is added */
+    uint8_t neg;
+    uint8_t sw[4];      /* component read for x, y, z, w */
+} GpuVpSrc;
+
+typedef struct {
+    uint8_t mac, ilu;               /* op codes as the microcode has them */
+    uint8_t mac_dst, mac_mask;      /* temp 0-12 or GPU_VP_NO_DST; x=8 .. w=1 */
+    uint8_t ilu_dst, ilu_mask;
+    uint8_t out_kind, out_addr, out_mask, out_from_ilu;
+    uint8_t reads;                  /* bit k: source k is read */
+    GpuVpSrc src[3];
+} GpuVpIns;
+
+/* Decode slots [0, len) up to and including the first FINAL. Returns the
+ * instruction count, or 0 if no slot carries FINAL. */
+uint32_t gpu_vp_decode(const uint32_t (*prog)[4], uint32_t len, GpuVpIns *out);
+
+/* Nonzero if any instruction writes c[] (the shader then keeps a copy). */
+int gpu_vp_writes_constants(const GpuVpIns *ins, uint32_t n);
+
+/* One vertex through decoded instructions, by the rules the generated shader
+ * follows: in[16] inputs, c[192] constants (written into a private copy),
+ * out: oPos, and the output registers o[1..12] as the program left them
+ * (o[3]/o[4] colours, o[5] fog, o[9..12] texture coordinates). */
+void gpu_vp_eval(const GpuVpIns *ins, uint32_t n, const float in[16][4],
+                 const float c[192][4], float opos[4], float o[13][4]);
+
+/* The vertex shader "vs_vp" for decoded instructions, with an input
+ * ATTR<i> for every bit i of attr_mask, after the shared header. malloc'd;
+ * NULL if out of memory. */
+char *gpu_hlsl_vp(const GpuVpIns *ins, uint32_t n, uint32_t attr_mask);
+
+/* The shared shaders (static text). */
+const char *gpu_hlsl_pipeline(void);
+
+/* Constant-buffer layouts the shaders above declare. Sizes are multiples
+ * of 16 bytes, as D3D11 requires. */
+typedef struct {
+    float    scr[4];        /* surface width, height (real pixels), 1/16777215, - */
+    float    zclip[4];      /* SET_CLIP_MIN, SET_CLIP_MAX (window z), near w, on */
+    float    aa[4];         /* anti-aliasing scale x, y (vertex programs), specular on, fog on */
+    float    fogp[4];       /* fog mode, p0, p1, - */
+    float    ts[4][2];      /* texture-coordinate scale s, t per stage (vertex programs) */
+    uint32_t cull[4];       /* 0 none, 1 drop front, 2 drop back, 3 drop all; front is CCW */
+    uint32_t atest[4];      /* alpha test on, function (GL), reference 0-255 */
+} GpuDrawCB;
+
+typedef struct {
+    uint32_t cw[8][4];      /* colour ICW, colour OCW, alpha ICW, alpha OCW */
+    float    k0[9][4];      /* factor 0 per stage; [8]: final combiner's */
+    float    k1[9][4];
+    uint32_t misc[4];       /* control, final0, final1, stage program */
+    float    fogc[4];       /* fog colour, r g b */
+    uint32_t texon[4];      /* stage i has a texture */
+    float    fill[4];       /* ps_fill's colour */
+} GpuCombCB;
+
+#endif /* XBOXRECOMP_GPU_HLSL_H */
