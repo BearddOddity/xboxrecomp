@@ -51,6 +51,17 @@ typedef struct {
      * and to read the depth clear value (Z16: the low 16 bits). Appended
      * last, so a back end built against the older struct is unaffected. */
     uint32_t format;
+    /* Where the clip rectangle starts (real pixels): the CPU rasteriser
+     * draws nothing outside clip_x .. clip_x + width, clip_y .. clip_y +
+     * height, and a title can narrow it to a window of a bigger surface
+     * (an options list scrolled under a frame). A back end should scissor
+     * to it. Appended last. */
+    uint32_t clip_x, clip_y;
+    /* What a CLEAR_SURFACE fills now, as the CPU rasteriser fills it, x0 .. x1
+     * and y0 .. y1 exclusive: the clip rectangle for a linear surface; for a
+     * swizzled one SET_CLEAR_RECT when the title sent both halves, cut to
+     * the surface. Appended last. */
+    uint32_t clear_x0, clear_y0, clear_x1, clear_y1;
 } Nv2aSurface;
 
 /* A texture as the title programmed it. uv in Nv2aVertex are in texels. */
@@ -70,6 +81,11 @@ typedef struct {
      * executor's own sampler already reads the palette. Appended last, so a
      * back end built against the older struct is unaffected. */
     uint32_t palette, palette_len;
+    /* Only with NV2A_BACKEND_CUBE_MAPS: 1 for a cube map, whose six faces
+     * (+X -X +Y -Y +Z -Z, each with its mip levels) start face_stride bytes
+     * apart from offset; 0 otherwise. A cube map's stage coordinates are the
+     * direction, not normalised. Appended last. */
+    uint32_t cube, face_stride;
 } Nv2aTexture;
 
 typedef struct {
@@ -206,6 +222,12 @@ typedef struct {
 
 /* The back end wants Nv2aBatch.ex / stages / comb. */
 #define NV2A_BACKEND_WANT_PIPELINE     0x4u
+
+/* With WANT_PIPELINE or GPU_VERTEX_PROGRAMS: stages whose texture is a cube
+ * map are handed over (Nv2aTexture.cube, face_stride) instead of left NULL.
+ * The CPU rasteriser samples them (CUBEMAP stage mode: the face the
+ * direction points at; other modes: face 0). */
+#define NV2A_BACKEND_CUBE_MAPS         0x8u
 
 /* Register (or, with NULL, remove) the back end. Call before the title starts
  * submitting work; the executor must also be enabled (RECOMP_PB_EXEC). */

@@ -251,7 +251,8 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 `flip`, and receives:
 
 - the colour surface, its anti-aliasing factor and its `SET_SURFACE_FORMAT`
-  word (swizzled or not, Z16 or Z24S8);
+  word (swizzled or not, Z16 or Z24S8), the clip rectangle (origin and size)
+  and the rectangle a clear fills, as the CPU rasteriser fills it;
 - triangle lists in surface pixels, **already clipped at the near plane** by the
   executor, with per-vertex colour, `1/w`, and texel-space UVs — whichever path
   produced them (program, fixed-function or pre-transformed);
@@ -276,6 +277,10 @@ of the code here:
 - **Stencil.** A title can mark pixels with a stencil-writing mesh and then draw
   a full-screen quad that only the marked pixels pass. A back end that ignores
   `stencil_*` draws that quad over the whole surface.
+- **Scissor to the clip.** The CPU rasteriser draws nothing outside
+  `clip_x`, `clip_y`, `width`, `height`. A title can narrow the clip to a
+  window of a bigger surface and draw text that runs past it, counting on the
+  clip to cut it off.
 - **Cull from projected positions.** D3D11 decides facing after clipping, so a
   triangle that reaches behind the eye keeps its true winding; the NV2A decides
   from the projected, mirrored one. Decide culling per triangle from the
@@ -290,6 +295,7 @@ sets the bit, so every other path is unchanged:
 | `NV2A_BACKEND_WANT_PIPELINE` | `Nv2aBatch.ex` (per vertex: both colours, the fog factor, the four stages' coordinates, texel-addressed ones already divided by the texture size), `stages[4]` (each stage's texture, `NULL` when its shader stage takes none) and `comb` (the combiner registers plus the fog colour and `SHADER_OTHER_STAGE_INPUT`): what it needs to run the NV2A's pixel pipeline itself. |
 | `NV2A_BACKEND_CLIPS_HOMOGENEOUS` | triangles that reach behind the eye whole, with the signed `1/w` in `rhw` (negative behind the eye), instead of cut at the near plane. A vertex with w = 0 still drops its triangle. |
 | `NV2A_BACKEND_GPU_VERTEX_PROGRAMS` | vertex-program batches untransformed, through `draw_vp` (`Nv2aVpBatch`): the distinct vertices' program inputs (only the inputs the program reads; an input with no array at its current value), an indexed triangle list in the order the CPU route draws (so `RECOMP_STRIP_ALT_WINDING` applies to both), the microcode up to its FINAL instruction, the 192 constants, the fog registers, the stage textures and the combiners. A batch with no program loaded or with indices past 64 K takes the CPU route. |
+| `NV2A_BACKEND_CUBE_MAPS` | cube-map stages (`Nv2aTexture.cube`, `face_stride`: the six faces, each with its levels, that many bytes apart) instead of the stage left off. Coordinates of a cube stage are the direction, not normalised. |
 
 P8 textures carry their palette (`Nv2aTexture.palette`, `palette_len`), and
 `nv2a_backend_decode_texture` reads it. `d3d8_mip_level` (`d3d8_swizzle.h`)

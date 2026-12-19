@@ -15,7 +15,10 @@
  *     its current value, the program up to FINAL and the constants; strips
  *     follow RECOMP_STRIP_ALT_WINDING as the CPU route does; indices past
  *     64 K and back ends without the flag take the CPU route;
- *   - d3d8_mip_level: where a mip level of a swizzled or DXT texture starts.
+ *   - d3d8_mip_level: where a mip level of a swizzled or DXT texture starts;
+ *   - the clip rectangle's origin, and the rectangle a clear fills;
+ *   - NV2A_BACKEND_CUBE_MAPS: a cube-map stage arrives with its face stride;
+ *     a back end without the flag gets the stage off, as before.
  *
  * Guest memory is a buffer addressed by the offsets a title would use. */
 #include <math.h>
@@ -78,6 +81,9 @@ static struct {
     Nv2aTexture stage[4], tex;
     Nv2aCombiner comb;
     uint32_t surface_format;
+    uint32_t clip_x, clip_y, clip_w, clip_h;
+    int clears;
+    uint32_t clear_flags, clear_rect[4];
     /* draw_vp */
     uint32_t vcount, icount, mask, plen;
     float attrs[MAXV * 16];
@@ -90,13 +96,21 @@ static struct {
 
 static void be_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t f,
                      uint32_t argb, uint32_t zs)
-{ (void)s; (void)rs; (void)f; (void)argb; (void)zs; }
+{
+    (void)rs; (void)argb; (void)zs;
+    R.clears++;
+    R.clear_flags = f;
+    R.clear_rect[0] = s->clear_x0; R.clear_rect[1] = s->clear_y0;
+    R.clear_rect[2] = s->clear_x1; R.clear_rect[3] = s->clear_y1;
+}
 static void be_flip(void) {}
 
 static void be_draw(const Nv2aSurface *s, const Nv2aBatch *b)
 {
     int i;
     R.surface_format = s->format;
+    R.clip_x = s->clip_x; R.clip_y = s->clip_y;
+    R.clip_w = s->width;  R.clip_h = s->height;
     R.draws++;
     R.count = b->count;
     memcpy(R.v, b->vertices, (b->count < MAXV ? b->count : MAXV) * sizeof *R.v);
@@ -406,7 +420,56 @@ int main(void)
         draw_idx(5, tri, 3);
     }
     CHECK(R.draws == 1 && R.surface_format == 0x03030218u);
+
+    /* ── the clip's origin, and what a clear fills ─────────────────────── */
+    /* Swizzled 8x8: CLEAR_RECT when both halves were sent, cut to 8x8. */
+    m(0x0200, 0u | (8u << 16));
+    m(0x0204, 0u | (8u << 16));
+    m(0x1D98, 2u | (20u << 16));             /* x 2 .. 20 */
+    m(0x1D9C, 1u | (5u << 16));              /* y 1 .. 5 */
+    m(0x1D94, 0xF0);                         /* CLEAR_SURFACE: colour */
+    CHECK(R.clears == 1 && R.clear_flags == 0xF0);
+    CHECK(R.clear_rect[0] == 2 && R.clear_rect[1] == 1
+       && R.clear_rect[2] == 8 && R.clear_rect[3] == 6);
     m(0x0208, 0x0008);
+    /* Linear: the clip, wherever it starts. */
+    m(0x0200, 16u | (100u << 16));           /* x 16, width 100 */
+    m(0x0204, 8u | (50u << 16));             /* y 8, height 50 */
+    use(0);
+    m(0x1D94, 0xF3);
+    CHECK(R.clears == 1 && R.clear_rect[0] == 16 && R.clear_rect[1] == 8
+       && R.clear_rect[2] == 116 && R.clear_rect[3] == 58);
+    {
+        static const uint32_t tri[3] = { 0, 1, 2 };
+        draw_idx(5, tri, 3);
+    }
+    CHECK(R.draws == 1 && R.clip_x == 16 && R.clip_y == 8 && R.clip_w == 100 && R.clip_h == 50);
+    m(0x0200, 640u << 16);
+    m(0x0204, 480u << 16);
+
+    /* ── cube maps: only to a back end that asks ───────────────────────── */
+    m(0x1B00, TEX0);
+    m(0x1B04, (1u << 2) | (0x06u << 8) | (2u << 16) | (3u << 20) | (3u << 24));  /* cube, 8x8, 2 levels */
+    m(0x1E70, 3u);                           /* stage 0: CUBEMAP */
+    {
+        static const uint32_t tri[3] = { 0, 1, 2 };
+        use(NV2A_BACKEND_WANT_PIPELINE);
+        draw_idx(5, tri, 3);
+        CHECK(R.draws == 1 && !R.stage_on[0]);
+        use(NV2A_BACKEND_WANT_PIPELINE | NV2A_BACKEND_CUBE_MAPS);
+        draw_idx(5, tri, 3);
+        CHECK(R.draws == 1 && R.stage_on[0]);
+        CHECK(R.stage[0].cube == 1 && R.stage[0].width == 8 && R.stage[0].levels == 2);
+        CHECK(R.stage[0].face_stride == 384);     /* 256 + 64, to 128 bytes */
+    }
+    m(0x1B04, (0x06u << 8) | (1u << 16) | (3u << 20) | (3u << 24));   /* 2D again */
+    {
+        static const uint32_t tri[3] = { 0, 1, 2 };
+        use(NV2A_BACKEND_WANT_PIPELINE | NV2A_BACKEND_CUBE_MAPS);
+        draw_idx(5, tri, 3);
+        CHECK(R.draws == 1 && R.stage_on[0] && R.stage[0].cube == 0 && R.stage[0].face_stride == 0);
+    }
+    m(0x1E70, 0);
 
     /* ── mip levels ───────────────────────────────────────────────────── */
     {
