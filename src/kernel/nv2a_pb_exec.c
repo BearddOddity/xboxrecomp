@@ -369,6 +369,16 @@ static struct {
     uint32_t batches_ffp;
 } s_gpu;
 
+/* Where the executor's time went since the last periodic report, in host
+ * nanoseconds: draws, and inside them the vertex transform and the pixel runs
+ * (on the executor alone, or shared with the raster workers); clears. What is
+ * left of the wall time is walking the pushbuffer, waiting for the title and
+ * flipping. A clock read per batch stage, never per pixel. */
+static struct {
+    uint64_t draw, vertex, px_serial, px_pooled, clear, since;
+    uint32_t serial_runs, pooled_runs;
+} s_gpu_time;
+
 /* The last value written to every Kelvin method, as the GPU's register file
  * would hold it. State the executor does not model explicitly (lights,
  * material colours, cull and clip state handed to a back end) is read from
@@ -1122,6 +1132,18 @@ static uint32_t wrap_coord(uint32_t c, uint32_t size, uint32_t mode)
     int32_t sc = (int32_t)c, n = (int32_t)size;
     if (!size)
         return 0;
+    /* A power-of-two size (every swizzled and DXT texture) wraps and
+     * mirrors with a mask: for two's complement, sc & (n - 1) is the same
+     * non-negative remainder as ((sc % n) + n) % n, without the divisions.
+     * Four bilinear taps take eight of these per texel. */
+    if ((size & (size - 1)) == 0 && (mode == 1 || mode == 2)) {
+        if (mode == 1)
+            return c & (size - 1);
+        {
+            uint32_t m = c & (2 * size - 1);
+            return m < size ? m : 2 * size - 1 - m;
+        }
+    }
     if (mode == 1)                         /* wrap */
         return (uint32_t)(((sc % n) + n) % n);
     if (mode == 2) {                       /* mirror */
@@ -1161,6 +1183,37 @@ static uint32_t linear_twin(uint32_t fmt)
 
 static int zbuf_word(uint32_t addr, uint32_t x, uint32_t y, uint32_t *word);
 
+/* The sixteen decoded texels of DXT block (bx, by) of the image at `img`.
+ *
+ * Decoded blocks, direct-mapped by address. Every texel of a DXT texture
+ * decodes its whole 4x4 block, and bilinear reads four neighbours that nearly
+ * always share one -- this was a tenth of the executor's time. Keyed on the
+ * block's bytes as well as its address, so a texture rewritten in place (a
+ * render target reused, a streamed mip) never returns stale texels. The table
+ * is per thread, so the pointer stays good until this thread's next call.
+ */
+static const uint32_t *dxt_block(const uint8_t *img, uint32_t fmt, uint32_t bx,
+                                 uint32_t by, uint32_t width)
+{
+    static NV_TLS struct { uintptr_t key; uint32_t fmt; uint64_t raw[2];
+                    uint32_t px[16]; } cache[4096];
+    uint32_t bb = d3d8_format_dxt_block_bytes(fmt), bw = (width + 3) >> 2;
+    const uint8_t *blk = img + ((size_t)by * bw + bx) * bb;
+    uintptr_t key = (uintptr_t)blk;
+    size_t slot = ((key / bb) ^ (key >> 16)) & 4095;
+    uint64_t raw[2] = {0, 0};
+    memcpy(raw, blk, bb);
+    if (cache[slot].key != key || cache[slot].fmt != fmt
+        || cache[slot].raw[0] != raw[0] || cache[slot].raw[1] != raw[1]) {
+        d3d8_dxt_decode_block(blk, fmt, cache[slot].px);
+        cache[slot].key = key;
+        cache[slot].fmt = fmt;
+        cache[slot].raw[0] = raw[0];
+        cache[slot].raw[1] = raw[1];
+    }
+    return cache[slot].px;
+}
+
 /* Sample texel (u, v) of stage texture `t`; `face` offsets a cube map. */
 static int sample_tex(const Texture *t, uint32_t face_offset,
                       uint32_t u, uint32_t v, uint32_t *argb)
@@ -1193,35 +1246,7 @@ static int sample_tex(const Texture *t, uint32_t face_offset,
         return 1;
     }
     if (d3d8_format_dxt_block_bytes(fmt)) {
-        /* Decoded blocks, direct-mapped by address. Every texel of a DXT
-         * texture decodes its whole 4x4 block, and bilinear reads four
-         * neighbours that nearly always share one -- this was a tenth of
-         * the executor's time. Keyed on the block's bytes as well as its
-         * address, so a texture rewritten in place (a render target reused,
-         * a streamed mip) never returns stale texels.
-         * ponytail: single-threaded executor, so a plain static table. */
-        static NV_TLS struct { uintptr_t key; uint32_t fmt; uint64_t raw[2];
-                        uint32_t px[16]; } cache[4096];
-        uint32_t bb = d3d8_format_dxt_block_bytes(fmt);
-        uint32_t bx = u >> 2, by = v >> 2, bw = (t->width + 3) >> 2;
-        const uint8_t *blk = mem + base + ((size_t)by * bw + bx) * bb;
-        uintptr_t key = (uintptr_t)blk;
-        size_t slot = ((key / bb) ^ (key >> 16)) & 4095;
-        uint64_t raw[2] = {0, 0};
-        memcpy(raw, blk, bb);
-        if (cache[slot].key != key || cache[slot].fmt != fmt
-            || cache[slot].raw[0] != raw[0] || cache[slot].raw[1] != raw[1]) {
-            uint32_t i;
-            for (i = 0; i < 16; i++)
-                d3d8_dxt_decode_texel(mem + base, fmt, bx * 4 + (i & 3),
-                                      by * 4 + (i >> 2), t->width,
-                                      &cache[slot].px[i]);
-            cache[slot].key = key;
-            cache[slot].fmt = fmt;
-            cache[slot].raw[0] = raw[0];
-            cache[slot].raw[1] = raw[1];
-        }
-        *argb = cache[slot].px[(v & 3) * 4 + (u & 3)];
+        *argb = dxt_block(mem + base, fmt, u >> 2, v >> 2, t->width)[(v & 3) * 4 + (u & 3)];
         return 1;
     }
     if (d3d8_format_is_swizzled(fmt)) {
@@ -1499,24 +1524,24 @@ static void blend_factor(uint32_t f, const float s[4], const float d[4],
     }
 }
 
-static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+/* Writes one pixel; 0 when it lies outside the surface and nothing was
+ * written. The caller counts it: the rasteriser's workers count in their own
+ * XfCount, because a counter that every worker bumps for every pixel keeps
+ * its cache line, and the GPU state beside it, moving between cores. */
+static int put_pixel_at(uint32_t bpp, int x, int y, uint32_t argb)
 {
     uint8_t *row;
     size_t xi;
 
-    (void)mem;
     if (x < (int)s_gpu.clip_x || x >= (int)(s_gpu.clip_x + s_gpu.clip_w))
-        return;
+        return 0;
     if (y < (int)s_gpu.clip_y || y >= (int)(s_gpu.clip_y + s_gpu.clip_h))
-        return;
+        return 0;
     /* A swizzled target is 1<<log on a side, whatever the clip says: past
      * it the swizzle index wraps onto other texels (xemu bounds it too). */
     if (s_swz_on && ((uint32_t)x >> ((s_gpu.format >> 16) & 0xF)
                      || (uint32_t)y >> ((s_gpu.format >> 24) & 0xF)))
-        return;
-    s_gpu.pixels++;
-    if ((argb & 0x00FFFFFFu) > (s_gpu.pixel_max & 0x00FFFFFFu))
-        s_gpu.pixel_max = argb;
+        return 0;
     xi = surface_index(x, y, &row);
 
     /* Blending, with the GL factor set and equations the NV2A takes.
@@ -1564,7 +1589,7 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
         if (!(s_gpu.color_mask & 0x00000100u)) keep |= 0x0000FF00u;
         if (!(s_gpu.color_mask & 0x00000001u)) keep |= 0x000000FFu;
         if (keep == 0xFFFFFFFFu)
-            return;
+            return 1;
         if (bpp == 4) {
             old = ((const uint32_t *)row)[xi];
         } else {
@@ -1579,6 +1604,25 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
         ((uint16_t *)row)[xi] = (uint16_t)(((argb >> 8) & 0xF800)
                                         | ((argb >> 5) & 0x07E0)
                                         | ((argb >> 3) & 0x001F));
+    }
+    return 1;
+}
+
+/* The brightest colour written so far, as the report prints it. */
+static void note_pixel_max(uint32_t *max, uint32_t argb)
+{
+    if ((argb & 0x00FFFFFFu) > (*max & 0x00FFFFFFu))
+        *max = argb;
+}
+
+/* put_pixel_at, counted straight into the executor's totals: for the paths
+ * that only ever draw on the executor thread. */
+static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+{
+    (void)mem;
+    if (put_pixel_at(bpp, x, y, argb)) {
+        s_gpu.pixels++;
+        note_pixel_max(&s_gpu.pixel_max, argb);
     }
 }
 
@@ -2557,12 +2601,34 @@ static void rc_tent(const Texture *t, uint32_t face, float u, float v,
 
     wu = fu - (float)iu;
     wv = fv - (float)iv;
-    for (k = 0; k < 4; k++) {
-        if (sample_tex(t, face, (uint32_t)(iu + (k & 1)),
-                       (uint32_t)(iv + (k >> 1)), &texel))
-            nv2a_rc_unpack(texel, c[k]);
-        else
-            c[k][0] = c[k][1] = c[k][2] = c[k][3] = 1.0f;
+    if (t->valid && !t->border_color && d3d8_format_dxt_block_bytes(t->color)) {
+        /* DXT without a border colour: the four taps are the texels
+         * sample_tex would read (wrapped, then looked up in their blocks),
+         * and a tap in the same block as the one before it reuses that
+         * lookup -- three of every four taps, most of the time. */
+        const uint8_t *img = (const uint8_t *)xbox_GetMemoryOffset() + t->offset + face;
+        uint32_t u0 = wrap_coord((uint32_t)iu, t->width, t->addr_u);
+        uint32_t u1 = wrap_coord((uint32_t)(iu + 1), t->width, t->addr_u);
+        uint32_t v0 = wrap_coord((uint32_t)iv, t->height, t->addr_v);
+        uint32_t v1 = wrap_coord((uint32_t)(iv + 1), t->height, t->addr_v);
+        const uint32_t *px = NULL;
+        uint32_t lbx = 0, lby = 0;
+        for (k = 0; k < 4; k++) {
+            uint32_t tu = (k & 1) ? u1 : u0, tv = (k >> 1) ? v1 : v0;
+            if (!px || tu >> 2 != lbx || tv >> 2 != lby) {
+                lbx = tu >> 2; lby = tv >> 2;
+                px = dxt_block(img, t->color, lbx, lby, t->width);
+            }
+            nv2a_rc_unpack(px[(tv & 3) * 4 + (tu & 3)], c[k]);
+        }
+    } else {
+        for (k = 0; k < 4; k++) {
+            if (sample_tex(t, face, (uint32_t)(iu + (k & 1)),
+                           (uint32_t)(iv + (k >> 1)), &texel))
+                nv2a_rc_unpack(texel, c[k]);
+            else
+                c[k][0] = c[k][1] = c[k][2] = c[k][3] = 1.0f;
+        }
     }
     for (j = 0; j < 4; j++)
         out[j] = (c[0][j] * (1.0f - wu) + c[1][j] * wu) * (1.0f - wv)
@@ -2841,7 +2907,20 @@ typedef struct {
     float zoff;                      /* polygon offset; stays in [0, zmax] */
 } XfTri;
 
-typedef struct { uint64_t depth_fail, pixels; uint32_t zpass; } XfCount;
+/* What a run of rows counted. pixels: passed the depth and alpha tests with
+ * colour writes on; written: reached the surface (put_pixel_at); max: the
+ * brightest colour written. */
+typedef struct { uint64_t depth_fail, pixels, written; uint32_t zpass, max; } XfCount;
+
+static void xf_count_add(XfCount *to, const XfCount *from)
+{
+    to->depth_fail += from->depth_fail;
+    to->pixels += from->pixels;
+    to->written += from->written;
+    to->zpass += from->zpass;
+    if ((from->max & 0x00FFFFFFu) > (to->max & 0x00FFFFFFu))
+        to->max = from->max;
+}
 
 /* Perspective-correct 1/w at the barycentrics (l0, l1, l2) moved one pixel
  * right (axis 0) or down (axis 1), and the matching barycentrics. */
@@ -3006,7 +3085,10 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                     continue;              /* colour writes off: depth only */
                 cnt->pixels++;
             }
-            put_pixel(T->mem, T->bpp, x, y, argb);
+            if (put_pixel_at(T->bpp, x, y, argb)) {
+                cnt->written++;
+                note_pixel_max(&cnt->max, argb);
+            }
         }
     }
 }
@@ -3021,8 +3103,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
  * executor thread, where waking workers would cost more than it saves.
  * RECOMP_RASTER_THREADS=<n> sets the count (1 = off); the default leaves a
  * few cores for the title and the host.
- * ponytail: s_gpu.pixels/pixel_max in put_pixel are unsynchronised stats and
- * may undercount; nothing depends on them. */
+ * Each worker counts its pixels in its own XfCount (put_pixel_at), folded
+ * into s_gpu once the batch is done. */
 #define NV_RASTER_MAX_THREADS 16
 #define NV_RASTER_MT_MIN_PIXELS 8192
 
@@ -3045,6 +3127,10 @@ static void xf_rows_owned(const XfTri *tris, int ntris, int k, int n,
 static int s_raster_last_workers = 1;
 int nv2a_raster_last_workers(void) { return s_raster_last_workers; }
 
+/* Pixels written so far, as the [GPU] report counts them: for a test that
+ * the pool's workers lose none. */
+uint64_t nv2a_raster_pixels_written(void) { return s_gpu.pixels; }
+
 #if defined(_WIN32)
 static struct {
     int n;                                  /* threads incl. the caller */
@@ -3060,8 +3146,13 @@ static DWORD WINAPI raster_worker(LPVOID arg)
     int k = (int)(intptr_t)arg;
     for (;;) {
         WaitForSingleObject(s_pool.start[k], INFINITE);
-        memset(&s_pool.cnt[k], 0, sizeof s_pool.cnt[k]);
-        xf_rows_owned(s_pool.tris, s_pool.ntris, k, s_pool.n, &s_pool.cnt[k]);
+        {
+            /* Counted on the stack and stored once: the workers' slots in
+             * s_pool.cnt share cache lines. */
+            XfCount mine = {0, 0, 0, 0, 0};
+            xf_rows_owned(s_pool.tris, s_pool.ntris, k, s_pool.n, &mine);
+            s_pool.cnt[k] = mine;
+        }
         if (InterlockedDecrement(&s_pool.pending) == 0)
             SetEvent(s_pool.done);
     }
@@ -3110,20 +3201,16 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
     for (k = 0; k < n - 1; k++)
         SetEvent(s_pool.start[k]);
     {
-        XfCount mine = {0, 0, 0};
+        XfCount mine = {0, 0, 0, 0, 0};
         xf_rows_owned(T, ntris, n - 1, n, &mine);
         WaitForSingleObject(s_pool.done, INFINITE);
-        total->depth_fail += mine.depth_fail;
-        total->pixels += mine.pixels;
-        total->zpass += mine.zpass;
+        xf_count_add(total, &mine);
     }
     {
         int ran = 1;                          /* the caller always draws */
         for (k = 0; k < n - 1; k++) {
             if (s_pool.cnt[k].pixels) ran++;
-            total->depth_fail += s_pool.cnt[k].depth_fail;
-            total->pixels += s_pool.cnt[k].pixels;
-            total->zpass += s_pool.cnt[k].zpass;
+            xf_count_add(total, &s_pool.cnt[k]);
         }
         s_raster_last_workers = ran;
     }
@@ -3156,8 +3243,13 @@ static void *raster_worker(void *arg)
         seen = s_pool.generation;
         pthread_mutex_unlock(&s_pool.lock);
 
-        memset(&s_pool.cnt[k], 0, sizeof s_pool.cnt[k]);
-        xf_rows_owned(s_pool.tris, s_pool.ntris, k, s_pool.n, &s_pool.cnt[k]);
+        {
+            /* Counted on the stack and stored once: the workers' slots in
+             * s_pool.cnt share cache lines. */
+            XfCount mine = {0, 0, 0, 0, 0};
+            xf_rows_owned(s_pool.tris, s_pool.ntris, k, s_pool.n, &mine);
+            s_pool.cnt[k] = mine;
+        }
 
         pthread_mutex_lock(&s_pool.lock);
         if (--s_pool.pending == 0)
@@ -3223,24 +3315,20 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
     pthread_mutex_unlock(&s_pool.lock);
 
     {
-        XfCount mine = {0, 0, 0};
+        XfCount mine = {0, 0, 0, 0, 0};
         xf_rows_owned(T, ntris, n - 1, n, &mine);   /* the caller's share */
         pthread_mutex_lock(&s_pool.lock);
         while (s_pool.pending != 0)
             pthread_cond_wait(&s_pool.done, &s_pool.lock);
         pthread_mutex_unlock(&s_pool.lock);
-        total->depth_fail += mine.depth_fail;
-        total->pixels += mine.pixels;
-        total->zpass += mine.zpass;
+        xf_count_add(total, &mine);
     }
 
     {
         int ran = 1;                          /* the caller always draws */
         for (k = 0; k < n - 1; k++) {
             if (s_pool.cnt[k].pixels) ran++;
-            total->depth_fail += s_pool.cnt[k].depth_fail;
-            total->pixels += s_pool.cnt[k].pixels;
-            total->zpass += s_pool.cnt[k].zpass;
+            xf_count_add(total, &s_pool.cnt[k]);
         }
         s_raster_last_workers = ran;
     }
@@ -3269,17 +3357,32 @@ static long s_xfq_px;
 
 static void xf_queue_flush(void)
 {
-    XfCount cnt = {0, 0, 0};
+    XfCount cnt = {0, 0, 0, 0, 0};
     int i;
 
     if (!s_xfq_n)
         return;
     for (i = 0; i < s_xfq_n; i++)
         s_xfq_tris[i] = s_xfq[i].t;
-    xf_rows_parallel(s_xfq_tris, s_xfq_n, s_xfq_px, &cnt);
+    {
+        /* The same test xf_rows_parallel makes. */
+        int pooled = s_xfq_px >= NV_RASTER_MT_MIN_PIXELS && raster_pool_size() > 1;
+        uint64_t t0 = xbox_HostNowNs();
+        xf_rows_parallel(s_xfq_tris, s_xfq_n, s_xfq_px, &cnt);
+        t0 = xbox_HostNowNs() - t0;
+        if (pooled) {
+            s_gpu_time.px_pooled += t0;
+            s_gpu_time.pooled_runs++;
+        } else {
+            s_gpu_time.px_serial += t0;
+            s_gpu_time.serial_runs++;
+        }
+    }
     s_gpu.xf_depth_fail += cnt.depth_fail;
     s_gpu.xf_pixels += cnt.pixels;
     s_gpu.zpass_count += cnt.zpass;
+    s_gpu.pixels += cnt.written;
+    note_pixel_max(&s_gpu.pixel_max, cnt.max);
     s_xfq_n = 0;
     s_xfq_px = 0;
 }
@@ -3289,8 +3392,10 @@ static void xf_queue_push(const XfTri *T)
     XfQueued *q;
 
     if (!s_xfq && !(s_xfq = (XfQueued *)malloc(XF_QUEUE_MAX * sizeof *s_xfq))) {
-        XfCount cnt = {0, 0, 0};
+        XfCount cnt = {0, 0, 0, 0, 0};
         xf_rows_parallel(T, 1, 0, &cnt);
+        s_gpu.pixels += cnt.written;
+        note_pixel_max(&s_gpu.pixel_max, cnt.max);
         return;
     }
     if (s_xfq_n == XF_QUEUE_MAX)
@@ -3307,7 +3412,7 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
                                const Nv2aVshOutput *vc)
 {
     XfTri T;
-    XfCount cnt = {0, 0, 0};
+    XfCount cnt = {0, 0, 0, 0, 0};
     const Nv2aVshOutput *v[3];
     const float *a, *b, *c;
     float area, su = 1.0f, sv = 1.0f;
@@ -3614,12 +3719,15 @@ static void xf_set_viewport(void)
 static void raster_batch_program(void)
 {
     uint32_t i, n = s_gpu.idx_count;
+    uint64_t t0;
 
     if (!s_xf && !(s_xf = (Nv2aVshOutput *)calloc(NV_MAX_INDICES, sizeof *s_xf)))
         return;
+    t0 = xbox_HostNowNs();
     for (i = 0; i < n; i++)
         if (!transform_vertex(s_gpu.idx[i], &s_xf[i]))
             return;                                    /* no program loaded */
+    s_gpu_time.vertex += xbox_HostNowNs() - t0;
     xf_set_viewport();
     {
         const VertexAttr *tc = texcoord_attr();
@@ -3938,8 +4046,9 @@ static void draw_primitive(void)
 
     {
         uint32_t t0 = s_gpu.tris_drawn;
-        uint64_t p0 = s_gpu.pixels;
+        uint64_t p0 = s_gpu.pixels, ns = xbox_HostNowNs();
         raster_batch();
+        s_gpu_time.draw += xbox_HostNowNs() - ns;
         if (s_ftrace == 2) {
             fprintf(stderr, "[FTRACE] %s prim %u n %u surf %08X %ux%u+%u+%u"
                     " pitch %u | tex %s %08X %ux%u fmt %02X | blend %u %X/%X"
@@ -4456,6 +4565,43 @@ static void flip_hold_report(void)
     h->held_ns = 0;
 }
 
+/* The time line of the periodic [GPU] report (see s_gpu_time), then reset.
+ * "draws" holds vertices, pixels and the rest of a batch (clipping, triangle
+ * setup, screen-space batches); "other" is the wall time outside draws and
+ * clears. A draw-bound executor shows other near 0; a title the executor is
+ * waiting on shows it near the wall time. */
+static void gpu_time_report(void)
+{
+    uint64_t now = xbox_HostNowNs();
+
+    if (s_gpu_time.since && now > s_gpu_time.since) {
+        uint64_t wall = now - s_gpu_time.since;
+        uint64_t px = s_gpu_time.px_serial + s_gpu_time.px_pooled;
+        uint64_t busy = s_gpu_time.draw + s_gpu_time.clear;
+        uint64_t rest = s_gpu_time.draw > s_gpu_time.vertex + px
+                      ? s_gpu_time.draw - s_gpu_time.vertex - px : 0;
+        fprintf(stderr, "[GPU] time %.0f ms: draws %.0f (vertices %.0f, pixels"
+                        " %.0f on the executor in %u runs + %.0f pooled in %u,"
+                        " rest %.0f), clears %.0f, other %.0f\n",
+                wall / 1e6, s_gpu_time.draw / 1e6, s_gpu_time.vertex / 1e6,
+                s_gpu_time.px_serial / 1e6, s_gpu_time.serial_runs,
+                s_gpu_time.px_pooled / 1e6, s_gpu_time.pooled_runs, rest / 1e6,
+                s_gpu_time.clear / 1e6, wall > busy ? (wall - busy) / 1e6 : 0.0);
+    }
+    memset(&s_gpu_time, 0, sizeof s_gpu_time);
+    s_gpu_time.since = now;
+}
+
+/* What gpu_time_report would print, for tests: ns[] is draw, vertex, pixels
+ * on the executor, pixels pooled, clear; runs[] executor, pooled. */
+void nv2a_gpu_time(uint64_t ns[5], uint32_t runs[2])
+{
+    ns[0] = s_gpu_time.draw;      ns[1] = s_gpu_time.vertex;
+    ns[2] = s_gpu_time.px_serial; ns[3] = s_gpu_time.px_pooled;
+    ns[4] = s_gpu_time.clear;
+    runs[0] = s_gpu_time.serial_runs; runs[1] = s_gpu_time.pooled_runs;
+}
+
 static int s_exec_inited;
 
 /* SET_TRANSFORM_CONSTANT(i), 0x0B80..0x0BFC on the 3D subchannel, without
@@ -4753,7 +4899,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case NV097_SET_BLEND_FUNC_DFACTOR:
         s_gpu.blend_dfactor = param;
         break;
-    case NV097_CLEAR_SURFACE:
+    case NV097_CLEAR_SURFACE: {
+        uint64_t ns = xbox_HostNowNs();
         if (s_ftrace == 2)
             fprintf(stderr, "[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
                     param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
@@ -4761,7 +4908,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         clear_surface(param);
         if (param & 0x01)                         /* Z */
             zbuf_clear();
+        s_gpu_time.clear += xbox_HostNowNs() - ns;
         break;
+    }
 
     case NV097_SET_BEGIN_END:
         if (param) {
@@ -5276,6 +5425,7 @@ void nv2a_pb_exec_report(void)
         last_ms = now;
     }
     flip_hold_report();
+    gpu_time_report();
     fprintf(stderr, "[GPU] surface 0x%08X pitch %u clip %ux%u+%u+%u"
                     " clears %u | %u unhandled methods (%d distinct)\n",
             s_gpu.color_offset, s_gpu.pitch, s_gpu.clip_w, s_gpu.clip_h,
