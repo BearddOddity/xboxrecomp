@@ -69,6 +69,7 @@ extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 extern void nv2a_pb_exec_report(void);
 extern void nv2a_pb_exec_report_sink(int (*fn)(const char *, size_t));
 extern int nv2a_pb_exec_report_drain(unsigned ms, unsigned long *dropped);
+extern void nv2a_pb_exec_log(const char *fmt, ...);
 
 static int s_fail;
 #define CHECK(cond, ...) do { if (!(cond)) { s_fail++; printf("FAIL: " __VA_ARGS__); printf("\n"); } else { printf("ok: " __VA_ARGS__); printf("\n"); } } while (0)
@@ -159,6 +160,15 @@ int main(void)
         CHECK(count(s_got, "[GPU] surface ") == 3, "the third report arrived");
         CHECK(!strstr(s_got, "clear colour"), "a line outside a report does not go to the writer");
     }
+    /* A back end's periodic line goes the same way: back at once, to the
+     * writer, not to stderr. */
+    t0 = now_ms();
+    nv2a_pb_exec_log("  [BACKEND] %d draws\n", 1234);
+    t1 = now_ms();
+    CHECK(t1 - t0 < 75, "a logged line does not wait for the write (%.1f ms)", t1 - t0);
+    nv2a_pb_exec_report_drain(5000, NULL);
+    s_got[s_got_len] = 0;
+    CHECK(strstr(s_got, "  [BACKEND] 1234 draws\n") != NULL, "the logged line arrived whole");
     {
         static char direct[65536];
         size_t n;
@@ -172,6 +182,7 @@ int main(void)
         CHECK(strstr(direct, "clear colour 0xFF123456") != NULL,
               "it goes straight to stderr, as before");
         CHECK(!strstr(direct, "[GPU] surface "), "the reports do not also go to stderr");
+        CHECK(!strstr(direct, "[BACKEND]"), "nor does the logged line");
     }
 
     printf("%s\n", s_fail ? "FAIL" : "PASS");

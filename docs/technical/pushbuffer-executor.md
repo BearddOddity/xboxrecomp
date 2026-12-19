@@ -112,8 +112,10 @@ and `report_end()` the executor's `fprintf`, `fputc` and `fflush` to stderr
 fill a buffer instead, and a writer thread writes it out while the walk goes
 on. At most 1 MB waits to be written (a report past that is counted and
 dropped); if the thread cannot be made, the report is written in place as
-before. An exit hook gives the writer 2 s to finish. `tests/nv2a_report_writer`
-checks it against a sink that takes 150 ms a write.
+before. An exit hook gives the writer 2 s to finish. A line printed elsewhere
+on this thread now and then goes the same way through `nv2a_pb_exec_log()`:
+the D3D11 back end's 5 s counts, printed at a flip. `tests/nv2a_report_writer`
+checks both against a sink that takes 150 ms a write.
 
 ## Fixed-Function Transform
 

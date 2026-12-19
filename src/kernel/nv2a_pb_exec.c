@@ -346,6 +346,23 @@ int nv2a_pb_exec_report_drain(unsigned ms, unsigned long *dropped)
     return done;
 }
 
+/* A line another part of the GPU path prints now and then on this thread
+ * (a back end's periodic counts): handed to the report writer the same way,
+ * so it does not wait on stderr either. Executor thread only. */
+void nv2a_pb_exec_log(const char *fmt, ...)
+{
+    va_list ap;
+    int outer = s_rep.building;
+
+    if (!outer)
+        report_begin();
+    va_start(ap, fmt);
+    report_vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    if (!outer)
+        report_end();
+}
+
 /* Would writing this surface land on the title's own image?
  *
  * NV097_SET_SURFACE_COLOR_OFFSET is an offset within the colour DMA object,
