@@ -25,23 +25,62 @@ def test_new_seeds_reads_the_count_seed_from_log_added():
     assert first_boot.new_seeds("no seeds found\n") == 0
 
 
-def _probe_call(tmp_path, monkeypatch, *more):
-    """The env_probe command main() runs for one round, with every step faked."""
+def _first_boot(tmp_path, monkeypatch, probe_results=(), *more):
+    """main() for one round with every step faked: each step exits 0 at once,
+    and the env_probe runs take (exit code, seconds) from probe_results in
+    turn (then (0, 60)). Returns (main's result, the commands run)."""
     proj = tmp_path / "game"
     (proj / "build" / "Release").mkdir(parents=True)
     (proj / "build" / "Release" / "game.exe").write_text("")
-    calls = []
+    calls, results = [], list(probe_results)
 
-    def fake_run(cmd, log, cwd=None, env=None):
+    def fake_call(cmd, log, cwd=None, env=None):
         calls.append(cmd)
         open(log, "a").close()
-        return True
+        if "tools.env_probe" in cmd:
+            return results.pop(0) if results else (0, 60.0)
+        return 0, 1.0
 
-    monkeypatch.setattr(first_boot, "_run", fake_run)
-    assert first_boot.main([str(proj), "--game-dir", str(tmp_path), "--rounds", "1", *more]) == 0
+    monkeypatch.setattr(first_boot, "_call", fake_call)
+    monkeypatch.setattr(first_boot, "NO_START_SECS", 0.01)
+    code = first_boot.main([str(proj), "--game-dir", str(tmp_path), "--rounds", "1", *more])
+    return code, calls
+
+
+def _probe_call(tmp_path, monkeypatch, *more):
+    """The env_probe command main() runs for one round."""
+    code, calls = _first_boot(tmp_path, monkeypatch, (), *more)
+    assert code == 0
     probe = [c for c in calls if "tools.env_probe" in c]
     assert len(probe) == 1
     return probe[0]
+
+
+def test_exit_text_shows_windows_status_codes_in_hex():
+    assert first_boot.exit_text(3221225794) == "0xC0000142"     # DLL init failed
+    assert first_boot.exit_text(-1073741502) == "0xC0000142"
+    assert first_boot.exit_text(1) == "1" and first_boot.exit_text(0) == "0"
+
+
+def test_a_probe_that_fails_stops_first_boot(tmp_path, monkeypatch, capsys):
+    # dies at once twice (seen: 0xC0000142 after 0 s, right after a session
+    # restart): tried once more, then an error, never "done"
+    code, calls = _first_boot(tmp_path, monkeypatch, [(3221225794, 0.0), (3221225794, 0.0)])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert len([c for c in calls if "tools.env_probe" in c]) == 2
+    assert "env_probe exited 0xC0000142 after 0s without running the game" in out
+    assert "env_probe failed (exit 0xC0000142)" in out and "done" not in out
+    # fails after running a while: no second try
+    code, calls = _first_boot(tmp_path / "b", monkeypatch, [(1, 600.0)])
+    assert code == 1 and len([c for c in calls if "tools.env_probe" in c]) == 1
+
+
+def test_a_probe_that_did_not_start_is_tried_once_more(tmp_path, monkeypatch, capsys):
+    code, calls = _first_boot(tmp_path, monkeypatch, [(3221225794, 0.0), (0, 900.0)])
+    out = capsys.readouterr().out
+    assert code == 0 and len([c for c in calls if "tools.env_probe" in c]) == 2
+    assert "no unresolved call targets: done" in out
 
 
 def test_final_secs_is_passed_to_env_probe_only_when_given(tmp_path, monkeypatch):

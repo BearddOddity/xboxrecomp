@@ -15,7 +15,10 @@ into the lifter. Each step has its own tool; this runs them in order:
      only ever passed as an argument, so static analysis does not see them, the
      thread dies at birth, and the title waits for its work forever.
 
-When step 4 adds a seed the loop runs again (--rounds, default 4). Run it from
+When step 4 adds a seed the loop runs again (--rounds, default 4). A probe
+that fails stops the loop with an error: one that dies at once (Windows has
+refused to start a process with 0xC0000142, DLL init failed, after a session
+restart) is tried once more first. Run it from
 the toolkit checkout (where tools/ lives), after tools.new_game:
 
     py -3 -m tools.new_game ../my-game --xbe game_files/default.xbe
@@ -77,15 +80,50 @@ def probe_summary(lines):
     return [ln.rstrip() for ln in lines if ln.startswith(_SUMMARY)]
 
 
-def _run(cmd, log, cwd=None, env=None):
+def exit_text(code):
+    """A process exit code as Windows shows it: an NTSTATUS such as
+    3221225794 is 0xC0000142 (DLL init failed)."""
+    return "0x%08X" % (code & 0xFFFFFFFF) if code < 0 or code > 255 else "%d" % code
+
+
+def _call(cmd, log, cwd=None, env=None):
+    """Run cmd with its output appended to log: (exit code, seconds)."""
     t = time.monotonic()
     with open(log, "a", encoding="utf-8") as fh:
         fh.write("\n$ %s\n" % " ".join('"%s"' % c if " " in c else c for c in cmd))
         fh.flush()
         code = subprocess.call(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=cwd, env=env)
-    print("  %-14s exit %d  %4ds" % (os.path.basename(cmd[2] if cmd[1] == "-m" else cmd[0]),
-                                     code, time.monotonic() - t))
-    return code == 0
+    secs = time.monotonic() - t
+    print("  %-14s exit %s  %4ds" % (os.path.basename(cmd[2] if cmd[1] == "-m" else cmd[0]),
+                                     exit_text(code), secs))
+    return code, secs
+
+
+def _run(cmd, log, cwd=None, env=None):
+    return _call(cmd, log, cwd, env)[0] == 0
+
+
+# A probe that exits this soon never ran a game: worth one more try.
+NO_START_SECS = 10
+
+
+def run_probe(cmd, log, cwd, env):
+    """Run tools.env_probe; True when it finished. One that fails within
+    NO_START_SECS is started once more, NO_START_SECS later: it did not get
+    as far as a game, and its round would otherwise end with no logs, read
+    as "no unresolved call targets" -- a finished boot that never ran."""
+    for attempt in (1, 2):
+        code, secs = _call(cmd, log, cwd, env)
+        if code == 0:
+            return True
+        if attempt == 1 and secs < NO_START_SECS:
+            print("  env_probe exited %s after %ds without running the game: once more"
+                  " in %ds" % (exit_text(code), secs, NO_START_SECS))
+            time.sleep(NO_START_SECS)
+            continue
+        print("env_probe failed (exit %s): see %s" % (exit_text(code), log))
+        return False
+    return False
 
 
 def main(argv=None):
@@ -148,9 +186,11 @@ def main(argv=None):
         out = os.path.join(proj, "first_boot", "round%d" % rnd)
         shutil.rmtree(out, ignore_errors=True)
         os.makedirs(out)
-        _run(py + probe_cmd(exe[0], args.secs, os.path.join(proj, "recomp.env"),
-                            os.path.join(out, "logs"), xbe, args.final_secs),
-             os.path.join(out, "probe.txt"), proj, dict(env, RECOMP_GAME_DIR=args.game_dir))
+        if not run_probe(py + probe_cmd(exe[0], args.secs, os.path.join(proj, "recomp.env"),
+                                         os.path.join(out, "logs"), xbe, args.final_secs),
+                         os.path.join(out, "probe.txt"), proj,
+                         dict(env, RECOMP_GAME_DIR=args.game_dir)):
+            return 1
         with open(os.path.join(out, "probe.txt"), encoding="utf-8", errors="replace") as fh:
             for ln in probe_summary(fh):
                 print("  " + ln)
