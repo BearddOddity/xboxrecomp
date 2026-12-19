@@ -101,6 +101,22 @@ survey's and the unhandled-method ranking) are indexed by method instead of
 searched: the survey's search was about 40% of the thread in a *X-Men Legends*
 level.
 
+## Reports Written by Their Own Thread
+
+The title waits on the poll thread: D3D spins on `DMA_GET`, and GET moves as
+the walk goes. The periodic `[GPU]` report (`RECOMP_PB_REPORT_MS`) is about a
+hundred stderr lines, and where stderr is a redirected file or a console
+window one write can cost milliseconds: a report held the thread 250-400 ms,
+so the title showed a frame that long every report. Between `report_begin()`
+and `report_end()` the executor's `fprintf`, `fputc` and `fflush` to stderr
+fill a buffer instead, and a writer thread writes it out while the walk goes
+on. At most 1 MB waits to be written (a report past that is counted and
+dropped); if the thread cannot be made, the report is written in place as
+before. An exit hook gives the writer 2 s to finish. A line printed elsewhere
+on this thread now and then goes the same way through `nv2a_pb_exec_log()`:
+the D3D11 back end's 5 s counts, printed at a flip. `tests/nv2a_report_writer`
+checks both against a sink that takes 150 ms a write.
+
 ## Fixed-Function Transform
 
 Batches drawn with `SET_TRANSFORM_EXECUTION_MODE` (`0x1E94`) on "fixed" used to
