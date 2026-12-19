@@ -392,7 +392,12 @@ runtime switches (`tools.env_probe --lock`, results in `recomp.env`), and feed
 the functions the runs found missing back into the lifter, then go again.
 A title that loads for minutes needs a longer last probe run: add
 `--final-secs 300` (passed to `env_probe`; leave it out for the probe's own
-default):
+default). To drive it past a "press Start" screen, set a pad script in the
+shell first (`RECOMP_PAD_SCRIPT=@config/menu_script.txt`): every run inherits
+it, and when its first press comes after the short runs, the last long runs
+also try `RECOMP_USB` and the other switches that only matter once the title
+has input. A probe that fails stops the loop with an error; one that dies at
+launch is tried once more first:
 
 ```bash
 py -3 -m tools.first_boot path/to/my_xbox_game --game-dir "D:/games/My Game"   # from the xboxrecomp clone
