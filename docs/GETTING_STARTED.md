@@ -395,8 +395,12 @@ the functions the runs found missing back into the lifter, then go again:
 py -3 -m tools.first_boot path/to/my_xbox_game --game-dir "D:/games/My Game"   # from the xboxrecomp clone
 ```
 
-Each round's probe table and logs stay in the project (`first_boot/round<N>/`).
-Read on for what it does when you need to do a step by hand.
+It works on this one game only: one project, one game folder. The rounds
+repeat for that game (`--rounds`, default 4; `--rounds 1` for a single pass);
+nothing in the toolkit recompiles a batch of games. For another game, make its
+project and run it again. Each round's probe table and logs stay in the
+project (`first_boot/round<N>/`). Read on for what it does when you need to do
+a step by hand.
 
 ## Step 8: Debug Iteratively
 

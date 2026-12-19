@@ -1,8 +1,10 @@
 """From a fresh game project to the furthest boot the switches reach, unattended.
 
-A first boot takes the same loop on every title: lift, build, find the
-runtime switches it needs, and feed the functions the run found missing back
-into the lifter. Each step has its own tool; this runs them in order:
+One game per run: it takes one project, one --game-dir and one XBE, and never
+looks for other games. For that game a first boot is a loop: lift, build,
+find the runtime switches it needs, and feed the functions the run found
+missing back into the lifter. Each step has its own tool; this runs them in
+order:
 
   1. disasm (with the project's config/seed_functions.json), func_id,
      abi_analysis and recomp into the project's src/recomp/gen
