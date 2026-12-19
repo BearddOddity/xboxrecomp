@@ -280,10 +280,21 @@ of the code here:
   from the projected, mirrored one. Decide culling per triangle from the
   projected screen positions and draw with the rasteriser's culling off.
 
-Not passed on yet: the register-combiner state, and texture stages 1–3 (a back
-end sees stage 0 and the diffuse colour), so effects that need a second stage
-or a combiner program only appear on the CPU rasteriser. Extend `Nv2aBatch`
-when it matters rather than adding callbacks.
+By default a back end sees stage 0 and the diffuse colour. `Nv2aBackend.flags`
+asks for more, and the executor builds the extra data only for a back end that
+sets the bit, so every other path is unchanged:
+
+| Flag | The back end gets |
+|---|---|
+| `NV2A_BACKEND_WANT_PIPELINE` | `Nv2aBatch.ex` (per vertex: both colours, the fog factor, the four stages' coordinates, texel-addressed ones already divided by the texture size), `stages[4]` (each stage's texture, `NULL` when its shader stage takes none) and `comb` (the combiner registers plus the fog colour and `SHADER_OTHER_STAGE_INPUT`): what it needs to run the NV2A's pixel pipeline itself. |
+| `NV2A_BACKEND_CLIPS_HOMOGENEOUS` | triangles that reach behind the eye whole, with the signed `1/w` in `rhw` (negative behind the eye), instead of cut at the near plane. A vertex with w = 0 still drops its triangle. |
+| `NV2A_BACKEND_GPU_VERTEX_PROGRAMS` | vertex-program batches untransformed, through `draw_vp` (`Nv2aVpBatch`): the distinct vertices' program inputs (only the inputs the program reads; an input with no array at its current value), an indexed triangle list in the order the CPU route draws (so `RECOMP_STRIP_ALT_WINDING` applies to both), the microcode up to its FINAL instruction, the 192 constants, the fog registers, the stage textures and the combiners. A batch with no program loaded or with indices past 64 K takes the CPU route. |
+
+P8 textures carry their palette (`Nv2aTexture.palette`, `palette_len`), and
+`nv2a_backend_decode_texture` reads it. `d3d8_mip_level` (`d3d8_swizzle.h`)
+gives a swizzled or DXT texture's mip level offsets for a back end that uploads
+the levels. `tests/nv2a_backend_pipeline` checks each of these. Extend
+`Nv2aBatch` when more is needed rather than adding callbacks.
 
 ## Switches
 
