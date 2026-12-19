@@ -36,7 +36,7 @@ Start here when a title does not run. See [Step 6: Iterative Debugging](../pipel
 
 | Variable | Default | What it does | Where |
 |---|---|---|---|
-| `RECOMP_WATCHDOG_SECS=N` | off | Dumps registers, PUT/GET and the guest stack when the title stops making progress for N seconds. | `xbox_memory_layout.c` |
+| `RECOMP_WATCHDOG_SECS=N` | off | Dumps registers, PUT/GET, the main thread's guest stack and every live spawned guest thread's stack (`[THREAD]` lines) when the title stops making progress for N seconds. | `xbox_memory_layout.c`, `kernel_bridge.c` |
 | `RECOMP_WATCH=<va>` | off | Names the guest code that writes a value at an address (a callback slot, a "ready" flag). Wrap the address in `[` `]` to watch the word it points to. | `xbox_memory_layout.c` |
 | `RECOMP_WATCH_LEN` | off | Length in bytes of the watched range. | `xbox_memory_layout.c` |
 | `RECOMP_WAIT_LOG=1` | off | One `[WAIT]` line for each single-object wait that timed out or lasted 500 ms or more. With `RECOMP_WATCHDOG_SECS`, the watchdog also lists every wait still in progress (`[WAIT] still blocked`), which is the only way to see a thread blocked forever. | `kernel_sync.c` |
@@ -108,6 +108,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_PB_EXEC` | off | Executes the title's pushbuffer. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
 | `RECOMP_D3D_DEVICE=<va>` | off | The guest global holding the title's XDK D3D device pointer; `py -3 -m tools.d3d_wait game/default.xbe` finds it, and `tools.env_probe` tries it itself. Answers D3D's GPU wait (device+0x2C vs `*(device+0x30)`) that otherwise stalls a title with no frames: with `RECOMP_PB_EXEC` the executor's semaphore releases land in that word; without it the word is kept equal to the write sequence (GPU always caught up). See [D3D device context](../technical/d3d8ltcg-device-context.md). A title with its own D3D keeps the pair elsewhere: `RECOMP_D3D_DEVICE=<va>:<put>:<get>` names the offsets of the write sequence and of the pointer to the GPU-read word (read them off the title's spin loop when `tools.d3d_wait` finds nothing; the values are per title and go in its `recomp.env`). | `xbox_memory_layout.c`, `nv2a_pb_exec.c` |
 | `RECOMP_D3D_CAUGHT_UP=1` | off | With `RECOMP_D3D_DEVICE` and `RECOMP_PB_EXEC`, keeps the GPU reading as caught up instead of using the executor's releases. | `xbox_memory_layout.c` |
+| `RECOMP_D3D_CAUGHT_UP_FILL=1` | off | With `RECOMP_D3D_DEVICE` and `RECOMP_PB_EXEC`, fills the GPU-read word up to the write sequence when the executor has consumed all submitted work (`GET == PUT`), and only when the register pair and write sequence stay unchanged across the confirmation reads. Also keeps the PGRAPH `0x400B10` fence latch aligned with the semaphore under every pushbuffer walker. Off, or set to `0`, keeps the old executor-releases-only behavior. | `xbox_memory_layout.c`, `nv2a_pb_exec.c` |
 | `RECOMP_PB_SCAN` | off | Read-only survey of the pushbuffer; ranks what is not implemented. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
 | `RECOMP_PB_WALK=dma` | off | Walks the pushbuffer as the DMA engine does, which delivers D3D's software-method interrupt. | `nv2a_pb_scan.c` |
 | `RECOMP_NV2A_TRACE` | off | Shows whether `DMA_PUT` moves at all. | `xbox_memory_layout.c` |
@@ -160,6 +161,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_VIDEO_480P=1` | off | Advertises the 480p EEPROM flag to the title. This does not change host presentation by itself. | `kernel_xbox.c` |
 | `RECOMP_FMV_HOST` | off | Plays a movie through the host player when the title asks to. A substitute for the title's own output. | `kernel_bridge.c` |
 | `RECOMP_PVIDEO=1` | off | With `RECOMP_FB_WINDOW`: traps the video overlay's register page so the window draws each overlay frame and hands its bank back. Without it a movie player that presents through the overlay waits forever for its first frame to be taken. | `nv2a_mmio_hook.c` |
+| `RECOMP_PVIDEO_LOG=1` | off | Prints the video overlay's pending-bank decisions (presented, or why a bank was refused) and its register state, for overlay bring-up. With `RECOMP_PVIDEO=1` it also says when the trap is set up. | `fb_present.c`, `nv2a_mmio_hook.c` |
 | `RECOMP_FMV_DUMP=<prefix>` | off | Writes two frames of a movie as BMP evidence. | `video_pump.c` |
 
 ## Audio

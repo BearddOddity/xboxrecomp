@@ -254,6 +254,18 @@ uint32_t xbox_Nv2aFenceWordVa(void);
  * For the pushbuffer executor's semaphore releases. */
 uint32_t xbox_D3dSemaphoreVa(void);
 
+/* Whether RECOMP_D3D_CAUGHT_UP_FILL is active for the executor-owned word
+ * (set to anything but empty or a leading '0'). */
+int xbox_D3dCaughtUpFillEnabled(void);
+
+/* Fill *sem with write_seq only when the executor has consumed everything
+ * submitted (GET == PUT), the register pair and write sequence stay unchanged
+ * across the confirmation reads, and sem trails write_seq. Returns 1 if it
+ * wrote the word. For the pushbuffer executor's caught-up fill and its test. */
+int xbox_D3dCaughtUpFill(volatile uint32_t *sem, uint32_t put, uint32_t get,
+                         uint32_t write_seq, uint32_t put_after,
+                         uint32_t get_after, uint32_t write_seq_after);
+
 void xbox_MemoryLayoutShutdown(void);
 
 /**
@@ -295,6 +307,11 @@ int xbox_PosixMmioFault(void *ucv, uintptr_t fault);
  * RECOMP_WATCHDOG_SECS seconds. Call from the thread that runs guest code;
  * does nothing unless that variable is set. */
 void xbox_WatchdogStart(void);
+
+/* Print a [THREAD] line for every live spawned guest thread (its ctx1/ctx2,
+ * stack top, esp and kernel caller) and the code addresses on its stack.
+ * The watchdog calls it; kernel_bridge.c keeps the table. */
+void xbox_GuestThreadsDump(void);
 
 /* Print the globals named by RECOMP_PEEK, tagged with `label`. No-op when
  * RECOMP_PEEK is unset. Called at a hang and at an early exit. */
