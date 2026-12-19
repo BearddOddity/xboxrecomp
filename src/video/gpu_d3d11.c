@@ -972,6 +972,15 @@ static void cube_faces_from_targets(Tex *e, const Nv2aTexture *t, const Surf *ta
 /* The shader resource for a stage, or NULL (the stage then reads as a failed
  * fetch, as on the CPU path). *on gets the stage's flags (1 texture, 2 alpha
  * reads 1, 4 cube map), uvx where its coordinates land in what is bound. */
+/* Whether cache entry e holds texture t as the stage reads it. */
+static int tex_is(const Tex *e, const Nv2aTexture *t, uint32_t levels, int cube)
+{
+    return e->offset == t->offset && e->w == t->width && e->h == t->height
+        && e->pitch == t->pitch && e->color == t->color && e->levels == levels
+        && e->palette == t->palette && e->palette_len == t->palette_len
+        && e->cube == (uint32_t)cube && e->stride == (cube ? t->face_stride : 0u);
+}
+
 static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Surf *target,
                                          uint32_t *on, float uvx[4])
 {
@@ -1018,12 +1027,17 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
         ^ ((uint64_t)t->color << 48) ^ ((uint64_t)t->width << 32)
         ^ ((uint64_t)t->height << 16) ^ t->pitch ^ ((uint64_t)levels << 60)
         ^ ((uint64_t)t->palette * 0xC2B2AE3D27D4EB4Full) ^ ((uint64_t)cube << 59);
-    slot = (uint32_t)(key ^ (key >> 29) ^ (key >> 47)) & (TEX_SLOTS - 1);
+    /* Two ways per set: two textures a frame uses that land on one set both
+     * stay; a third takes the one used longer ago. */
+    slot = (uint32_t)(key ^ (key >> 29) ^ (key >> 47)) & (TEX_SLOTS - 2);
     e = &s_tex[slot];
-    if (e->offset != t->offset || e->w != t->width || e->h != t->height
-        || e->pitch != t->pitch || e->color != t->color || e->levels != levels
-        || e->palette != t->palette || e->palette_len != t->palette_len
-        || e->cube != (uint32_t)cube || e->stride != (cube ? t->face_stride : 0u)) {
+    if (!tex_is(e, t, levels, cube)) {
+        Tex *o = &s_tex[slot + 1];
+        if (tex_is(o, t, levels, cube) || (!o->tex && !o->bad)
+            || ((e->tex || e->bad) && (int32_t)(e->used - o->used) > 0))
+            e = o;
+    }
+    if (!tex_is(e, t, levels, cube)) {
         tex_free(e);
         e->offset = t->offset;
         e->w = t->width;
