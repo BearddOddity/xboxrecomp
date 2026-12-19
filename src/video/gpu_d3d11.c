@@ -71,6 +71,10 @@ static uint8_t *guest(uint32_t va)
 }
 
 #define LOG(...) do { fprintf(stderr, "  [GPU-D3D11] " __VA_ARGS__); fflush(stderr); } while (0)
+/* The 5 s counts, printed at a flip on the executor thread: through the
+ * executor's report writer, so the title's frame does not wait on stderr. */
+extern void nv2a_pb_exec_log(const char *fmt, ...);
+#define STAT_LOG(...) nv2a_pb_exec_log("  [GPU-D3D11] " __VA_ARGS__)
 
 static ID3D11Device          *s_dev;
 static ID3D11DeviceContext   *s_ctx;
@@ -1843,12 +1847,12 @@ static void be_flip(void)
         char most[3][96];
         int i, k;
 
-        LOG("%.1f s: %llu draws (%llu vertex-program), %llu triangles, %.0f ms submitting; "
+        STAT_LOG("%.1f s: %llu draws (%llu vertex-program), %llu triangles, %.0f ms submitting; "
             "%llu shaders compiled, %llu batches skipped\n", secs,
             (unsigned long long)s_stat.draws, (unsigned long long)s_stat.vp_draws,
             (unsigned long long)s_stat.tris, (double)s_stat.ticks * ms,
             (unsigned long long)s_stat.compiles, (unsigned long long)s_stat.skipped);
-        LOG("  targets: %llu read back (shown %llu, other shape over them %llu, sampled "
+        STAT_LOG("  targets: %llu read back (shown %llu, other shape over them %llu, sampled "
             "in another shape %llu, evicted %llu), %llu uploaded (new %llu, CPU-written "
             "%llu), %llu sampled in place, %llu self-copies, %llu cube faces copied\n",
             (unsigned long long)(s_stat.rb[RB_SHOW] + s_stat.rb[RB_OVERLAP]
@@ -1872,10 +1876,10 @@ static void be_flip(void)
                 best->n = 0;
             }
         }
-        LOG("  textures: %llu made, %llu re-made%s%s%s\n",
+        STAT_LOG("  textures: %llu made, %llu re-made%s%s%s\n",
             (unsigned long long)s_stat.tex_made, (unsigned long long)s_stat.tex_redone,
             most[0], most[1], most[2]);
-        LOG("  ms: decoding %.0f, reading back %.0f, uploading %.0f, hashing %.0f\n",
+        STAT_LOG("  ms: decoding %.0f, reading back %.0f, uploading %.0f, hashing %.0f\n",
             (double)s_stat.t_decode * ms, (double)s_stat.t_readback * ms,
             (double)s_stat.t_upload * ms, (double)s_stat.t_hash * ms);
         memset(&s_stat, 0, sizeof s_stat);
