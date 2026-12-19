@@ -798,6 +798,30 @@ static int backend_draws(void)
     return s_backend && s_backend->draw;
 }
 
+/* The rectangle CLEAR_SURFACE fills, x0 .. x1 and y0 .. y1 exclusive: the
+ * clip; for a swizzled surface CLEAR_RECT instead when the title sent both
+ * halves, cut to the surface. The clear covers CLEAR_RECT, not the surface
+ * clip: SSX 3 clears its 128x128 shadow maps whole but draws them through a
+ * 124x124 clip, and samples them clamped -- the ring the clip leaves must be
+ * the clear colour, or everything outside a shadow is dark. */
+static void clear_rect(int swizzled, uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y1)
+{
+    *x0 = s_gpu.clip_x; *x1 = s_gpu.clip_x + s_gpu.clip_w;
+    *y0 = s_gpu.clip_y; *y1 = s_gpu.clip_y + s_gpu.clip_h;
+    if (!swizzled)
+        return;
+    if ((s_gpu.clear_rect_set & 3) == 3) {
+        *x0 = s_gpu.clear_rect_h & 0xFFFF; *x1 = (s_gpu.clear_rect_h >> 16) + 1;
+        *y0 = s_gpu.clear_rect_v & 0xFFFF; *y1 = (s_gpu.clear_rect_v >> 16) + 1;
+    }
+    {
+        uint32_t sw = 1u << ((s_gpu.format >> 16) & 0xF);
+        uint32_t sh = 1u << ((s_gpu.format >> 24) & 0xF);
+        if (*x1 > sw) *x1 = sw;
+        if (*y1 > sh) *y1 = sh;
+    }
+}
+
 static void current_surface(Nv2aSurface *out)
 {
     out->color_va        = dma_resolve(s_gpu.color_offset);
@@ -808,6 +832,10 @@ static void current_surface(Nv2aSurface *out)
     out->aa_sx           = s_gpu.aa_sx > 1.5f ? 2 : 1;
     out->aa_sy           = s_gpu.aa_sy > 1.5f ? 2 : 1;
     out->format          = s_gpu.format;
+    out->clip_x          = s_gpu.clip_x;
+    out->clip_y          = s_gpu.clip_y;
+    clear_rect(((s_gpu.format >> 8) & 0xF) == 2, &out->clear_x0, &out->clear_y0,
+               &out->clear_x1, &out->clear_y1);
 }
 
 /* Render state in the NV2A's own values, gathered from what the executor
@@ -935,24 +963,12 @@ static void clear_surface(uint32_t param)
 
     surface_swizzle_update();
     if (s_swz_on) {
-        /* The clear covers CLEAR_RECT, not the surface clip: SSX 3 clears
-         * its 128x128 shadow maps whole but draws them through a 124x124
-         * clip, and samples them clamped -- the ring the clip leaves must be
-         * the clear colour, or everything outside a shadow is dark. */
         uint8_t *base = mem + s_gpu.color_base;
-        uint32_t sw = 1u << ((s_gpu.format >> 16) & 0xF);
-        uint32_t sh = 1u << ((s_gpu.format >> 24) & 0xF);
-        uint32_t x0 = s_gpu.clip_x, x1 = s_gpu.clip_x + s_gpu.clip_w;
-        uint32_t y0 = s_gpu.clip_y, y1 = s_gpu.clip_y + s_gpu.clip_h;
+        uint32_t x0, x1, y0, y1;
         uint16_t v16 = (uint16_t)(((s_gpu.clear_color >> 8) & 0xF800)
                                 | ((s_gpu.clear_color >> 5) & 0x07E0)
                                 | ((s_gpu.clear_color >> 3) & 0x001F));
-        if ((s_gpu.clear_rect_set & 3) == 3) {
-            x0 = s_gpu.clear_rect_h & 0xFFFF; x1 = (s_gpu.clear_rect_h >> 16) + 1;
-            y0 = s_gpu.clear_rect_v & 0xFFFF; y1 = (s_gpu.clear_rect_v >> 16) + 1;
-        }
-        if (x1 > sw) x1 = sw;
-        if (y1 > sh) y1 = sh;
+        clear_rect(1, &x0, &y0, &x1, &y1);
         for (y = y0; y < y1; y++)
             for (x = x0; x < x1; x++) {
                 size_t i = swizzle_deposit(x, s_swz_mx) | swizzle_deposit(y, s_swz_my);
@@ -2308,15 +2324,19 @@ static Nv2aVertex *backend_slot(void)
     return &s_bverts[s_bcount];
 }
 
+static uint32_t tex_face_stride(const Texture *t);
+
 /* Texture stage i as the title programmed it. Off unless its shader stage
- * takes a texture (not none, pass-through or clip plane; cube maps are not
- * handed over) and the texture is usable. */
+ * takes a texture (not none, pass-through or clip plane; a cube map only to
+ * a back end that asks for them) and the texture is usable. */
 static int backend_stage_texture(int i, Nv2aTexture *o)
 {
     const Texture *t = &s_gpu.texs[i];
     uint32_t mode = (s_gpu.rc.stage_program >> (i * 5)) & 0x1F;
 
-    if (!mode || mode == 4 || mode == 5 || t->cube)
+    if (!mode || mode == 4 || mode == 5)
+        return 0;
+    if (t->cube && !(s_backend && (s_backend->flags & NV2A_BACKEND_CUBE_MAPS)))
         return 0;
     if (!t->offset || !t->width || !t->height
         || !(tex_size_from_format(t->color) || t->pitch))
@@ -2332,6 +2352,8 @@ static int backend_stage_texture(int i, Nv2aTexture *o)
     o->filter = t->filter;
     o->palette = t->palette;
     o->palette_len = t->palette_len;
+    o->cube = t->cube ? 1u : 0u;
+    o->face_stride = t->cube ? tex_face_stride(t) : 0u;
     return 1;
 }
 
@@ -2449,6 +2471,8 @@ static void backend_flush(int textured)
         tex.filter = s_gpu.texs[0].filter;
         tex.palette = s_gpu.texs[0].palette;
         tex.palette_len = s_gpu.texs[0].palette_len;
+        tex.cube = 0;
+        tex.face_stride = 0;
         batch.texture = &tex;
     }
     s_backend->draw(&surf, &batch);
