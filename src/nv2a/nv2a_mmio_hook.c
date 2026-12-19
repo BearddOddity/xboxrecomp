@@ -505,6 +505,11 @@ void nv2a_hook_pvideo_trap(ptrdiff_t xbox_mem_offset)
      * a second init would drop its model and VRAM. */
     if (g_nv2a_vram)
         return;
+    {
+        const char *log = getenv("RECOMP_PVIDEO_LOG");
+        if (log && *log == '1')
+            fprintf(stderr, "[PVIDEO] register trace enabled\n");
+    }
     /* The handler first, so the page is never protected without one. */
     if (!AddVectoredExceptionHandler(1, pvideo_veh)) {
         fprintf(stderr, "[NV2A] RECOMP_PVIDEO: no exception handler; overlay off\n");
