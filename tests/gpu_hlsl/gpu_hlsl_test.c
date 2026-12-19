@@ -20,6 +20,7 @@
 #include "nv2a_vsh_interp.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -279,6 +280,22 @@ static void text_cases(const char *dir)
         const char *s = gpu_hlsl_pipeline();
         CHECK(has(s, "VOut vs_screen(SIn i)") && has(s, "void gs_cull(") && has(s, "float4 ps_comb(VOut i)")
            && has(s, "float4 vs_quad(") && has(s, "float4 ps_fill("));
+        /* Stages: part of a render target (uvx), no-alpha formats over one,
+         * cube maps; the clear quad's depth. */
+        CHECK(has(s, "float4 uvx[4];") && has(s, "float4 qz;") && has(s, "TextureCube cx3 : register(t7);"));
+        CHECK(has(s, "c = cu.Sample(s, tc.xyz);") && has(s, "tc.xy / q * x.xy + x.zw")
+           && has(s, "if ((on & 2) != 0) c.a = 1;"));
+        CHECK(has(s, "stage(tx3, cx3, sm3, tc3, (prog >> 15) & 31, texon.w, uvx[3])"));
+        CHECK(has(s, "return float4(p * float2(2, -2) + float2(-1, 1), qz.x, 1);"));
+    }
+    /* The C constant buffers lay out as the HLSL ones: float4 rows. */
+    {
+        CHECK(sizeof(GpuDrawCB) == 128 && sizeof(GpuCombCB) == 560);
+        CHECK(offsetof(GpuCombCB, texon) == 448 && offsetof(GpuCombCB, fill) == 464);
+        CHECK(offsetof(GpuCombCB, uvx) == 480 && offsetof(GpuCombCB, qz) == 544);
+    }
+    {
+        const char *s = gpu_hlsl_pipeline();
         if (dir) {
             char path[512];
             FILE *f;

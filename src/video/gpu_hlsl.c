@@ -18,8 +18,9 @@
  *
  * The pixel pipeline is nv2a_combiner.c (eval_generic) and the executor's
  * stage fetch (rc_stage_fetch): stage modes none (0,0,0,1), 2D/3D projective
- * (s/q, t/q; q = 0 reads as 1), cube map without a cube texture (s, t),
- * pass-through (the clamped coordinate); a stage with no texture reads
+ * (s/q, t/q; q = 0 reads as 1), cube map (the face the direction points
+ * at; without a cube texture s, t), pass-through (the clamped coordinate);
+ * a stage with no texture reads
  * (1,1,1,1) as a failed fetch does, and the modes the CPU path reads as zero
  * (clip plane, bump, dot product) read zero here too.
  */
@@ -328,8 +329,10 @@ static const char k_pipeline[] =
 "  float4 k1[9];\n"
 "  uint4  misc;   /* control, final0, final1, stage program */\n"
 "  float4 fogc;\n"
-"  uint4  texon;\n"
+"  uint4  texon;  /* per stage: 1 texture, 2 alpha reads 1, 4 cube map */\n"
 "  float4 fill;\n"
+"  float4 uvx[4]; /* per stage: scale s t, offset s t (a part of a render target) */\n"
+"  float4 qz;     /* vs_quad's window z (0..1) */\n"
 "};\n"
 "struct VOut {\n"
 "  float4 pos : SV_Position;\n"
@@ -408,6 +411,10 @@ static const char k_pipeline[] =
 "Texture2D tx1 : register(t1);\n"
 "Texture2D tx2 : register(t2);\n"
 "Texture2D tx3 : register(t3);\n"
+"TextureCube cx0 : register(t4);\n"
+"TextureCube cx1 : register(t5);\n"
+"TextureCube cx2 : register(t6);\n"
+"TextureCube cx3 : register(t7);\n"
 "SamplerState sm0 : register(s0);\n"
 "SamplerState sm1 : register(s1);\n"
 "SamplerState sm2 : register(s2);\n"
@@ -438,15 +445,24 @@ static const char k_pipeline[] =
 "  if (m == 0x30) return x * 0.5;\n"
 "  return x;\n"
 "}\n"
-"float4 stage(Texture2D t, SamplerState s, float4 tc, uint mode, uint on) {\n"
+/* The executor's rc_stage_fetch. A stage reading part of a render target
+ * maps its coordinates into the target (uvx); a format with no alpha over a
+ * target reads alpha 1; a cube map samples the face the direction points at
+ * (in any other mode, face 0 is bound as a 2D texture). */
+"float4 stage(Texture2D t, TextureCube cu, SamplerState s, float4 tc, uint mode, uint on, float4 x) {\n"
+"  float4 c;\n"
 "  if (mode == 0) return float4(0, 0, 0, 1);\n"
 "  if (mode == 4) return saturate(tc);\n"
-"  if (mode == 1 || mode == 2) {\n"
-"    float q = tc.w != 0 ? tc.w : 1;\n"
-"    return on ? t.Sample(s, tc.xy / q) : float4(1, 1, 1, 1);\n"
+"  if (mode != 1 && mode != 2 && mode != 3) return float4(0, 0, 0, 0);\n"
+"  if ((on & 1) == 0) return float4(1, 1, 1, 1);\n"
+"  if (mode == 3 && (on & 4) != 0) {\n"
+"    c = cu.Sample(s, tc.xyz);\n"
+"  } else {\n"
+"    float q = (mode != 3 && tc.w != 0) ? tc.w : 1;\n"
+"    c = t.Sample(s, tc.xy / q * x.xy + x.zw);\n"
 "  }\n"
-"  if (mode == 3) return on ? t.Sample(s, tc.xy) : float4(1, 1, 1, 1);\n"
-"  return float4(0, 0, 0, 0);\n"
+"  if ((on & 2) != 0) c.a = 1;\n"
+"  return c;\n"
 "}\n"
 /* The executor's alpha_test_pass(): 8-bit compare, GL functions. */
 "void alpha_test(float a) {\n"
@@ -471,10 +487,10 @@ static const char k_pipeline[] =
 "  R[0] = 0; R[1] = 0; R[2] = 0;\n"
 "  R[3] = float4(fogc.rgb, i.fog.x);\n"
 "  R[4] = i.d0; R[5] = i.d1; R[6] = 0; R[7] = 0;\n"
-"  R[8]  = stage(tx0, sm0, tc0,  prog        & 31, texon.x);\n"
-"  R[9]  = stage(tx1, sm1, tc1, (prog >> 5)  & 31, texon.y);\n"
-"  R[10] = stage(tx2, sm2, tc2, (prog >> 10) & 31, texon.z);\n"
-"  R[11] = stage(tx3, sm3, tc3, (prog >> 15) & 31, texon.w);\n"
+"  R[8]  = stage(tx0, cx0, sm0, tc0,  prog        & 31, texon.x, uvx[0]);\n"
+"  R[9]  = stage(tx1, cx1, sm1, tc1, (prog >> 5)  & 31, texon.y, uvx[1]);\n"
+"  R[10] = stage(tx2, cx2, sm2, tc2, (prog >> 10) & 31, texon.z, uvx[2]);\n"
+"  R[11] = stage(tx3, cx3, sm3, tc3, (prog >> 15) & 31, texon.w, uvx[3]);\n"
 "  R[12] = float4(0, 0, 0, (prog & 31) ? R[8].a : 1);\n"
 "  R[13] = 0; R[14] = 0; R[15] = 0;\n"
 "  [loop] for (st = 0; st < n; st++) {\n"
@@ -521,10 +537,12 @@ static const char k_pipeline[] =
 "  alpha_test(c.a);\n"
 "  return c;\n"
 "}\n"
-/* A masked colour clear: the whole surface, through the colour mask. */
+/* A clear the views' own clears cannot do (part of a surface, or some
+ * colour channels): a triangle over the viewport, which is the clear's
+ * rectangle, at window z qz.x. */
 "float4 vs_quad(uint id : SV_VertexID) : SV_Position {\n"
 "  float2 p = float2((id << 1) & 2, id & 2);\n"
-"  return float4(p * float2(2, -2) + float2(-1, 1), 0, 1);\n"
+"  return float4(p * float2(2, -2) + float2(-1, 1), qz.x, 1);\n"
 "}\n"
 "float4 ps_fill(float4 p : SV_Position) : SV_Target { return fill; }\n"
 "#endif\n";
