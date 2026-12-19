@@ -161,6 +161,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_VIDEO_480P=1` | off | Advertises the 480p EEPROM flag to the title. This does not change host presentation by itself. | `kernel_xbox.c` |
 | `RECOMP_FMV_HOST` | off | Plays a movie through the host player when the title asks to. A substitute for the title's own output. | `kernel_bridge.c` |
 | `RECOMP_PVIDEO=1` | off | With `RECOMP_FB_WINDOW`: traps the video overlay's register page so the window draws each overlay frame and hands its bank back. Without it a movie player that presents through the overlay waits forever for its first frame to be taken. | `nv2a_mmio_hook.c` |
+| `RECOMP_PVIDEO_LOG=1` | off | Prints the video overlay's pending-bank decisions (presented, or why a bank was refused) and its register state, for overlay bring-up. | `fb_present.c` |
 | `RECOMP_FMV_DUMP=<prefix>` | off | Writes two frames of a movie as BMP evidence. | `video_pump.c` |
 
 ## Audio
