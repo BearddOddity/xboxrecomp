@@ -18,7 +18,9 @@
  *   - d3d8_mip_level: where a mip level of a swizzled or DXT texture starts;
  *   - the clip rectangle's origin, and the rectangle a clear fills;
  *   - NV2A_BACKEND_CUBE_MAPS: a cube-map stage arrives with its face stride;
- *     a back end without the flag gets the stage off, as before.
+ *     a back end without the flag gets the stage off, as before;
+ *   - a row pitch only for a texel-addressed (linear) texture: a swizzled or
+ *     DXT one bound after a linear one keeps pitch 0 and its mip levels.
  *
  * Guest memory is a buffer addressed by the offsets a title would use. */
 #include <math.h>
@@ -469,6 +471,38 @@ int main(void)
         draw_idx(5, tri, 3);
         CHECK(R.draws == 1 && R.stage_on[0] && R.stage[0].cube == 0 && R.stage[0].face_stride == 0);
     }
+    m(0x1E70, 0);
+
+    /* ── a row pitch only for a texel-addressed texture ─────────────────── */
+    /* CONTROL1 keeps the pitch the last linear texture wrote; a swizzled or
+     * DXT texture bound after it has no pitch and keeps its mip levels. */
+    m(0x1B00, TEX0);
+    m(0x1B10, 640u << 16);                   /* stage 0 CONTROL1: pitch 640 */
+    m(0x1E70, 1u);                           /* stage 0: 2D */
+    {
+        static const uint32_t tri[3] = { 0, 1, 2 };
+        static const struct { uint32_t word, color, pitch, levels; } k[3] = {
+            { (0x0Fu << 8) | (3u << 16) | (4u << 20) | (4u << 24), 0x0F, 0, 3 },   /* DXT5 16x16 */
+            { (0x06u << 8) | (2u << 16) | (3u << 20) | (3u << 24), 0x06, 0, 2 },   /* A8R8G8B8 8x8 */
+            { (0x12u << 8) | (1u << 16), 0x12, 640, 1 },                           /* linear */
+        };
+        int j, flags;
+        m(0x1B1C, (16u << 16) | 8u);         /* stage 0 IMAGE_RECT, for the linear one */
+        for (j = 0; j < 3; j++) {
+            m(0x1B04, k[j].word);
+            for (flags = 0; flags < 2; flags++) {
+                use(flags ? NV2A_BACKEND_WANT_PIPELINE : 0u);
+                draw_idx(5, tri, 3);
+                CHECK(R.draws == 1 && R.has_tex && R.tex.color == k[j].color);
+                CHECK(R.tex.pitch == k[j].pitch && R.tex.levels == k[j].levels);
+                if (flags) {
+                    CHECK(R.stage_on[0] && R.stage[0].color == k[j].color);
+                    CHECK(R.stage[0].pitch == k[j].pitch && R.stage[0].levels == k[j].levels);
+                }
+            }
+        }
+    }
+    m(0x1B10, 0);
     m(0x1E70, 0);
 
     /* ── mip levels ───────────────────────────────────────────────────── */

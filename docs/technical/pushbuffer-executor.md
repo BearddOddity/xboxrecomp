@@ -276,7 +276,11 @@ sets the bit, so every other path is unchanged:
 P8 textures carry their palette (`Nv2aTexture.palette`, `palette_len`), and
 `nv2a_backend_decode_texture` reads it. `d3d8_mip_level` (`d3d8_swizzle.h`)
 gives a swizzled or DXT texture's mip level offsets for a back end that uploads
-the levels. `tests/nv2a_backend_pipeline` checks each of these. Extend
+the levels. `Nv2aTexture.pitch` is set for a texel-addressed (linear) texture
+only: `SET_TEXTURE_CONTROL1` keeps the last linear texture's pitch, and a
+swizzled or DXT texture bound after it arrives with pitch 0 and its mip
+levels, as the CPU sampler reads it. `tests/nv2a_backend_pipeline` checks each
+of these. Extend
 `Nv2aBatch` when more is needed rather than adding callbacks.
 
 ## Switches

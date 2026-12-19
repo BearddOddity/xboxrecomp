@@ -409,6 +409,16 @@ static int tex_size_from_format(uint32_t fmt)
     return d3d8_format_is_swizzled(fmt) || d3d8_format_dxt_block_bytes(fmt);
 }
 
+/* The row pitch a back end is handed: CONTROL1's, for a texel-addressed
+ * format only. The register keeps whatever the last linear texture on the
+ * stage wrote, and a swizzled or DXT texture bound after it ignores it here
+ * as the sampler does; handed on, it made a back end read the texture as one
+ * linear level, pitch x height bytes long. */
+static uint32_t tex_backend_pitch(const Texture *t)
+{
+    return tex_size_from_format(t->color) ? 0u : t->pitch;
+}
+
 static void tex_update_valid(Texture *t)
 {
     t->valid = t->offset && t->width && t->height
@@ -2344,11 +2354,11 @@ static int backend_stage_texture(int i, Nv2aTexture *o)
     o->offset = t->offset;
     o->width  = t->width;
     o->height = t->height;
-    o->pitch  = t->pitch;
+    o->pitch  = tex_backend_pitch(t);
     o->color  = t->color;
     o->addr_u = t->addr_u;
     o->addr_v = t->addr_v;
-    o->levels = t->pitch ? 1 : t->levels;
+    o->levels = o->pitch ? 1 : t->levels;
     o->filter = t->filter;
     o->palette = t->palette;
     o->palette_len = t->palette_len;
@@ -2463,11 +2473,11 @@ static void backend_flush(int textured)
         tex.offset = s_gpu.texs[0].offset;
         tex.width  = s_gpu.texs[0].width;
         tex.height = s_gpu.texs[0].height;
-        tex.pitch  = s_gpu.texs[0].pitch;
+        tex.pitch  = tex_backend_pitch(&s_gpu.texs[0]);
         tex.color  = s_gpu.texs[0].color;
         tex.addr_u = s_gpu.texs[0].addr_u;
         tex.addr_v = s_gpu.texs[0].addr_v;
-        tex.levels = s_gpu.texs[0].pitch ? 1 : s_gpu.texs[0].levels;
+        tex.levels = tex.pitch ? 1 : s_gpu.texs[0].levels;
         tex.filter = s_gpu.texs[0].filter;
         tex.palette = s_gpu.texs[0].palette;
         tex.palette_len = s_gpu.texs[0].palette_len;
