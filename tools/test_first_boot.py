@@ -57,3 +57,17 @@ def test_probe_cmd():
         "tools.env_probe", "g.exe", "--secs", "30", "--lock",
         "--env", "recomp.env", "--logs", "logs", "--xbe", "x.xbe"]
     assert first_boot.probe_cmd("g.exe", 30, "e", "l", "x", 300)[-2:] == ["--final-secs", "300"]
+
+
+def test_probe_summary_shows_what_the_late_pass_added():
+    out = ["plain run: alive 30\n", "  + RECOMP_PB_EXEC=1  KEEP\n",
+           "No new switch got the game further in 30s runs.\n",
+           "final run, 150s: alive 150 FROZE\n",
+           "all 5 together   no help\n",
+           "Helped past the stall: RECOMP_D3D_CAUGHT_UP_FILL=1\n",
+           "Kept: RECOMP_D3D_CAUGHT_UP_FILL=1\n", "Locked into recomp.env.\n"]
+    assert first_boot.probe_summary(out) == [
+        "plain run: alive 30", "No new switch got the game further in 30s runs.",
+        "final run, 150s: alive 150 FROZE",
+        "Helped past the stall: RECOMP_D3D_CAUGHT_UP_FILL=1",
+        "Kept: RECOMP_D3D_CAUGHT_UP_FILL=1"]
