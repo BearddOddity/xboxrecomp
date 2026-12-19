@@ -61,7 +61,6 @@ Still stuck? Check [[Debugging]] for the method, or ask in the [Discord](https:/
 | Generated C has `/* mnemonic */` comments | Instruction the lifter doesn't handle yet | Grep for them. Override that function, and report it (see [[Contributing]]) |
 | `seed_from_log` says `No seedable addresses in the log.` | Log saved as **UTF-16** (Windows PowerShell 5.1 `2>`). The tool reads it as plain text, so nothing matches, and it exits without an error. Tested: UTF-8 copy finds every address, UTF-16 copy finds none. `doctor.py --runtime-log` misses them too. Also possible: an old log from a run that never started | Check the encoding in Notepad (bottom-right). If `UTF-16 LE`: re-run the game under `pwsh` or cmd, or convert: `Get-Content stderr.txt \| Set-Content -Encoding utf8 stderr_utf8.txt`. Use `--dry-run` first to see the candidates |
 | `seed_from_log` finds fewer seeds than failed addresses | It drops addresses that aren't in a code section or don't decode as a function | Expected. Seeding data breaks the build worse than a missing function |
-| `first_boot` says it is done, but `recomp.env` gained nothing and the round's `probe.txt` is short | `env_probe` itself never started (Windows error `0xC0000142`, seen once), and `first_boot` did not check its exit code | Fixed in the toolkit *: `first_boot` now stops and names the exit code and log, and retries once a probe that dies in its first 10 s. Run it again |
 | Compiler killed / out of memory | `--split` too large (one file can hit 250 MB) | Use `--split 250`. On Linux check `dmesg` for the OOM killer |
 
 ---
@@ -155,8 +154,7 @@ RECOMP_FB_WINDOW=1 RECOMP_WATCHDOG_SECS=10 ./my_game.exe 2> stderr.txt
 | `Present` never returns (D3D8 3925) | Flip uses a software interrupt | `RECOMP_PGRAPH_TRAP=1` (Windows) |
 | Waits at boot for network | Fake cable "plugged in", no network card | `RECOMP_ETH_LINK=0` |
 | Stall far from the cause | Code hit an unresolved stub | `RECOMP_STUB_LOG=1` shows each stub the first time it runs |
-| A pad script (`RECOMP_PAD_SCRIPT`) presses nothing: the game sits on its "Press START" screen | Test input goes through the toolkit's USB pad model, which is off by default | Add `RECOMP_USB=1`. `env_probe` tries it for you when the script's first press comes late in the run |
-| `env_probe` keeps a late set of switches, yet the game still stops at the same screen | Its long runs were judged by how long the window lived, and a window lives on with a frozen frame | Fixed in the toolkit *: a long run now needs a lit frame and no fewer files opened or threads started. Run `env_probe` again |
+| A pad script (`RECOMP_PAD_SCRIPT`) presses nothing: the game sits on its "Press START" screen | Test input goes through the toolkit's USB pad model, which is off by default | Add `RECOMP_USB=1` |
 
 > A shim that just makes a wait return usually **moves** the stall. Find the probe that failed.
 
@@ -171,7 +169,6 @@ RECOMP_FB_WINDOW=1 RECOMP_WATCHDOG_SECS=10 ./my_game.exe 2> stderr.txt
 | Crash after 30+ minutes | Stack leak from failed ICALLs | Fix the failing ICALLs. Use `RECOMP_ICALL_SAFE` for stdcall call sites. Watch `g_esp` |
 | Stack overflow | Recursive indirect calls burn the **native** stack | Raise native stack size in linker, or stub one function in the loop |
 | File names / strings turn to garbage | Game writes into `.rdata` | Read those strings from the original XBE copy. See [.rdata](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/technical/memory-layout.md#rdata-string-corruption) |
-| A Steam Controller (or another pad XInput can't see) does nothing, or works only with the Xbox pad unplugged | XInput owns port 0 whenever it sees a pad (Steam's virtual pad counts), and a controller is looked for only at start | `RECOMP_HID=auto` *: finds known controllers, also one switched on mid-game, and the pad you used last drives the game. See [[Environment Variables]] |
 | Wrong results after a divide by zero | A crash handler swallowed it before the game's own `__except` | Never catch divide-by-zero in the crash handler. See [division by zero](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/pipeline/06-debugging.md#division-by-zero) |
 
 ---
