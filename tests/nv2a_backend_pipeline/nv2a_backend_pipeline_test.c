@@ -77,6 +77,7 @@ static struct {
     int stage_on[4];
     Nv2aTexture stage[4], tex;
     Nv2aCombiner comb;
+    uint32_t surface_format;
     /* draw_vp */
     uint32_t vcount, icount, mask, plen;
     float attrs[MAXV * 16];
@@ -95,7 +96,7 @@ static void be_flip(void) {}
 static void be_draw(const Nv2aSurface *s, const Nv2aBatch *b)
 {
     int i;
-    (void)s;
+    R.surface_format = s->format;
     R.draws++;
     R.count = b->count;
     memcpy(R.v, b->vertices, (b->count < MAXV ? b->count : MAXV) * sizeof *R.v);
@@ -246,6 +247,7 @@ int main(void)
         draw_idx(5, tri, 3);
     }
     CHECK(R.draws == 1 && R.count == 3);
+    CHECK(R.surface_format == 0x0008);       /* the surface format word */
     CHECK(R.has_tex && R.tex.palette == PAL && R.tex.palette_len == 128);
     CHECK(!R.has_ex && !R.has_comb && !R.stage_on[0]);   /* not asked for */
 
@@ -394,6 +396,17 @@ int main(void)
         }
         m(0x1720, POS);
     }
+
+    /* ── the surface format word, as written: swizzled 8x8, Z16 ──────── */
+    use(0);
+    m(0x1760, 2 | (3 << 4) | (12 << 8));     /* pre-transformed positions */
+    m(0x0208, 0x08u | (1u << 4) | (2u << 8) | (3u << 16) | (3u << 24));
+    {
+        static const uint32_t tri[3] = { 0, 1, 2 };
+        draw_idx(5, tri, 3);
+    }
+    CHECK(R.draws == 1 && R.surface_format == 0x03030218u);
+    m(0x0208, 0x0008);
 
     /* ── mip levels ───────────────────────────────────────────────────── */
     {

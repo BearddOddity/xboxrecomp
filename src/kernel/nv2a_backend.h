@@ -43,6 +43,14 @@ typedef struct {
     uint32_t pitch;             /* bytes per row */
     uint32_t bytes_per_pixel;   /* 2 or 4 */
     uint32_t aa_sx, aa_sy;      /* 1 or 2 each */
+    /* SET_SURFACE_FORMAT as the title wrote it: colour format in bits 0-3,
+     * zeta format in bits 4-7 (1 Z16, 2 Z24S8), type in bits 8-11 (2:
+     * swizzled, log2 width and height in bits 16-23 and 24-31), anti-aliasing
+     * in bits 12-15. A back end that keeps surfaces of its own needs it to put
+     * a swizzled surface back into guest memory the way the title reads it,
+     * and to read the depth clear value (Z16: the low 16 bits). Appended
+     * last, so a back end built against the older struct is unaffected. */
+    uint32_t format;
 } Nv2aSurface;
 
 /* A texture as the title programmed it. uv in Nv2aVertex are in texels. */
