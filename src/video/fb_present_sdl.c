@@ -35,6 +35,7 @@
  */
 #if !defined(_WIN32)
 
+#include "osd.h"
 #include <SDL.h>
 #include <pthread.h>
 #include <sched.h>
@@ -393,6 +394,9 @@ int xbox_HostWindowMain(int (*guest_main)(void))
             px = s_slot[s_front].px;
             bpp = s_slot[s_front].bpp;
             pitch = FB_W * bpp;
+            /* The window's own copy of the frame: a notice (osd.h) goes on
+             * top. Never on the guest's surface, read directly below. */
+            osd_draw(s_slot[s_front].px, FB_W, FB_H, pitch, bpp, xbox_OsdNowMs());
         } else if (!shown_seq && s_fb_va && s_fb_pitch) {
             /* No flip yet: the display surface, as the GDI window reads it. */
             bpp = s_fb_pitch / FB_W;

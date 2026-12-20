@@ -3,7 +3,8 @@
  * open included, and how many frames went past 50, 100 and 250 ms.
  *
  * The executor's clock is the test's: each flip (FLIP_INCREMENT_WRITE) is
- * sent at a chosen time, and the counts are read back. */
+ * sent at a chosen time, and the counts are read back. Last, the frames
+ * FLIP_STALL finishes land in the draw ring (nv2a_frame_draws_since). */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -41,6 +42,8 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL;
 
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern void nv2a_pb_exec_frame_times(uint64_t *longest_ns, uint32_t over[3]);
+extern uint32_t nv2a_frame_draws_since(uint64_t since_ns, uint32_t *min_draws,
+                                       uint32_t *max_draws);
 
 #define MS 1000000ull
 static int s_fail;
@@ -113,6 +116,25 @@ int main(void)
     flip_at(t += 10 * MS);
     read_times(&longest, over);
     CHECK(longest == 200 * MS && over[0] == 1 && over[1] == 1 && over[2] == 0);
+
+    /* Each finished frame (FLIP_STALL) goes into the draw ring with its
+     * time (RECOMP_SKIP_MOVIES=hold reads it): frames before the time asked
+     * for are left out. */
+    {
+        uint32_t lo = 99, hi = 99, n;
+        s_now = t += 16 * MS;
+        nv2a_pb_exec_method(0, 0x0130, 0);           /* FLIP_STALL */
+        n = nv2a_frame_draws_since(t + 1, &lo, &hi);
+        CHECK(n == 0 && lo == 0 && hi == 0);
+        s_now = t += 16 * MS;
+        nv2a_pb_exec_method(0, 0x0130, 0);
+        s_now = t += 16 * MS;
+        nv2a_pb_exec_method(0, 0x0130, 0);
+        n = nv2a_frame_draws_since(t - 16 * MS, &lo, &hi);
+        CHECK(n == 2 && lo == 0 && hi == 0);
+        n = nv2a_frame_draws_since(0, &lo, &hi);
+        CHECK(n == 3);
+    }
 
     printf(s_fail ? "FAIL\n" : "PASS\n");
     return s_fail;

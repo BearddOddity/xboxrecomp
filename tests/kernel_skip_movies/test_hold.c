@@ -12,9 +12,18 @@
  *   - the movie opened again plays again
  * Last, with no hook: A from RECOMP_PAD_SCRIPT, which goes only into the USB
  * pad report the title reads, ends the movie too.
+ *
+ * Only a movie that is the show ends. Frames fed to the executor's draw ring
+ * (nv2a_frame_draws_note) stand in for the picture: steady draws while A is
+ * held (a cutscene) let the hold end the movie; draws that spread (a menu
+ * redrawing over its background movie as A selects) drop the hold, and the
+ * movie plays on. The notice (osd.h) shows "Hold A to skip" during a hold
+ * and "Movie skipped" once it fires.
  */
 #include "kernel.h"
 #include "movie_skip.h"
+#include "osd.h"
+#include "platform/host_time.h"
 #include "usb_gamepad.h"
 #include "xbox_memory_layout.h"   /* RECOMP_TLS */
 
@@ -99,6 +108,54 @@ static void hold_cases(void)
     check(!movie_hold_step(&m, 1, 1900, h),
           "a let-go starts the count again", NULL);
     check(movie_hold_step(&m, 1, 2000, h), "...and a full hold after it skips", NULL);
+}
+
+/* Draw counts a frame, as the executor saw them: does the rule call it a
+ * picture that changed? */
+static void reacted_cases(void)
+{
+    check(!movie_hold_reacted(60, 2, 2), "full-screen movie, 2 draws a frame: steady",
+          NULL);
+    check(!movie_hold_reacted(60, 15, 15), "15 draws a frame, steady: steady", NULL);
+    check(!movie_hold_reacted(60, 17, 18), "menu at rest, 17-18: steady", NULL);
+    check(!movie_hold_reacted(60, 15, 22), "15-22 (within 4 + a quarter): steady",
+          NULL);
+    check(movie_hold_reacted(60, 17, 26), "menu as A selects, 17-26: changed", NULL);
+    check(movie_hold_reacted(60, 2, 7), "2-7: changed", NULL);
+    check(!movie_hold_reacted(60, 2, 6), "2-6: steady", NULL);
+    check(movie_hold_reacted(60, 18, 108), "18-108: changed", NULL);
+    check(!movie_hold_reacted(1, 2, 100), "one frame is no answer", NULL);
+    check(!movie_hold_reacted(0, 0, 0), "no frames (no executor) is no answer", NULL);
+
+    {
+        MovieHold m;
+        movie_hold_start(&m);
+        movie_hold_step(&m, 0, 0, 1000);
+        movie_hold_step(&m, 1, 100, 1000);
+        movie_hold_cancel(&m);
+        check(!movie_hold_step(&m, 1, 5000, 1000),
+              "a dropped hold does not fire while A stays down", NULL);
+        movie_hold_step(&m, 0, 5100, 1000);
+        movie_hold_step(&m, 1, 5200, 1000);
+        check(movie_hold_step(&m, 1, 6200, 1000),
+              "...let go and held again, it does", NULL);
+    }
+}
+
+/* Frames finished now, n draws each. */
+static void frames(int count, uint32_t draws)
+{
+    int i;
+    for (i = 0; i < count; i++)
+        nv2a_frame_draws_note(xbox_HostNowNs(), draws);
+}
+
+static int notice_is(const char *want)
+{
+    char text[OSD_TEXT_MAX];
+    if (!osd_active(xbox_OsdNowMs(), text, sizeof text))
+        return want == NULL;
+    return want && strcmp(text, want) == 0;
 }
 
 /* ---- the real path -------------------------------------------------------- */
@@ -229,16 +286,25 @@ static void path_cases(void)
     snprintf(detail, sizeof detail, "status 0x%08X got %u", st, got);
     check(st == 0 && got == 4, "A down since the open, past the hold: plays on", detail);
 
+    check(notice_is(NULL), "no notice while A has not been let go", NULL);
+
     a_down = 0;
     read4(movie, &got);
     a_down = 1;
     st = read4(movie, &got);
     check(st == 0 && got == 4, "A let go and pressed again: plays on", NULL);
+    check(notice_is("Hold A to skip"), "the notice: \"Hold A to skip\"", NULL);
+    a_down = 0;
+    read4(movie, &got);
+    check(notice_is(NULL), "let go before the hold is up: the notice goes", NULL);
+    a_down = 1;
+    read4(movie, &got);
     Sleep(250);
     st = read4(movie, &got);
     snprintf(detail, sizeof detail, "status 0x%08X got %u", st, got);
     check(st == 0xC0000011u && got == 0,
           "A held past the hold: the read is end of file", detail);
+    check(notice_is("Movie skipped"), "the notice: \"Movie skipped\"", NULL);
     st = *(uint32_t *)(mem + IOSB_VA);
     check(st == 0xC0000011u, "...and the status block says so", NULL);
     a_down = 0;
@@ -293,6 +359,80 @@ static void path_cases(void)
               "a file that gets a closed movie's handle reads as usual", NULL);
         close_file(again);
     }
+
+    /* The picture under the movie. A cutscene: the same draws every frame
+     * while A is held, so the hold ends it. */
+    xbox_OsdClear();
+    movie = open_file("train.xmv");
+    a_down = 0;
+    frames(10, 15);
+    read4(movie, &got);
+    a_down = 1;
+    read4(movie, &got);
+    frames(20, 15);
+    Sleep(250);
+    frames(20, 15);
+    st = read4(movie, &got);
+    snprintf(detail, sizeof detail, "status 0x%08X got %u", st, got);
+    check(st == 0xC0000011u && got == 0,
+          "steady frames while A is held (a cutscene): the hold ends it", detail);
+    close_file(movie);
+
+    /* A menu over a background movie: A selects something and the frames'
+     * draws jump, so the hold is dropped and the movie plays on. */
+    xbox_OsdClear();
+    movie = open_file("train.xmv");
+    a_down = 0;
+    frames(10, 18);
+    read4(movie, &got);
+    a_down = 1;
+    read4(movie, &got);
+    frames(5, 18);
+    frames(5, 60);                      /* the menu changes */
+    frames(10, 18);
+    read4(movie, &got);
+    check(notice_is(NULL), "the picture changed while A was held: no notice", NULL);
+    Sleep(250);
+    st = read4(movie, &got);
+    snprintf(detail, sizeof detail, "status 0x%08X got %u", st, got);
+    check(st == 0 && got == 4,
+          "...and A held past the hold: the movie plays on", detail);
+    check(notice_is(NULL), "...the hold does not start again while A stays down",
+          NULL);
+    read4(movie, &got);
+    frames(130, 18);                    /* the change leaves the ring */
+    Sleep(250);
+    st = read4(movie, &got);
+    check(st == 0 && got == 4,
+          "...A still down long after, steady again: still playing", NULL);
+
+    /* Frames from before the press do not count: the menu settled, then A
+     * let go and held over a steady picture ends the movie. */
+    a_down = 0;
+    read4(movie, &got);
+    a_down = 1;
+    read4(movie, &got);
+    frames(20, 18);
+    Sleep(250);
+    frames(20, 18);
+    st = read4(movie, &got);
+    snprintf(detail, sizeof detail, "status 0x%08X got %u", st, got);
+    check(st == 0xC0000011u && got == 0,
+          "let go, then held over a steady picture: ends", detail);
+    close_file(movie);
+
+    /* The next movie opens under the same held A while the title loads and
+     * its picture changes: that A has not been let go, so it is no hold, and
+     * the skip's notice stays up. */
+    movie = open_file("train.xmv");
+    frames(5, 18);
+    frames(5, 90);
+    st = read4(movie, &got);
+    check(st == 0 && got == 4 && notice_is("Movie skipped"),
+          "next movie under the same A: plays, \"Movie skipped\" stays", NULL);
+    close_file(movie);
+    xbox_OsdClear();
+
     close_file(data);
 
     /* No hook: A comes from the pad script, through the USB report. The
@@ -350,6 +490,7 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     mode_cases();
     hold_cases();
+    reacted_cases();
     path_cases();
     printf("\n%d failure(s)\n", failures);
     return failures ? 1 : 0;
