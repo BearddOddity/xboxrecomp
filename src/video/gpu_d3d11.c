@@ -60,6 +60,7 @@
 
 #include "gpu_d3d11.h"
 #include "gpu_hlsl.h"
+#include "gpu_ring.h"
 #include "kernel/nv2a_backend.h"
 #include "d3d/d3d8_swizzle.h"
 
@@ -83,8 +84,15 @@ static ID3D11GeometryShader  *s_gs_cull;
 static ID3D11PixelShader     *s_ps_comb, *s_ps_fill;
 static ID3D11InputLayout     *s_layout_screen;
 static ID3D11Buffer          *s_cb_draw, *s_cb_comb, *s_cb_vpc;
-static ID3D11Buffer          *s_vb, *s_ib;
-static UINT                   s_vb_size, s_ib_size;
+/* Vertex and index data, appended draw after draw (gpu_ring.h). */
+typedef struct {
+    ID3D11Buffer *b;
+    uint32_t      size, pos;
+    UINT          bind;
+} Ring;
+#define RING_MIN (4u << 20)
+static Ring s_vbr = { NULL, 0, 0, D3D11_BIND_VERTEX_BUFFER };
+static Ring s_ibr = { NULL, 0, 0, D3D11_BIND_INDEX_BUFFER };
 static ID3D11RasterizerState *s_raster;
 static ID3D11BlendState      *s_blend_off;
 static ID3D11DepthStencilState *s_depth_off;
@@ -98,6 +106,7 @@ static struct {
     uint64_t rb[4], up[2];              /* read-backs and uploads by why (RB_*, UP_*) */
     uint64_t rt_reads, rt_copies, cube_copies;
     uint64_t compiles, skipped, ticks;
+    uint64_t ring_wraps, cb_written, cb_same;
     uint64_t t_decode, t_readback, t_upload, t_hash;   /* QueryPerformanceCounter ticks */
 } s_stat;
 
@@ -127,35 +136,51 @@ static void argb_to_rgba(uint32_t c, float o[4])
     o[3] = (float)(c >> 24) / 255.0f;
 }
 
-static int buf_fill(ID3D11Buffer **b, UINT *size, UINT bind, const void *data, UINT bytes)
+/* Copy a draw's vertex or index data into its ring; *at gets the offset.
+ * WRITE_NO_OVERWRITE while it fits after the last draw's data, WRITE_DISCARD
+ * when it goes back to the start; a ring too small for one draw is replaced
+ * by one twice as big. */
+static int ring_fill(Ring *r, const void *data, UINT bytes, UINT align, UINT *at)
 {
     D3D11_MAPPED_SUBRESOURCE m;
+    uint32_t off;
+    int wrap;
 
     if (!bytes)
         return 0;
-    if (!*b || *size < bytes) {
+    if (!r->b || bytes > r->size) {
         D3D11_BUFFER_DESC d;
-        UINT n = *size ? *size : 1u << 16;
+        uint32_t n = r->size ? r->size : RING_MIN;
         while (n < bytes)
             n *= 2;
-        if (*b)
-            ID3D11Buffer_Release(*b);
-        *b = NULL;
-        *size = 0;
+        if (r->b)
+            ID3D11Buffer_Release(r->b);
+        r->b = NULL;
+        r->size = 0;
         memset(&d, 0, sizeof d);
         d.ByteWidth = n;
         d.Usage = D3D11_USAGE_DYNAMIC;
-        d.BindFlags = bind;
+        d.BindFlags = r->bind;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(ID3D11Device_CreateBuffer(s_dev, &d, NULL, b)))
+        if (FAILED(ID3D11Device_CreateBuffer(s_dev, &d, NULL, &r->b))) {
+            r->b = NULL;
             return 0;
-        *size = n;
+        }
+        r->size = n;
+        r->pos = n;                         /* so the first map discards */
     }
-    if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)*b, 0,
-                                       D3D11_MAP_WRITE_DISCARD, 0, &m)))
+    off = gpu_ring_place(&r->pos, r->size, bytes, align, &wrap);
+    if (off == GPU_RING_FULL)
         return 0;
-    memcpy(m.pData, data, bytes);
-    ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)*b, 0);
+    if (wrap)
+        s_stat.ring_wraps++;
+    if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)r->b, 0,
+                                       wrap ? D3D11_MAP_WRITE_DISCARD
+                                            : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &m)))
+        return 0;
+    memcpy((uint8_t *)m.pData + off, data, bytes);
+    ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)r->b, 0);
+    *at = off;
     return 1;
 }
 
@@ -174,13 +199,52 @@ static ID3D11Buffer *cbuffer_make(UINT bytes)
     return b;
 }
 
+/* What each constant buffer last held. Most draws in a row set the same
+ * constants, and a WRITE_DISCARD map per draw costs the driver a fresh copy
+ * of the buffer each time, so a buffer is written only when its bytes
+ * change. Every write goes through here, so the copies stay true. */
+#define CB_SHADOWS 4
+static struct {
+    ID3D11Buffer *b;
+    UINT          bytes;
+    uint8_t       data[192 * 16];
+} s_cb_shadow[CB_SHADOWS];
+
 static void cbuffer_set(ID3D11Buffer *b, const void *data, UINT bytes)
 {
     D3D11_MAPPED_SUBRESOURCE m;
-    if (b && SUCCEEDED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)b, 0,
-                                               D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-        memcpy(m.pData, data, bytes);
-        ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)b, 0);
+    int i, slot = -1;
+
+    if (!b)
+        return;
+    for (i = 0; i < CB_SHADOWS; i++) {
+        if (s_cb_shadow[i].b == b) {
+            slot = i;
+            break;
+        }
+        if (!s_cb_shadow[i].b && slot < 0)
+            slot = i;
+    }
+    if (slot >= 0 && s_cb_shadow[slot].b == b && s_cb_shadow[slot].bytes == bytes
+            && !memcmp(s_cb_shadow[slot].data, data, bytes)) {
+        s_stat.cb_same++;
+        return;
+    }
+    if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)b, 0,
+                                       D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        if (slot >= 0 && s_cb_shadow[slot].b == b)
+            s_cb_shadow[slot].b = NULL;     /* contents unknown now */
+        return;
+    }
+    memcpy(m.pData, data, bytes);
+    ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)b, 0);
+    s_stat.cb_written++;
+    if (slot >= 0 && bytes <= sizeof s_cb_shadow[slot].data) {
+        s_cb_shadow[slot].b = b;
+        s_cb_shadow[slot].bytes = bytes;
+        memcpy(s_cb_shadow[slot].data, data, bytes);
+    } else if (slot >= 0 && s_cb_shadow[slot].b == b) {
+        s_cb_shadow[slot].b = NULL;
     }
 }
 
@@ -1518,14 +1582,13 @@ static void be_draw(const Nv2aSurface *ns, const Nv2aBatch *b)
         o->fog[1] = o->fog[2] = o->fog[3] = 0.0f;
     }
     if (!bind_common(ns, b->state, st, rc, NULL)
-        || !buf_fill(&s_vb, &s_vb_size, D3D11_BIND_VERTEX_BUFFER, s_sv,
-                     b->count * (UINT)sizeof(ScreenVertex))) {
+        || !ring_fill(&s_vbr, s_sv, b->count * (UINT)sizeof(ScreenVertex), 16, &offset)) {
         s_stat.skipped++;
         return;
     }
     ID3D11DeviceContext_IASetInputLayout(s_ctx, s_layout_screen);
     ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D11DeviceContext_IASetVertexBuffers(s_ctx, 0, 1, &s_vb, &stride, &offset);
+    ID3D11DeviceContext_IASetVertexBuffers(s_ctx, 0, 1, &s_vbr.b, &stride, &offset);
     ID3D11DeviceContext_VSSetShader(s_ctx, s_vs_screen, NULL, 0);
     ID3D11DeviceContext_Draw(s_ctx, b->count, 0);
     s_stat.draws++;
@@ -1633,7 +1696,7 @@ static void be_draw_vp(const Nv2aSurface *ns, const Nv2aVpBatch *b)
 {
     Nv2aCombiner rc_default;
     const Nv2aCombiner *rc = b->comb;
-    UINT stride = 0, offset = 0;
+    UINT stride = 0, offset = 0, ib_at = 0;
     LARGE_INTEGER t0, t1;
     VpShader *v;
     uint32_t a;
@@ -1658,21 +1721,19 @@ static void be_draw_vp(const Nv2aSurface *ns, const Nv2aVpBatch *b)
         s_vpc_gen = b->constants_gen;
         s_vpc_valid = 1;
     }
-    if (stride && !buf_fill(&s_vb, &s_vb_size, D3D11_BIND_VERTEX_BUFFER, b->attrs,
-                            b->vertex_count * stride)) {
+    if (stride && !ring_fill(&s_vbr, b->attrs, b->vertex_count * stride, 16, &offset)) {
         s_stat.skipped++;
         return;
     }
-    if (!buf_fill(&s_ib, &s_ib_size, D3D11_BIND_INDEX_BUFFER, b->indices,
-                  b->index_count * 4u)) {
+    if (!ring_fill(&s_ibr, b->indices, b->index_count * 4u, 4, &ib_at)) {
         s_stat.skipped++;
         return;
     }
     ID3D11DeviceContext_IASetInputLayout(s_ctx, v->layout);
     ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     if (stride)
-        ID3D11DeviceContext_IASetVertexBuffers(s_ctx, 0, 1, &s_vb, &stride, &offset);
-    ID3D11DeviceContext_IASetIndexBuffer(s_ctx, s_ib, DXGI_FORMAT_R32_UINT, 0);
+        ID3D11DeviceContext_IASetVertexBuffers(s_ctx, 0, 1, &s_vbr.b, &stride, &offset);
+    ID3D11DeviceContext_IASetIndexBuffer(s_ctx, s_ibr.b, DXGI_FORMAT_R32_UINT, ib_at);
     ID3D11DeviceContext_VSSetShader(s_ctx, v->vs, NULL, 0);
     ID3D11DeviceContext_DrawIndexed(s_ctx, b->index_count, 0, 0);
     s_stat.draws++;
@@ -1848,10 +1909,13 @@ static void be_flip(void)
         int i, k;
 
         STAT_LOG("%.1f s: %llu draws (%llu vertex-program), %llu triangles, %.0f ms submitting; "
-            "%llu shaders compiled, %llu batches skipped\n", secs,
+            "%llu shaders compiled, %llu batches skipped; constants %llu written, "
+            "%llu unchanged; vertex/index rings wrapped %llu times\n", secs,
             (unsigned long long)s_stat.draws, (unsigned long long)s_stat.vp_draws,
             (unsigned long long)s_stat.tris, (double)s_stat.ticks * ms,
-            (unsigned long long)s_stat.compiles, (unsigned long long)s_stat.skipped);
+            (unsigned long long)s_stat.compiles, (unsigned long long)s_stat.skipped,
+            (unsigned long long)s_stat.cb_written, (unsigned long long)s_stat.cb_same,
+            (unsigned long long)s_stat.ring_wraps);
         STAT_LOG("  targets: %llu read back (shown %llu, other shape over them %llu, sampled "
             "in another shape %llu, evicted %llu), %llu uploaded (new %llu, CPU-written "
             "%llu), %llu sampled in place, %llu self-copies, %llu cube faces copied\n",
@@ -1996,6 +2060,7 @@ static int device_start(void)
     HRESULT hr;
     const char *e;
 
+    memset(s_cb_shadow, 0, sizeof s_cb_shadow);     /* no buffer written yet */
     hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, want, 2,
                            D3D11_SDK_VERSION, &s_dev, &got, &s_ctx);
     if (FAILED(hr))

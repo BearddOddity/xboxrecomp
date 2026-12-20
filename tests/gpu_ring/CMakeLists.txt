@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(gpu_ring_regression C)
+enable_testing()
+add_executable(gpu-ring-test gpu_ring_test.c)
+target_include_directories(gpu-ring-test PRIVATE ../../src/video)
+add_test(NAME gpu-ring COMMAND gpu-ring-test)
