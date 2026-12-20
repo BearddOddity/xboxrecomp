@@ -62,26 +62,29 @@ extern int nv2a_pb_dma_walk(void);   /* nv2a_pb_scan.c: RECOMP_PB_WALK=dma */
 extern void xbox_FramebufferWindowStart(void);
 extern uint32_t g_xbox_image_lo, g_xbox_image_hi;
 
-/* The periodic [GPU] report, written off this thread.
+/* This file's stderr output, written off the executor thread.
  *
  * The title waits on this thread: D3D spins on GET, and GET moves only when
- * a walk ends. The report is about a hundred stderr lines, and where a write
- * to stderr costs milliseconds -- a redirected log the virus scanner watches,
- * a console window -- one report held the executor 250-400 ms, a frame that
- * long every report (every 10 s by default whenever RECOMP_PB_EXEC is on).
- * So from report_begin to report_end this file's stderr output goes into a
- * buffer, and a writer thread writes it out. Everything here prints with
- * fprintf, fputc and fflush, which the defines below route through
- * report_fprintf and friends; outside a report they write as before.
+ * a walk ends. Where a write to stderr costs milliseconds -- a redirected log
+ * the virus scanner watches, a console window -- each line printed here held
+ * the executor that long. The periodic report is about a hundred lines, and
+ * one report held it 250-400 ms, a frame that long every report (every 10 s
+ * by default whenever RECOMP_PB_EXEC is on); a line every 200 draws was a
+ * tenth of the thread in a race. So everything printed here goes to a writer
+ * thread: fprintf, fputc and fflush to stderr are routed through report_*
+ * by the defines below. A report is built whole between report_begin and
+ * report_end and handed over in one piece; any other line is handed over as
+ * it is printed, from whichever thread prints it.
  *
- * Executor thread only: report_* and the build buffer are its own; the
- * pending text and the writer's state are under s_rep.lock. If the writer
- * cannot start, a report is written in one piece on this thread. */
+ * The build buffer belongs to the thread building a report (t_rep_building,
+ * the executor); the pending text and the writer's state are under
+ * s_rep.lock. If the writer cannot start, text is written to stderr on the
+ * printing thread, as before. A line handed over just before a crash can be
+ * lost; an exit drains the writer. */
 #define REPORT_PENDING_MAX (1u << 20)
 static struct {
     char    *buf;                   /* the report being built */
     size_t   len, cap;
-    int      building;
     int      writer;                /* 0 not started, 1 running, -1 could not start */
     char    *pend;                  /* handed over, not yet written */
     size_t   pend_len, pend_cap;
@@ -96,6 +99,7 @@ static struct {
     pthread_cond_t  cv;
 #endif
 } s_rep;
+static XBOX_THREAD_LOCAL int t_rep_building;    /* this thread builds a report */
 
 #if defined(_WIN32)
 #define REP_LOCK()    EnterCriticalSection(&s_rep.lock)
@@ -176,7 +180,7 @@ static void rep_at_exit(void)
     nv2a_pb_exec_report_drain(2000, NULL);
 }
 
-static void rep_start_writer(void)
+static void rep_start_writer_once(void)
 {
 #if defined(_WIN32)
     HANDLE t;
@@ -200,6 +204,63 @@ static void rep_start_writer(void)
 #endif
 }
 
+/* Start the writer on first use, once, whichever thread prints first. */
+#if defined(_WIN32)
+static INIT_ONCE s_rep_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK rep_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    (void)once; (void)param; (void)ctx;
+    rep_start_writer_once();
+    return TRUE;
+}
+static void rep_start_writer(void)
+{
+    InitOnceExecuteOnce(&s_rep_once, rep_once_cb, NULL, NULL);
+}
+#else
+static pthread_once_t s_rep_once = PTHREAD_ONCE_INIT;
+static void rep_start_writer(void)
+{
+    pthread_once(&s_rep_once, rep_start_writer_once);
+}
+#endif
+
+/* Hand text to the writer; never waits for a write. Any thread. */
+static void rep_hand_off(const char *p, size_t n)
+{
+    if (!n)
+        return;
+    rep_start_writer();
+    if (s_rep.writer < 0) {
+        rep_write(p, n);
+        return;
+    }
+    REP_LOCK();
+    if (s_rep.pend_len + n > REPORT_PENDING_MAX) {
+        s_rep.dropped += (unsigned long)n;
+    } else {
+        if (s_rep.pend_len + n > s_rep.pend_cap) {
+            size_t cap = s_rep.pend_cap ? s_rep.pend_cap : 16384;
+            char *b;
+            while (cap < s_rep.pend_len + n)
+                cap *= 2;
+            b = (char *)realloc(s_rep.pend, cap);
+            if (b) {
+                s_rep.pend = b;
+                s_rep.pend_cap = cap;
+            }
+        }
+        if (s_rep.pend_len + n <= s_rep.pend_cap) {
+            memcpy(s_rep.pend + s_rep.pend_len, p, n);
+            s_rep.pend_len += n;
+        } else {
+            s_rep.dropped += (unsigned long)n;
+        }
+    }
+    REP_WAKE();
+    REP_UNLOCK();
+}
+
 static void rep_append(const char *p, size_t n)
 {
     if (s_rep.len + n + 1 > s_rep.cap) {
@@ -219,46 +280,16 @@ static void rep_append(const char *p, size_t n)
 
 static void report_begin(void)
 {
-    if (!s_rep.writer)
-        rep_start_writer();
+    rep_start_writer();
     s_rep.len = 0;
-    s_rep.building = 1;
+    t_rep_building = 1;
 }
 
-/* Hand the report to the writer; never waits for a write. */
+/* Hand the report to the writer in one piece; never waits for a write. */
 static void report_end(void)
 {
-    s_rep.building = 0;
-    if (!s_rep.len)
-        return;
-    if (s_rep.writer < 0) {
-        rep_write(s_rep.buf, s_rep.len);
-        return;
-    }
-    REP_LOCK();
-    if (s_rep.pend_len + s_rep.len > REPORT_PENDING_MAX) {
-        s_rep.dropped += (unsigned long)s_rep.len;
-    } else {
-        if (s_rep.pend_len + s_rep.len > s_rep.pend_cap) {
-            size_t cap = s_rep.pend_cap ? s_rep.pend_cap : 16384;
-            char *b;
-            while (cap < s_rep.pend_len + s_rep.len)
-                cap *= 2;
-            b = (char *)realloc(s_rep.pend, cap);
-            if (b) {
-                s_rep.pend = b;
-                s_rep.pend_cap = cap;
-            }
-        }
-        if (s_rep.pend_len + s_rep.len <= s_rep.pend_cap) {
-            memcpy(s_rep.pend + s_rep.pend_len, s_rep.buf, s_rep.len);
-            s_rep.pend_len += s_rep.len;
-        } else {
-            s_rep.dropped += (unsigned long)s_rep.len;
-        }
-    }
-    REP_WAKE();
-    REP_UNLOCK();
+    t_rep_building = 0;
+    rep_hand_off(s_rep.buf, s_rep.len);
     s_rep.len = 0;
 }
 
@@ -268,17 +299,23 @@ static int report_vfprintf(FILE *f, const char *fmt, va_list ap)
     va_list again;
     int n;
 
-    if (f != stderr || !s_rep.building)
+    if (f != stderr)
         return vfprintf(f, fmt, ap);
     va_copy(again, ap);
     n = vsnprintf(line, sizeof line, fmt, ap);
     if (n > 0 && (size_t)n < sizeof line) {
-        rep_append(line, (size_t)n);
+        if (t_rep_building)
+            rep_append(line, (size_t)n);
+        else
+            rep_hand_off(line, (size_t)n);
     } else if (n > 0) {
         char *big = (char *)malloc((size_t)n + 1);
         if (big) {
             vsnprintf(big, (size_t)n + 1, fmt, again);
-            rep_append(big, (size_t)n);
+            if (t_rep_building)
+                rep_append(big, (size_t)n);
+            else
+                rep_hand_off(big, (size_t)n);
             free(big);
         }
     }
@@ -302,15 +339,19 @@ static int report_fprintf(FILE *f, const char *fmt, ...)
 static int report_fputc(int c, FILE *f)
 {
     char ch = (char)c;
-    if (f != stderr || !s_rep.building)
+    if (f != stderr)
         return fputc(c, f);
-    rep_append(&ch, 1);
+    if (t_rep_building)
+        rep_append(&ch, 1);
+    else
+        rep_hand_off(&ch, 1);
     return (unsigned char)c;
 }
 
+/* The writer flushes after every batch it writes. */
 static int report_fflush(FILE *f)
 {
-    if (f == stderr && s_rep.building)
+    if (f == stderr && s_rep.writer > 0)
         return 0;
     return fflush(f);
 }
@@ -319,14 +360,14 @@ static int report_fflush(FILE *f)
 #define fputc   report_fputc
 #define fflush  report_fflush
 
-/* Tests: write reports through fn instead of stderr (NULL: stderr). */
+/* Tests: write through fn instead of stderr (NULL: stderr). */
 void nv2a_pb_exec_report_sink(int (*fn)(const char *, size_t))
 {
     s_rep.sink = fn;
 }
 
-/* Wait up to ms for every report handed over to be written; 1 when they
- * have been. Also run at exit, so the last report is not lost. Bytes a full
+/* Wait up to ms for everything handed over to be written; 1 when it has
+ * been. Also run at exit, so the last lines are not lost. Bytes a full
  * hand-off refused are counted in *dropped when it is not NULL. */
 int nv2a_pb_exec_report_drain(unsigned ms, unsigned long *dropped)
 {
@@ -346,21 +387,16 @@ int nv2a_pb_exec_report_drain(unsigned ms, unsigned long *dropped)
     return done;
 }
 
-/* A line another part of the GPU path prints now and then on this thread
- * (a back end's periodic counts): handed to the report writer the same way,
- * so it does not wait on stderr either. Executor thread only. */
+/* A line another part of the GPU path prints now and then (a back end's
+ * periodic counts): handed to the writer like this file's own lines, so it
+ * does not wait on stderr either. Any thread. */
 void nv2a_pb_exec_log(const char *fmt, ...)
 {
     va_list ap;
-    int outer = s_rep.building;
 
-    if (!outer)
-        report_begin();
     va_start(ap, fmt);
     report_vfprintf(stderr, fmt, ap);
     va_end(ap);
-    if (!outer)
-        report_end();
 }
 
 /* Would writing this surface land on the title's own image?
