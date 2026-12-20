@@ -1,16 +1,17 @@
-/* The periodic [GPU] report is written off the executor's thread.
+/* The executor's stderr output is written off the executor's thread.
  *
  * Where a stderr write is slow (a log the virus scanner watches, a console),
  * writing the report's hundred lines on the executor held the title 250-400
- * ms a report. Here the report's output goes to a sink that takes 150 ms a
- * write, and:
+ * ms a report, and a line every 200 draws cost a tenth of the thread. Here
+ * the output goes to a sink that takes 150 ms a write, and:
  *
  *   a report         returns in well under the sink's 150 ms;
  *   its lines        all arrive, whole and in order, once drained;
  *   two reports      back to back (the second while the first is still
  *                    being written) both arrive, the first before the second;
- *   outside a report the executor's own lines go straight to stderr, not to
- *                    the sink.
+ *   outside a report a line (a clear's colour) goes to the writer as it is
+ *                    printed, without waiting, in the order printed, and
+ *                    nothing is written to stderr on the printing thread.
  *
  * Harness as tests/nv2a_raster_batch: no back end. */
 #include <stddef.h>
@@ -78,9 +79,12 @@ static int s_fail;
 static char s_got[1 << 20];
 static size_t s_got_len;
 static volatile int s_writes;
+static size_t s_first_len;                  /* bytes in the first write */
 static int slow_sink(const char *p, size_t n)
 {
     sleep_ms(150);
+    if (!s_writes)
+        s_first_len = n;
     if (s_got_len + n < sizeof s_got) {
         memcpy(s_got + s_got_len, p, n);
         s_got_len += n;
@@ -98,6 +102,47 @@ static unsigned count(const char *hay, const char *needle)
         p += strlen(needle);
     }
     return c;
+}
+
+/* Lines from several threads at once: each logs LOG_LINES of its own. */
+#define LOG_THREADS 4
+#define LOG_LINES   2000
+#if defined(_WIN32)
+static DWORD WINAPI log_thread(LPVOID arg)
+#else
+#include <pthread.h>
+static void *log_thread(void *arg)
+#endif
+{
+    int t = (int)(intptr_t)arg, i;
+    for (i = 0; i < LOG_LINES; i++)
+        nv2a_pb_exec_log("  [T%d] line %03d of the threaded log\n", t, i);
+    return 0;
+}
+
+/* Every threaded line exactly once and whole: parse each line of the text. */
+static int logged_whole(const char *text)
+{
+    static unsigned char seen[LOG_THREADS][LOG_LINES];
+    const char *p = text;
+    int t, i, bad = 0;
+
+    memset(seen, 0, sizeof seen);
+    while ((p = strstr(p, "  [T")) != NULL) {
+        char tail[64];
+        if (sscanf(p, "  [T%d] line %d of the threaded %8[a-z]", &t, &i, tail) != 3
+                || strncmp(tail, "log", 3) || t < 0 || t >= LOG_THREADS
+                || i < 0 || i >= LOG_LINES || seen[t][i]++)
+            bad++;
+        p = strchr(p, '\n');
+        if (!p)
+            break;
+    }
+    for (t = 0; t < LOG_THREADS; t++)
+        for (i = 0; i < LOG_LINES; i++)
+            if (seen[t][i] != 1)
+                bad++;
+    return bad == 0;
 }
 
 int main(void)
@@ -144,21 +189,34 @@ int main(void)
           "a line ended with fputc stays whole (its newline in the report too)");
     CHECK(s_writes >= 1 && s_writes <= 2, "written in one or two pieces, not a write a line (%d)",
           s_writes);
+    a = strstr(s_got, "[GPU] surface ");
+    a = a ? strstr(a + 1, "[GPU] surface ") : NULL;
+    CHECK(a && s_first_len >= (size_t)(a - s_got),
+          "the first report went over whole, in the first write (%u bytes)",
+          (unsigned)s_first_len);
 
-    /* Outside a report, the executor prints straight to stderr: a clear
-     * logs its colour there, and neither it nor the next report hands that
-     * line to the writer. */
+    /* Outside a report, a line goes to the writer as it is printed: a clear
+     * logs its colour, and the clear does not wait for that write either. */
     {
         nv2a_pb_exec_method(0, 0x0200, 64u << 16);     /* CLIP_HORIZONTAL */
         nv2a_pb_exec_method(0, 0x0204, 64u << 16);     /* CLIP_VERTICAL */
         nv2a_pb_exec_method(0, 0x0210, 0x10000);       /* SET_SURFACE_COLOR_OFFSET */
         nv2a_pb_exec_method(0, 0x1D90, 0xFF123456u);   /* SET_COLOR_CLEAR_VALUE */
+        t0 = now_ms();
         nv2a_pb_exec_method(0, 0x1D94, 0xF0u);         /* CLEAR_SURFACE: colour */
+        nv2a_pb_exec_method(0, 0x1D90, 0xFF654321u);   /* a new colour, logged too, */
+        nv2a_pb_exec_method(0, 0x1D94, 0xF0u);         /* while the first line is written */
+        t1 = now_ms();
+        CHECK(t1 - t0 < 75, "two clears do not wait for their lines' writes (%.1f ms)", t1 - t0);
         nv2a_pb_exec_report();
         nv2a_pb_exec_report_drain(5000, NULL);
         s_got[s_got_len] = 0;
         CHECK(count(s_got, "[GPU] surface ") == 3, "the third report arrived");
-        CHECK(!strstr(s_got, "clear colour"), "a line outside a report does not go to the writer");
+        a = strstr(s_got, "clear colour 0xFF123456");
+        b = strstr(s_got, "clear colour 0xFF654321");
+        CHECK(a && b, "both clears' lines went to the writer");
+        CHECK(a && b && a < b && count(b, "[GPU] surface ") == 1,
+              "in the order printed: first clear, second clear, then the third report");
     }
     /* A back end's periodic line goes the same way: back at once, to the
      * writer, not to stderr. */
@@ -169,6 +227,30 @@ int main(void)
     nv2a_pb_exec_report_drain(5000, NULL);
     s_got[s_got_len] = 0;
     CHECK(strstr(s_got, "  [BACKEND] 1234 draws\n") != NULL, "the logged line arrived whole");
+
+    /* From several threads at once: every line arrives once, whole. */
+    {
+        int t;
+#if defined(_WIN32)
+        HANDLE th[LOG_THREADS];
+        for (t = 0; t < LOG_THREADS; t++)
+            th[t] = CreateThread(NULL, 0, log_thread, (LPVOID)(intptr_t)t, 0, NULL);
+        WaitForMultipleObjects(LOG_THREADS, th, TRUE, INFINITE);
+        for (t = 0; t < LOG_THREADS; t++)
+            CloseHandle(th[t]);
+#else
+        pthread_t th[LOG_THREADS];
+        for (t = 0; t < LOG_THREADS; t++)
+            pthread_create(&th[t], NULL, log_thread, (void *)(intptr_t)t);
+        for (t = 0; t < LOG_THREADS; t++)
+            pthread_join(th[t], NULL);
+#endif
+        CHECK(nv2a_pb_exec_report_drain(5000, &dropped) && dropped == 0,
+              "the threads' lines are all written, none dropped");
+        s_got[s_got_len] = 0;
+        CHECK(logged_whole(s_got), "%d threads x %d lines: each arrived once, whole",
+              LOG_THREADS, LOG_LINES);
+    }
     {
         static char direct[65536];
         size_t n;
@@ -179,9 +261,9 @@ int main(void)
         direct[n] = 0;
         if (f)
             fclose(f);
-        CHECK(strstr(direct, "clear colour 0xFF123456") != NULL,
-              "it goes straight to stderr, as before");
-        CHECK(!strstr(direct, "[GPU] surface "), "the reports do not also go to stderr");
+        CHECK(!strstr(direct, "clear colour"),
+              "a line outside a report is not written on the printing thread");
+        CHECK(!strstr(direct, "[GPU] surface "), "the reports do not go to stderr directly either");
         CHECK(!strstr(direct, "[BACKEND]"), "nor does the logged line");
     }
 
