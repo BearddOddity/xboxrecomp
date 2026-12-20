@@ -114,18 +114,28 @@ static void hold_cases(void)
  * picture that changed? */
 static void reacted_cases(void)
 {
-    check(!movie_hold_reacted(60, 2, 2), "full-screen movie, 2 draws a frame: steady",
-          NULL);
-    check(!movie_hold_reacted(60, 15, 15), "15 draws a frame, steady: steady", NULL);
-    check(!movie_hold_reacted(60, 17, 18), "menu at rest, 17-18: steady", NULL);
-    check(!movie_hold_reacted(60, 15, 22), "15-22 (within 4 + a quarter): steady",
-          NULL);
-    check(movie_hold_reacted(60, 17, 26), "menu as A selects, 17-26: changed", NULL);
-    check(movie_hold_reacted(60, 2, 7), "2-7: changed", NULL);
-    check(!movie_hold_reacted(60, 2, 6), "2-6: steady", NULL);
-    check(movie_hold_reacted(60, 18, 108), "18-108: changed", NULL);
-    check(!movie_hold_reacted(1, 2, 100), "one frame is no answer", NULL);
-    check(!movie_hold_reacted(0, 0, 0), "no frames (no executor) is no answer", NULL);
+    /* {draws fewest, most, vertices fewest, most} over the hold */
+    static const struct { unsigned n; uint32_t lh[4]; int changed; const char *what; } r[] = {
+        { 60, { 2, 2, 8, 8 }, 0, "full-screen movie, 2 draws and 8 vertices: steady" },
+        { 60, { 15, 15, 900, 900 }, 0, "15 draws a frame, steady: steady" },
+        { 60, { 17, 18, 2000, 2000 }, 0, "menu at rest, 17-18 draws: steady" },
+        { 60, { 15, 22, 900, 900 }, 0, "15-22 draws (within 4 + a quarter): steady" },
+        { 60, { 17, 26, 2000, 2000 }, 1, "menu as A selects, 17-26 draws: changed" },
+        { 60, { 2, 7, 8, 8 }, 1, "2-7 draws: changed" },
+        { 60, { 2, 6, 8, 8 }, 0, "2-6 draws: steady" },
+        { 60, { 18, 108, 2000, 9000 }, 1, "18-108 draws: changed" },
+        { 60, { 18, 18, 2000, 2400 }, 1,
+          "same draws, another screen's text (2000-2400 vertices): changed" },
+        { 60, { 18, 18, 2000, 2067 }, 1, "2000-2067 vertices (over 4 + 1/32): changed" },
+        { 60, { 18, 18, 2000, 2066 }, 0, "2000-2066 vertices (4 + 1/32 = 66): steady" },
+        { 60, { 2, 2, 8, 12 }, 0, "8-12 vertices (within 4): steady" },
+        { 60, { 2, 2, 8, 13 }, 1, "8-13 vertices: changed" },
+        { 1, { 2, 100, 8, 900 }, 0, "one frame is no answer" },
+        { 0, { 0, 0, 0, 0 }, 0, "no frames (no executor) is no answer" },
+    };
+    size_t k;
+    for (k = 0; k < sizeof r / sizeof r[0]; k++)
+        check(movie_hold_reacted(r[k].n, r[k].lh) == r[k].changed, r[k].what, NULL);
 
     check(movie_notice_delay_ms(1000) == 333 && movie_notice_delay_ms(150) == 50
           && movie_notice_delay_ms(100) == 50 && movie_notice_delay_ms(60000) == 500,
@@ -171,11 +181,18 @@ static void reacted_cases(void)
 }
 
 /* Frames finished now, n draws each. */
-static void frames(int count, uint32_t draws)
+/* Frames finished now, `draws` draws each, with `verts` vertices (or 60 a
+ * draw when 0). */
+static void frames_v(int count, uint32_t draws, uint32_t verts)
 {
     int i;
     for (i = 0; i < count; i++)
-        nv2a_frame_draws_note(xbox_HostNowNs(), draws);
+        nv2a_frame_draws_note(xbox_HostNowNs(), draws, verts ? verts : draws * 60);
+}
+
+static void frames(int count, uint32_t draws)
+{
+    frames_v(count, draws, 0);
 }
 
 static int notice_is(const char *want)
@@ -449,6 +466,19 @@ static void path_cases(void)
     st = read4(movie, &got);
     check(st == 0 && got == 4,
           "...A still down long after, steady again: still playing", NULL);
+
+    /* A screen A replaces with another that draws as many things: its text
+     * differs, so its vertices do, and the hold is dropped all the same. */
+    a_down = 0;
+    read4(movie, &got);
+    a_down = 1;
+    read4(movie, &got);
+    frames_v(5, 18, 1500);
+    frames_v(5, 18, 1720);              /* the next screen */
+    Sleep(250);
+    st = read4(movie, &got);
+    check(st == 0 && got == 4 && notice_is(NULL),
+          "same draws, other text (other vertices): the movie plays on", NULL);
 
     /* Frames from before the press do not count: the menu settled, then A
      * let go and held over a steady picture ends the movie. */

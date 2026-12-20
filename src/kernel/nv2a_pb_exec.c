@@ -5337,40 +5337,47 @@ static struct {
     uint32_t over[3];
 } s_frame_time;
 
-/* Draws in each of the last frames, with the time each finished: under
- * RECOMP_SKIP_MOVIES=hold, kernel_bridge.c asks whether the picture changed
- * while A was held. A menu over a background movie redraws when A selects
- * something; a cutscene goes on as it was. One writer (the executor, at each
- * flip) fills a slot and then counts it; the guest's thread reads. A slot
- * read while it is rewritten, 128 frames on, gives one wrong frame, which can
- * only make the answer "changed" once. No Interlocked: tests link the
- * executor without the platform layer. */
+/* Draws and vertices in each of the last frames, with the time each
+ * finished: under RECOMP_SKIP_MOVIES=hold, kernel_bridge.c asks whether the
+ * picture changed while A was held. A menu over a background movie redraws
+ * when A selects something (another screen: other text, other counts); a
+ * cutscene goes on as it was. One writer (the executor, at each flip) fills
+ * a slot and then counts it; the guest's thread reads. A slot read while it
+ * is rewritten, 128 frames on, gives one wrong frame, which can only make
+ * the answer "changed" once. No Interlocked: tests link the executor
+ * without the platform layer. */
 #define FRAME_DRAWS_RING 128u
-static struct { volatile uint64_t at_ns; volatile uint32_t draws; } s_fd[FRAME_DRAWS_RING];
+static struct {
+    volatile uint64_t at_ns;
+    volatile uint32_t draws, verts;
+} s_fd[FRAME_DRAWS_RING];
 static volatile uint32_t s_fd_next;
 
-void nv2a_frame_draws_note(uint64_t now_ns, uint32_t draws)
+void nv2a_frame_draws_note(uint64_t now_ns, uint32_t draws, uint32_t verts)
 {
     uint32_t i = s_fd_next;
     s_fd[i % FRAME_DRAWS_RING].draws = draws;
+    s_fd[i % FRAME_DRAWS_RING].verts = verts;
     s_fd[i % FRAME_DRAWS_RING].at_ns = now_ns;
     s_fd_next = i + 1;
 }
 
-uint32_t nv2a_frame_draws_since(uint64_t since_ns, uint32_t *min_draws,
-                                uint32_t *max_draws)
+uint32_t nv2a_frame_draws_since(uint64_t since_ns, uint32_t lo_hi[4])
 {
-    uint32_t n = 0, i, k, d;
+    uint32_t n = 0, i, k, d, v;
     uint32_t last = s_fd_next;
 
-    *min_draws = *max_draws = 0;
+    lo_hi[0] = lo_hi[1] = lo_hi[2] = lo_hi[3] = 0;
     for (k = 0; k < FRAME_DRAWS_RING && k < last; k++) {
         i = (last - 1 - k) % FRAME_DRAWS_RING;
         if (s_fd[i].at_ns < since_ns)
             break;                          /* older than asked: done */
         d = s_fd[i].draws;
-        if (!n || d < *min_draws) *min_draws = d;
-        if (!n || d > *max_draws) *max_draws = d;
+        v = s_fd[i].verts;
+        if (!n || d < lo_hi[0]) lo_hi[0] = d;
+        if (!n || d > lo_hi[1]) lo_hi[1] = d;
+        if (!n || v < lo_hi[2]) lo_hi[2] = v;
+        if (!n || v > lo_hi[3]) lo_hi[3] = v;
         n++;
     }
     return n;
@@ -5992,10 +5999,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * writing. */
         {
             extern void xbox_FramebufferWindowFrameStats(uint32_t);
-            static uint32_t draws_at_flip;
+            static uint32_t draws_at_flip, verts_at_flip;
             xbox_FramebufferWindowFrameStats(s_gpu.draws - draws_at_flip);
-            nv2a_frame_draws_note(xbox_HostNowNs(), s_gpu.draws - draws_at_flip);
+            nv2a_frame_draws_note(xbox_HostNowNs(), s_gpu.draws - draws_at_flip,
+                                  s_gpu.verts - verts_at_flip);
             draws_at_flip = s_gpu.draws;
+            verts_at_flip = s_gpu.verts;
         }
         if (s_gpu.pitch) {
             extern void xbox_FramebufferWindowPresent(uint32_t, uint32_t);

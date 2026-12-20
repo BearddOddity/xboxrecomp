@@ -988,14 +988,14 @@ void    xbox_IrqSetReleaseHook(void (*hook)(void));
 /* Tests: stands in for pad 0's A button under RECOMP_SKIP_MOVIES=hold
  * (nonzero = held). NULL: the real pad. */
 void    xbox_MovieSetPadHook(int (*a_down)(void));
-/* Draws in each frame the executor finished (its flip), kept for the last
- * 128 frames: RECOMP_SKIP_MOVIES=hold asks whether the picture changed while
- * A was held. _since gives the frames that finished at or after since_ns
- * (xbox_HostNowNs) and the fewest and most draws in one of them. Tests feed
- * frames with _note. */
-void     nv2a_frame_draws_note(uint64_t now_ns, uint32_t draws);
-uint32_t nv2a_frame_draws_since(uint64_t since_ns, uint32_t *min_draws,
-                                uint32_t *max_draws);
+/* Draws and vertices in each frame the executor finished (its flip), kept
+ * for the last 128 frames: RECOMP_SKIP_MOVIES=hold asks whether the picture
+ * changed while A was held. _since gives the frames that finished at or
+ * after since_ns (xbox_HostNowNs), with the fewest and most draws in one of
+ * them (lo_hi[0], [1]) and the fewest and most vertices ([2], [3]). Tests
+ * feed frames with _note. */
+void     nv2a_frame_draws_note(uint64_t now_ns, uint32_t draws, uint32_t verts);
+uint32_t nv2a_frame_draws_since(uint64_t since_ns, uint32_t lo_hi[4]);
 
 /* Total crossings of the DISPATCH boundary, and who is holding it up.
  * A depth that is non-zero while this stops moving is stuck, not busy. */
