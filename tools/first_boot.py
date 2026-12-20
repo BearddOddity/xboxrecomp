@@ -97,12 +97,13 @@ def probe_cmd(exe, secs, env_file, logs, xbe, final_secs=None):
 
 
 _SUMMARY = ("plain run:", "Helped:", "No switch", "No new switch", "final run",
-            "Helped past the stall:", "Kept:")
+            "Helped past the stall:", "Faster:", "Kept:")
 
 
 def probe_summary(lines):
     """The lines of env_probe's output that say what it found: the picks,
-    the final run, and what the late pass added past a late freeze."""
+    the final run, what the late pass added past a late freeze, and what the
+    speed pass added for frame rate."""
     return [ln.rstrip() for ln in lines if ln.startswith(_SUMMARY)]
 
 
