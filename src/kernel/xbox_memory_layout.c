@@ -1921,6 +1921,51 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
 #endif
 
+/* TEST BUILD ONLY (not for merging): answer D3D's PFB flush kick at once.
+ *
+ * TEST_PFB_ACK=spin    a thread polls 0x100410 and clears bit 16 as soon as
+ *                      it is set, except while a flip is held (the ack
+ *                      thread's pacing is kept);
+ * TEST_PFB_ACK=nohold  the same, held flip or not;
+ * unset                as contribution: the ack thread and every 256th
+ *                      pushbuffer word clear it.
+ * The question: how much of the title's time in KickOff is waiting for the
+ * executor to reach an acknowledgement point. Burns one host core. */
+static volatile LONG s_test_pfb_held;
+static volatile LONG s_test_pfb_mode;     /* 0 off, 1 spin, 2 nohold */
+
+static DWORD WINAPI test_pfb_ack_thread(LPVOID param)
+{
+    volatile LONG *flush = (volatile LONG *)((char *)param + NV2A_ACK_PFB_FLUSH);
+    unsigned long acked = 0, held_seen = 0;
+    DWORD last = GetTickCount();
+
+    for (;;) {
+        unsigned i;
+        for (i = 0; i < 4096; i++) {
+            LONG v = *flush;
+            if (v & (LONG)NV2A_ACK[0].busy_mask) {
+                if (s_test_pfb_mode == 1 && s_test_pfb_held) {
+                    held_seen++;
+                } else {
+                    InterlockedAnd(flush, ~(LONG)NV2A_ACK[0].busy_mask);
+                    acked++;
+                }
+            }
+            YieldProcessor();
+        }
+        if (GetTickCount() - last >= 10000) {
+            last = GetTickCount();
+            fprintf(stderr, "  [TEST-PFB] mode %s: %lu flushes acknowledged at once,"
+                            " %lu polls saw one wait for a held flip\n",
+                    s_test_pfb_mode == 1 ? "spin" : "nohold", acked, held_seen);
+            fflush(stderr);
+            acked = held_seen = 0;
+        }
+    }
+    return 0;
+}
+
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
@@ -1938,6 +1983,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * flips paces only the last. */
         extern int nv2a_pb_exec_flip_poll(void);
         int flip_held = nv2a_pb_exec_flip_poll();
+        s_test_pfb_held = flip_held;
         nv2a_ack_busy_bits(flip_held);
         for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
             volatile uint32_t *r =
@@ -2143,6 +2189,18 @@ static void xbox_Nv2aAckStart(void)
     g_nv2a_ack_stop = 0;
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
                                      g_nv2a_memory, 0, NULL);
+    {
+        const char *t = getenv("TEST_PFB_ACK");
+        if (t && (!strcmp(t, "spin") || !strcmp(t, "nohold"))) {
+            HANDLE h;
+            s_test_pfb_mode = !strcmp(t, "spin") ? 1 : 2;
+            h = CreateThread(NULL, 0, test_pfb_ack_thread, g_nv2a_memory, 0, NULL);
+            fprintf(stderr, "  [TEST-PFB] %s: PFB flush answered by its own thread (%s)\n",
+                    t, h ? "started" : "COULD NOT START");
+            if (h)
+                CloseHandle(h);
+        }
+    }
     if (g_nv2a_ack_thread) {
         fprintf(stderr, "  NV2A busy-bit ack: %zu register(s) acknowledged\n",
                 sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]));
