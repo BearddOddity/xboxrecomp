@@ -127,12 +127,40 @@ static void reacted_cases(void)
     check(!movie_hold_reacted(1, 2, 100), "one frame is no answer", NULL);
     check(!movie_hold_reacted(0, 0, 0), "no frames (no executor) is no answer", NULL);
 
+    check(movie_notice_delay_ms(1000) == 333 && movie_notice_delay_ms(150) == 50
+          && movie_notice_delay_ms(100) == 50 && movie_notice_delay_ms(60000) == 500,
+          "the notice waits a third of the hold, 50-500 ms", NULL);
+    {
+        MovieHold m;
+        movie_hold_start(&m);
+        movie_hold_step(&m, 0, 0, 1000);
+        check(!movie_notice_due(&m, 5000, 1000, 0), "A up: no notice", NULL);
+        movie_hold_step(&m, 1, 100, 1000);
+        check(!movie_notice_due(&m, 432, 1000, 0), "332 ms into a hold: not yet",
+              NULL);
+        check(movie_notice_due(&m, 433, 1000, 0), "333 ms, nothing drawing: due",
+              NULL);
+        check(!movie_notice_due(&m, 433, 1000, 1), "...one frame since the press: not yet",
+              NULL);
+        check(movie_notice_due(&m, 433, 1000, 2), "...two frames: due", NULL);
+        movie_hold_step(&m, 1, 1100, 1000);
+        check(!movie_notice_due(&m, 1100, 1000, 2), "ended: no hold notice", NULL);
+    }
+    {
+        MovieHold m;
+        movie_hold_start(&m);
+        check(!movie_notice_due(&m, 5000, 1000, 0),
+              "the A that started the movie (never let go): no notice", NULL);
+        movie_hold_step(&m, 1, 0, 1000);
+        check(!movie_notice_due(&m, 5000, 1000, 0), "...still no notice", NULL);
+    }
     {
         MovieHold m;
         movie_hold_start(&m);
         movie_hold_step(&m, 0, 0, 1000);
         movie_hold_step(&m, 1, 100, 1000);
         movie_hold_cancel(&m);
+        check(!movie_notice_due(&m, 5000, 1000, 0), "a dropped hold: no notice", NULL);
         check(!movie_hold_step(&m, 1, 5000, 1000),
               "a dropped hold does not fire while A stays down", NULL);
         movie_hold_step(&m, 0, 5100, 1000);
@@ -293,7 +321,12 @@ static void path_cases(void)
     a_down = 1;
     st = read4(movie, &got);
     check(st == 0 && got == 4, "A let go and pressed again: plays on", NULL);
-    check(notice_is("Hold A to skip"), "the notice: \"Hold A to skip\"", NULL);
+    check(notice_is(NULL), "just pressed: no notice yet (a tap never shows it)",
+          NULL);
+    Sleep(70);                          /* a third of the 150 ms hold: 50 */
+    read4(movie, &got);
+    check(notice_is("Hold A to skip"),
+          "a third of the hold in, nothing drawing: \"Hold A to skip\"", NULL);
     a_down = 0;
     read4(movie, &got);
     check(notice_is(NULL), "let go before the hold is up: the notice goes", NULL);
@@ -369,6 +402,15 @@ static void path_cases(void)
     read4(movie, &got);
     a_down = 1;
     read4(movie, &got);
+    frames(1, 15);
+    Sleep(70);
+    read4(movie, &got);
+    check(notice_is(NULL), "a cutscene, one frame since the press: no notice yet",
+          NULL);
+    frames(1, 15);
+    read4(movie, &got);
+    check(notice_is("Hold A to skip"), "...two steady frames: \"Hold A to skip\"",
+          NULL);
     frames(20, 15);
     Sleep(250);
     frames(20, 15);
@@ -387,9 +429,11 @@ static void path_cases(void)
     read4(movie, &got);
     a_down = 1;
     read4(movie, &got);
+    check(notice_is(NULL), "a press on the menu: no notice", NULL);
     frames(5, 18);
     frames(5, 60);                      /* the menu changes */
     frames(10, 18);
+    Sleep(70);
     read4(movie, &got);
     check(notice_is(NULL), "the picture changed while A was held: no notice", NULL);
     Sleep(250);
@@ -430,8 +474,31 @@ static void path_cases(void)
     st = read4(movie, &got);
     check(st == 0 && got == 4 && notice_is("Movie skipped"),
           "next movie under the same A: plays, \"Movie skipped\" stays", NULL);
+    /* ...and a press there that the menu answers leaves it up too. */
+    a_down = 0;
+    read4(movie, &got);
+    a_down = 1;
+    read4(movie, &got);
+    frames(3, 18);
+    frames(3, 70);
+    read4(movie, &got);
+    check(notice_is("Movie skipped"),
+          "a dropped hold on the next movie: \"Movie skipped\" stays", NULL);
     close_file(movie);
+
+    /* Closed while its notice is up (the title moved on): the notice goes. */
     xbox_OsdClear();
+    movie = open_file("train.xmv");
+    a_down = 0;
+    read4(movie, &got);
+    a_down = 1;
+    read4(movie, &got);
+    Sleep(70);
+    read4(movie, &got);
+    check(notice_is("Hold A to skip"), "(a hold's notice is up)", NULL);
+    close_file(movie);
+    check(notice_is(NULL), "the movie closed mid-hold: its notice goes", NULL);
+    a_down = 0;
 
     close_file(data);
 
