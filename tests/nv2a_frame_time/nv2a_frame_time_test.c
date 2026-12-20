@@ -42,8 +42,7 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL;
 
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern void nv2a_pb_exec_frame_times(uint64_t *longest_ns, uint32_t over[3]);
-extern uint32_t nv2a_frame_draws_since(uint64_t since_ns, uint32_t *min_draws,
-                                       uint32_t *max_draws);
+extern uint32_t nv2a_frame_draws_since(uint64_t since_ns, uint32_t lo_hi[4]);
 
 #define MS 1000000ull
 static int s_fail;
@@ -121,18 +120,18 @@ int main(void)
      * time (RECOMP_SKIP_MOVIES=hold reads it): frames before the time asked
      * for are left out. */
     {
-        uint32_t lo = 99, hi = 99, n;
+        uint32_t lh[4] = { 99, 99, 99, 99 }, n;
         s_now = t += 16 * MS;
         nv2a_pb_exec_method(0, 0x0130, 0);           /* FLIP_STALL */
-        n = nv2a_frame_draws_since(t + 1, &lo, &hi);
-        CHECK(n == 0 && lo == 0 && hi == 0);
+        n = nv2a_frame_draws_since(t + 1, lh);
+        CHECK(n == 0 && lh[0] == 0 && lh[1] == 0 && lh[2] == 0 && lh[3] == 0);
         s_now = t += 16 * MS;
         nv2a_pb_exec_method(0, 0x0130, 0);
         s_now = t += 16 * MS;
         nv2a_pb_exec_method(0, 0x0130, 0);
-        n = nv2a_frame_draws_since(t - 16 * MS, &lo, &hi);
-        CHECK(n == 2 && lo == 0 && hi == 0);
-        n = nv2a_frame_draws_since(0, &lo, &hi);
+        n = nv2a_frame_draws_since(t - 16 * MS, lh);
+        CHECK(n == 2 && lh[0] == 0 && lh[1] == 0 && lh[2] == 0 && lh[3] == 0);
+        n = nv2a_frame_draws_since(0, lh);
         CHECK(n == 3);
     }
 

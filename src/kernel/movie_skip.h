@@ -23,6 +23,8 @@
 #ifndef XBOXRECOMP_MOVIE_SKIP_H
 #define XBOXRECOMP_MOVIE_SKIP_H
 
+#include <stdint.h>
+
 #include <ctype.h>
 #include <stdlib.h>
 
@@ -79,14 +81,20 @@ static inline void movie_hold_start(MovieHold *m)
 
 /* The picture changed while A was held: over the frames that finished since
  * just before the press, the most draws in a frame exceed the fewest by more
- * than 4 plus a quarter of the fewest. One title's movies drew 2 a frame
- * and 15, steady to the draw; its menu over a
- * background movie drew 17-18 at rest and 26-108 as A changed it. No frames
- * (no executor, or none yet) is no answer, and the hold counts as before. */
-static inline int movie_hold_reacted(unsigned frames, unsigned min_draws,
-                                     unsigned max_draws)
+ * than 4 plus a quarter of the fewest, or the most vertices exceed the fewest
+ * by more than 4 plus 1/32 of the fewest. One title's movies drew 2 a frame
+ * and 15, steady to the draw; its menu over a background movie drew 17-18
+ * at rest and 26-108 as A changed it, but a screen that A replaced with
+ * another of the same draws went by unseen: its text, and so its vertices,
+ * changed. No frames (no executor, or none yet) is no answer, and the hold
+ * counts as before. lo_hi as nv2a_frame_draws_since gives it: draws fewest
+ * and most, then vertices fewest and most. */
+static inline int movie_hold_reacted(unsigned frames, const uint32_t lo_hi[4])
 {
-    return frames >= 2 && max_draws - min_draws > 4 + min_draws / 4;
+    if (frames < 2)
+        return 0;
+    return lo_hi[1] - lo_hi[0] > 4 + lo_hi[0] / 4
+        || lo_hi[3] - lo_hi[2] > 4 + lo_hi[2] / 32;
 }
 
 /* The notice shows only once a hold is a third of the way in (50-500 ms)

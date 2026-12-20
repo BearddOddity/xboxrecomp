@@ -4551,7 +4551,7 @@ static int bridge_movie_ended(uint32_t token)
     for (i = 0; i < BRIDGE_MOVIES_MAX; i++) {
         MovieHold *m = &g_movies[i].hold;
         long long was_down, now;
-        uint32_t lo = 0, hi = 0, frames = 0;
+        uint32_t lh[4] = { 0, 0, 0, 0 }, frames = 0;
         int a;
 
         if (g_movies[i].token != token)
@@ -4563,16 +4563,16 @@ static int bridge_movie_ended(uint32_t token)
         if (a && was_down >= 0) {
             /* Did the picture change since just before the press? Then A
              * did something on screen: a menu, with this movie behind it. */
-            frames = nv2a_frame_draws_since(g_movies[i].up_ns, &lo, &hi);
-            if (movie_hold_reacted(frames, lo, hi)) {
+            frames = nv2a_frame_draws_since(g_movies[i].up_ns, lh);
+            if (movie_hold_reacted(frames, lh)) {
                 movie_hold_cancel(m);
                 if (g_movies[i].noticed)
                     xbox_OsdClear();
                 g_movies[i].noticed = 0;
                 fprintf(stderr, "  [FILE] RECOMP_SKIP_MOVIES=hold: the picture"
-                        " changed while A was held (%u-%u draws a frame over %u"
-                        " frames), so %s plays on\n", lo, hi, frames,
-                        g_movies[i].name);
+                        " changed while A was held (over %u frames: %u-%u draws,"
+                        " %u-%u vertices a frame), so %s plays on\n", frames,
+                        lh[0], lh[1], lh[2], lh[3], g_movies[i].name);
                 fflush(stderr);
                 return 0;
             }
@@ -4583,8 +4583,12 @@ static int bridge_movie_ended(uint32_t token)
         if (movie_hold_step(m, a, now, g_movie_hold_ms)) {
             xbox_OsdNotice("Movie skipped", 1500);
             g_movies[i].noticed = 0;
+            /* What the frames did over the hold: the numbers a title's menu
+             * would have to change for the hold to be dropped. */
             fprintf(stderr, "  [FILE] RECOMP_SKIP_MOVIES=hold: A held %u ms, "
-                    "%s ends here\n", g_movie_hold_ms, g_movies[i].name);
+                    "%s ends here (over %u frames: %u-%u draws, %u-%u vertices"
+                    " a frame)\n", g_movie_hold_ms, g_movies[i].name, frames,
+                    lh[0], lh[1], lh[2], lh[3]);
             fflush(stderr);
         } else if (m->down_ms < 0) {
             if (g_movies[i].noticed)
