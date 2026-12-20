@@ -162,6 +162,67 @@ static void voice_set_mask(MCPXAPUState *d, uint16_t voice_handle,
     } while (InterlockedCompareExchange(p, upd, old) != old);
 }
 
+
+/* ---- TEST ONLY (test/stream-health, not for merging) ----------------------
+ * TEST_STREAM_HEALTH=1: every 5 s, one line per stream voice that ran, from a
+ * thread of its own (never the frame thread): frames run, lists finished,
+ * frames sat on an empty list, lists replayed (played again with no write
+ * since they last finished) and empty lists passed through (SSL_ADVANCE). */
+#if defined(_WIN32)
+static volatile LONG sh_frames[MCPX_HW_MAX_VOICES], sh_lists[MCPX_HW_MAX_VOICES],
+    sh_empty[MCPX_HW_MAX_VOICES], sh_replay[MCPX_HW_MAX_VOICES],
+    sh_pass[MCPX_HW_MAX_VOICES];
+static volatile uint8_t sh_written[MCPX_HW_MAX_VOICES][2];
+static volatile LONG sh_started;
+static int sh_on = -1;
+
+static DWORD WINAPI sh_thread(LPVOID unused)
+{
+    LONG last[5][MCPX_HW_MAX_VOICES];
+    DWORD t0 = GetTickCount();
+    (void)unused;
+    memset(last, 0, sizeof last);
+    for (;;) {
+        Sleep(5000);
+        for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {
+            LONG f = sh_frames[v], l = sh_lists[v], e = sh_empty[v],
+                 r = sh_replay[v], p = sh_pass[v];
+            if (f == last[0][v] && e == last[2][v])
+                continue;
+            fprintf(stderr, "[APU-STREAM] %.1f s v%d: frames %ld, lists %ld,"
+                    " empty-list frames %ld, replays %ld, passed %ld\n",
+                    (GetTickCount() - t0) / 1000.0, v,
+                    f - last[0][v], l - last[1][v], e - last[2][v],
+                    r - last[3][v], p - last[4][v]);
+            last[0][v] = f; last[1][v] = l; last[2][v] = e;
+            last[3][v] = r; last[4][v] = p;
+        }
+        fflush(stderr);
+    }
+    return 0;
+}
+
+static int sh_enabled(void)
+{
+    if (sh_on < 0) {
+        const char *e = getenv("TEST_STREAM_HEALTH");
+        sh_on = e && *e == '1';
+    }
+    if (sh_on && !InterlockedExchange(&sh_started, 1)) {
+        HANDLE h = CreateThread(NULL, 0, sh_thread, NULL, 0, NULL);
+        if (h) CloseHandle(h);
+    }
+    return sh_on;
+}
+#define SH_INC(arr, v) do { if (sh_enabled()) InterlockedIncrement(&arr[v]); } while (0)
+#define SH_WRITTEN(v, i, val) do { if (sh_enabled()) sh_written[v][i] = (val); } while (0)
+#define SH_IS_WRITTEN(v, i) (sh_written[v][i])
+#else
+#define SH_INC(arr, v) do { } while (0)
+#define SH_WRITTEN(v, i, val) do { } while (0)
+#define SH_IS_WRITTEN(v, i) 1
+#endif
+
 /* ============================================================
  * Voice off / lock
  * ============================================================ */
@@ -501,6 +562,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
         d->vp.ssl[current_voice].count[ssl] =
             (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
+        SH_WRITTEN(current_voice, ssl, d->vp.ssl[current_voice].count[ssl] != 0);
         break;
     }
     case NV1BA0_PIO_SET_VOICE_SSL_B: {
@@ -511,6 +573,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
         d->vp.ssl[current_voice].count[ssl] =
             (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
+        SH_WRITTEN(current_voice, ssl, d->vp.ssl[current_voice].count[ssl] != 0);
         break;
     }
 
@@ -1244,6 +1307,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         }
 
         assert(!loop);
+        if (persist)
+            SH_INC(sh_frames, v);
         ssl_index = d->vp.ssl[v].ssl_index;
         ssl_seg = d->vp.ssl[v].ssl_seg;
         page = d->vp.ssl[v].base[ssl_index] + ssl_seg;
@@ -1256,6 +1321,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                 && d->vp.ssl[v].count[ssl_index ^ 1] != 0) {
             set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
                               NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
+            SH_INC(sh_pass, v);
             ssl_index ^= 1;
             ssl_seg = 0;
             d->vp.ssl[v].ssl_index = ssl_index;
@@ -1268,6 +1334,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         }
 
         if (count == 0) {
+            if (persist)
+                SH_INC(sh_empty, v);
             voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_OFFSET,
                            NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
             d->vp.ssl[v].ssl_seg = 0;
@@ -1421,6 +1489,11 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                 /* Move to next segment */
             } else {
                 int next_index = (ssl_index + 1) % 2;
+                SH_INC(sh_lists, v);
+                SH_WRITTEN(v, ssl_index, 0);
+                if (d->vp.ssl[v].count[next_index] != 0
+                        && !SH_IS_WRITTEN(v, next_index))
+                    SH_INC(sh_replay, v);
                 if (apu_ssl_advance())
                     d->vp.ssl[v].count[ssl_index] = 0;
                 d->vp.ssl[v].ssl_index = next_index;
