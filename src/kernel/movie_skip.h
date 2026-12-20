@@ -11,6 +11,12 @@
  * of file from then on. A press that was already down when the movie opened
  * (the A that started it) does not count: A has to be let go first.
  *
+ * Only a movie that is the show ends: one playing behind a menu does not.
+ * A menu redraws when A selects something, a cutscene goes on as it was, so a
+ * hold during which the frames' draw counts spread (movie_hold_reacted) is
+ * dropped, and A has to be let go and held again. While A is held the window
+ * shows a notice with a bar that fills over the hold, then "Movie skipped".
+ *
  * Header-only so tests/kernel_skip_movies drives it with a fake clock.
  */
 #ifndef XBOXRECOMP_MOVIE_SKIP_H
@@ -68,6 +74,25 @@ static inline void movie_hold_start(MovieHold *m)
     m->armed = 0;
     m->down_ms = -1;
     m->fired = 0;
+}
+
+/* The picture changed while A was held: over the frames that finished since
+ * just before the press, the most draws in a frame exceed the fewest by more
+ * than 4 plus a quarter of the fewest. One title's movies drew 2 a frame
+ * and 15, steady to the draw; its menu over a
+ * background movie drew 17-18 at rest and 26-108 as A changed it. No frames
+ * (no executor, or none yet) is no answer, and the hold counts as before. */
+static inline int movie_hold_reacted(unsigned frames, unsigned min_draws,
+                                     unsigned max_draws)
+{
+    return frames >= 2 && max_draws - min_draws > 4 + min_draws / 4;
+}
+
+/* Drop the hold under way: A has to be let go and held again. */
+static inline void movie_hold_cancel(MovieHold *m)
+{
+    m->armed = 0;
+    m->down_ms = -1;
 }
 
 /* Feed one look at A (down or not) at now_ms. Returns nonzero once A has

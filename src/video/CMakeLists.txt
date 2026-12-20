@@ -1,3 +1,10 @@
+# The runtime's notice over the presented frame (osd.h): set from the kernel
+# (a movie skipped by holding A), drawn by the windows. Its own library so the
+# kernel links it without the windows. Portable: tests/video_osd.
+add_library(xbox_osd STATIC osd.c)
+target_include_directories(xbox_osd PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(xbox_osd PUBLIC platform)
+
 # Shared FMV player: Media Foundation decode onto a D3D8 texture.
 add_library(xbox_video STATIC
     video_player.c
@@ -10,7 +17,7 @@ target_include_directories(xbox_video PUBLIC
 )
 # xbox_input: the windows record keys in its key table (keyboard.c).
 # xbox_nv2a: the window scans out the PVIDEO overlay (nv2a_mmio_hook.c).
-target_link_libraries(xbox_video PUBLIC xbox_input xbox_nv2a)
+target_link_libraries(xbox_video PUBLIC xbox_input xbox_nv2a xbox_osd)
 if(TARGET xbox_d3d8)
     target_link_libraries(xbox_video PUBLIC xbox_d3d8)
 endif()

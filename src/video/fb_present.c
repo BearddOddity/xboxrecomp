@@ -22,6 +22,7 @@
  *
  * Off unless RECOMP_FB_WINDOW is set.
  */
+#include "osd.h"
 #include <stdint.h>
 
 #if defined(_WIN32)
@@ -551,6 +552,13 @@ static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
                   s_rgb, bi, DIB_RGB_COLORS, SRCCOPY);
 }
 
+/* A runtime notice (osd.h) over the window's copy of the frame, last, so it
+ * is on top of the video overlay too. */
+static void fb_notice(void)
+{
+    osd_draw(s_rgb, s_fb_width, s_fb_height, s_fb_width * 4u, 4, xbox_OsdNowMs());
+}
+
 /* The converted frame in s_rgb, on screen: D3D11 when it is up (which waits
  * for vsync, so returns 1 when the loop is already paced), else GDI. */
 static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
@@ -648,6 +656,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              * next flip lands mid-blit. */
             if (!fb_pinned)
                 fb_overlay();
+            fb_notice();
             paced = fb_show(hwnd, hdc, &bi);
         } else if (s_fb_va && s_fb_pitch && s_rgb) {
             /* No flip yet, or pinned with RECOMP_FB_VA: read guest memory as
@@ -657,6 +666,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
             fb_convert(src, s_fb_pitch / s_fb_width);
             if (!fb_pinned)
                 fb_overlay();
+            fb_notice();
             paced = fb_show(hwnd, hdc, &bi);
         }
         {

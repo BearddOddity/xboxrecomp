@@ -32,6 +32,7 @@
 #include "platform/host_time.h"
 #include "recomp_icall_feedback.h"
 #include "movie_skip.h"
+#include "video/osd.h"        /* the hold-A notice */
 #include "xinput_xbox.h"
 #include "usb_gamepad.h"
 #include <stdio.h>
@@ -4472,6 +4473,7 @@ static int bridge_skip_movie(const XBOX_ANSI_STRING *name)
 static struct {
     uint32_t  token;
     MovieHold hold;
+    uint64_t  up_ns;     /* when A was last seen up (xbox_HostNowNs) */
     char      name[64];
 } g_movies[BRIDGE_MOVIES_MAX];
 static int (*g_movie_pad_hook)(void);
@@ -4498,6 +4500,7 @@ static void bridge_movie_note(uint32_t token, const XBOX_ANSI_STRING *name)
         return;
     g_movies[slot].token = token;
     movie_hold_start(&g_movies[slot].hold);
+    g_movies[slot].up_ns = xbox_HostNowNs();
     snprintf(g_movies[slot].name, sizeof g_movies[slot].name, "%.*s",
              (int)n, base);
     fprintf(stderr, "  [FILE] RECOMP_SKIP_MOVIES=hold: %s plays; hold A for "
@@ -4540,16 +4543,45 @@ static int bridge_movie_ended(uint32_t token)
     if (g_movie_mode != MOVIE_SKIP_HOLD || !token)
         return 0;
     for (i = 0; i < BRIDGE_MOVIES_MAX; i++) {
+        MovieHold *m = &g_movies[i].hold;
+        long long was_down;
+        int a;
+
         if (g_movies[i].token != token)
             continue;
-        if (!g_movies[i].hold.fired
-                && movie_hold_step(&g_movies[i].hold, bridge_movie_a_down(),
-                                   kernel_clock_ms(), g_movie_hold_ms)) {
+        if (m->fired)
+            return 1;
+        a = bridge_movie_a_down();
+        was_down = m->down_ms;
+        if (a && was_down >= 0) {
+            /* Did the picture change since just before the press? Then A
+             * did something on screen: a menu, with this movie behind it. */
+            uint32_t lo, hi;
+            uint32_t frames = nv2a_frame_draws_since(g_movies[i].up_ns, &lo, &hi);
+            if (movie_hold_reacted(frames, lo, hi)) {
+                movie_hold_cancel(m);
+                xbox_OsdClear();
+                fprintf(stderr, "  [FILE] RECOMP_SKIP_MOVIES=hold: the picture"
+                        " changed while A was held (%u-%u draws a frame over %u"
+                        " frames), so %s plays on\n", lo, hi, frames,
+                        g_movies[i].name);
+                fflush(stderr);
+                return 0;
+            }
+        }
+        if (!a)
+            g_movies[i].up_ns = xbox_HostNowNs();
+        if (movie_hold_step(m, a, kernel_clock_ms(), g_movie_hold_ms)) {
+            xbox_OsdNotice("Movie skipped", 1500);
             fprintf(stderr, "  [FILE] RECOMP_SKIP_MOVIES=hold: A held %u ms, "
                     "%s ends here\n", g_movie_hold_ms, g_movies[i].name);
             fflush(stderr);
+        } else if (was_down < 0 && m->down_ms >= 0) {
+            xbox_OsdBar("Hold A to skip", g_movie_hold_ms);
+        } else if (was_down >= 0 && m->down_ms < 0) {
+            xbox_OsdClear();            /* let go before the hold was up */
         }
-        return g_movies[i].hold.fired;
+        return m->fired;
     }
     return 0;
 }

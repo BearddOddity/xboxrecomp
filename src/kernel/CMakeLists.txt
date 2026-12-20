@@ -66,5 +66,7 @@ endif()
 # to the APU and the USB OHCI models. Link-only: both already call back into
 # the kernel, and CMake repeats static libraries in such a cycle.
 target_link_libraries(xbox_kernel PRIVATE xbox_apu xbox_usb)
+# The hold-A notice (kernel_bridge.c) is drawn by the windows (src/video/osd.c).
+target_link_libraries(xbox_kernel PRIVATE xbox_osd)
 
 target_compile_definitions(xbox_kernel PRIVATE $<$<CONFIG:Debug>:_DEBUG>)
