@@ -14,8 +14,9 @@
  * Only a movie that is the show ends: one playing behind a menu does not.
  * A menu redraws when A selects something, a cutscene goes on as it was, so a
  * hold during which the frames' draw counts spread (movie_hold_reacted) is
- * dropped, and A has to be let go and held again. While A is held the window
- * shows a notice with a bar that fills over the hold, then "Movie skipped".
+ * dropped, and A has to be let go and held again. Once a hold has lasted
+ * a while over a steady picture (movie_notice_due) the window shows a notice
+ * with a bar that fills over the hold, then "Movie skipped".
  *
  * Header-only so tests/kernel_skip_movies drives it with a fake clock.
  */
@@ -86,6 +87,32 @@ static inline int movie_hold_reacted(unsigned frames, unsigned min_draws,
                                      unsigned max_draws)
 {
     return frames >= 2 && max_draws - min_draws > 4 + min_draws / 4;
+}
+
+/* The notice shows only once a hold is a third of the way in (50-500 ms)
+ * and, when the executor is drawing, two frames have finished since the
+ * press: a menu answers A within a few frames, so its hold is dropped
+ * (movie_hold_reacted) before anything shows. A tap never shows it. */
+#define MOVIE_NOTICE_FRAMES 2u
+
+static inline unsigned movie_notice_delay_ms(unsigned hold_ms)
+{
+    unsigned d = hold_ms / 3;
+    return d < 50 ? 50 : d > 500 ? 500 : d;
+}
+
+/* Time to show the hold's notice: a hold under way, not ended, held
+ * movie_notice_delay_ms, and `frames` (finished since the press) either
+ * none at all (nothing draws, so only the time counts) or enough to have
+ * seen a menu answer. */
+static inline int movie_notice_due(const MovieHold *m, long long now_ms,
+                                   unsigned hold_ms, unsigned frames)
+{
+    if (m->fired || m->down_ms < 0)
+        return 0;
+    if (now_ms - m->down_ms < (long long)movie_notice_delay_ms(hold_ms))
+        return 0;
+    return frames == 0 || frames >= MOVIE_NOTICE_FRAMES;
 }
 
 /* Drop the hold under way: A has to be let go and held again. */
