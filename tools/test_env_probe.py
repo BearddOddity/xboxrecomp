@@ -37,7 +37,8 @@ def test_measure_reads_every_signal():
         "  [KERNEL] PsCreateSystemThreadEx #4: routine=0x1\n"
         "[GPU] 1.00 fps (7 flips)\n[GPU] 2.00 fps (9 flips)\n", 12.7, False)
     assert m == {"alive": 12, "flips": 9, "files": 1, "threads": 4, "crashed": False,
-                 "exit": "", "stalled": False, "late_flips": 2}
+                 "exit": "", "stalled": False, "late_flips": 2, "fps": 2.0,
+                 "fps_peak": 2.0, "holds": 0}
     m = env_probe.measure("[EXIT] HalReturnToFirmware routine=2\n", 0.1, False)
     assert m["exit"] == "HalReturnToFirmware routine=2" and m["alive"] == 0
     m = env_probe.measure("  [KERNEL] *** KeBugCheck: code=0x00000000 ***\n", 30, False)
@@ -713,3 +714,239 @@ def test_the_final_run_comes_also_when_nothing_new_helps(tmp_path, monkeypatch):
     assert (tmp_path / "logs" / "final.log").exists()
     assert out.getvalue().rstrip().endswith("No switch got the game further. recomp.env unchanged.")
     assert env.read_text() == "RECOMP_PB_EXEC=1\n"
+
+
+def test_fps_is_what_the_run_settled_at():
+    # the middle report of the second half: not the start-up, not one slow load
+    assert env_probe.fps_settled([5.0, 100.0, 50.0, 51.0, 49.0]) == 50.0
+    assert env_probe.fps_settled([10.0, 20.0, 30.0, 40.0]) == 35.0
+    assert env_probe.fps_settled([7.0]) == 7.0
+    assert env_probe.fps_settled([]) == 0.0
+    assert env_probe.measure("[GPU] 9.50 fps (95 flips)\n[GPU] 58.25 fps (677 flips)\n"
+                             "[GPU] 59.75 fps (1274 flips)\n", 30, False)["fps"] == 59.0
+    m = env_probe.measure("[GPU] 900.00 fps (9000 flips)\n[GPU] 70.00 fps (9700 flips)\n"
+                          "[GPU] flip hold: holds 5 held_ms 2.0 hold_timeouts 0\n"
+                          "[GPU] 59.00 fps (10290 flips)\n"
+                          "[GPU] flip hold: holds 7 held_ms 3.0 hold_timeouts 0\n", 30, False)
+    # the first report (start-up) is not the peak; holds add up over reports
+    assert m["fps_peak"] == 70.0 and m["holds"] == 12
+
+
+def test_speed_switches_are_not_boot_candidates():
+    # judged by frame rate in the speed pass only: a faster title opens the
+    # same files, and in a --secs run its flips would outrank pacing
+    for c in env_probe.SPEED:
+        assert c not in env_probe.CANDIDATES and c not in env_probe.LATE
+    assert env_probe.SPEED_PACING in env_probe.CANDIDATES
+
+
+def test_pacing_state():
+    ps = env_probe.pacing_state
+    assert ps({"RECOMP_VBLANK": "paced"}, [], True) == "try"
+    assert ps({}, ["RECOMP_VBLANK=paced"], True) == "try"
+    assert ps({"RECOMP_VBLANK": "1"}, [], True) is None       # not the 60 Hz clock
+    assert ps({}, [], True) is None
+    assert ps({"RECOMP_VBLANK": "paced"}, [], False) is None  # may not try it
+    assert ps({"RECOMP_FLIP_PACING": "1"}, [], False) == "on"
+    assert ps({"RECOMP_FLIP_PACING": "edge"}, [], True) == "on"
+    assert ps({"RECOMP_FLIP_PACING": "0", "RECOMP_VBLANK": "paced"}, [], True) == "try"
+
+
+def speed_title(runs, cpu=40.0, gpu=600.0, waits=True, paced_on=True, spike=0.0,
+                gpu_black=False, gpu_files=20, paced_black=False, hold_to=60.0,
+                freeze=(), gpu_freeze=False):
+    """A stand-in for run_once: a title that draws once RECOMP_PB_EXEC is on,
+    `cpu` frames a second on the CPU rasteriser and `gpu` with
+    RECOMP_GPU_BACKEND=d3d11, `spike` (when given) in its second report (a
+    loading screen). RECOMP_FLIP_PACING=1 holds it to 60, with holds in its
+    [GPU] flip hold lines, when RECOMP_VBLANK=paced is on in recomp.env
+    (`paced_on`; the exe reads recomp.env itself) and the title waits for the
+    vblank (`waits`; one that asks for no swap interval is never held), to
+    `hold_to` a second. It opens 20 files, `gpu_files` with the back end; its
+    last frame is black with the back end when `gpu_black`, or paced when
+    `paced_black`. Its frames stop 100 s in when the run is as long as one
+    of `freeze`, or with the back end when `gpu_freeze`."""
+    def run_once(cmd, extra, secs, log_path, cwd=None):
+        runs.append(os.path.basename(log_path))
+        text, lit = "", 0
+        if extra.get("RECOMP_PB_EXEC"):
+            backend = extra.get("RECOMP_GPU_BACKEND") == "d3d11"
+            pacing = paced_on and extra.get("RECOMP_FLIP_PACING") == "1"
+            raw = gpu if backend else cpu
+            flips = 0
+            stops = secs in freeze or backend and gpu_freeze
+            for t in range(10, int(secs) + 1, 10):
+                r = spike if spike and t == 20 else raw
+                held = pacing and waits
+                r = min(r, hold_to) if held else r
+                flips += 0 if stops and t > 100 else int(r * 10)
+                text += "[GPU] %.2f fps (%d flips)\n" % (r, flips)
+                if pacing:
+                    text += ("[GPU] flip hold: holds %d held_ms 1.0 hold_timeouts 0\n"
+                             % (int(r * 10) if held else 0))
+            text += "".join("  [FILE] D:\\g\\f%d.bin (disp 1 opts 0x0 from 0x1) -> 0x00000000\n"
+                            % i for i in range(gpu_files if backend else 20))
+            black = backend and gpu_black or paced_black and pacing
+            lit = 0 if black else 90
+        m = env_probe.measure(text, secs, False)
+        m.update(shot=None, lit=lit, log=os.path.basename(log_path))
+        return m
+    return run_once
+
+
+SPEED_ONLY = "RECOMP_PB_EXEC=1,RECOMP_FLIP_PACING=1,RECOMP_GPU_BACKEND=d3d11"
+
+
+def _speed_probe(tmp_path, monkeypatch, fake, env_text="# switches\nRECOMP_VBLANK=paced\n"):
+    env = tmp_path / "recomp.env"
+    env.write_text(env_text)
+    for k in ("RECOMP_PAD_SCRIPT", "RECOMP_PAD_LIVE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(env_probe, "run_once", fake)
+    assert env_probe.main(["--secs", "30", "--env", str(env), "--logs", str(tmp_path / "logs"),
+                           "--only", SPEED_ONLY, "--lock", "game.exe"]) == 0
+    return env.read_text()
+
+
+def test_the_host_gpu_is_kept_paced_when_it_is_faster(tmp_path, monkeypatch, capsys):
+    runs = []
+    text = _speed_probe(tmp_path, monkeypatch, speed_title(runs))
+    out = capsys.readouterr().out
+    # 40 fps on the CPU; 600 with the back end runs ahead of the vblank, so
+    # it is judged paced (60): faster, and kept with the pacing
+    assert "\nRECOMP_PB_EXEC=1\n" in text
+    assert "\nRECOMP_GPU_BACKEND=d3d11\n" in text
+    assert "\nRECOMP_FLIP_PACING=1\n" in text
+    assert "faster: 40.0 -> 60.0 fps" in text
+    assert "runs ahead of the vblank: once more, paced" in out
+    # never in the boot runs, only in the long ones at the end
+    assert not [r for r in runs if "GPU_BACKEND" in r and not r.startswith("speed_")]
+    assert [r for r in runs if r.startswith("speed_")] == [
+        "speed_RECOMP_GPU_BACKEND_d3d11.log", "speed_RECOMP_GPU_BACKEND_d3d11_paced.log"]
+
+
+def test_the_host_gpu_is_not_kept_running_ahead_of_the_console(tmp_path, monkeypatch, capsys):
+    runs = []
+    # no RECOMP_VBLANK=paced: nothing can hold it to 60, and 600 fps would
+    # play the title ten times too fast
+    text = _speed_probe(tmp_path, monkeypatch, speed_title(runs, paced_on=False),
+                        env_text="# switches\n")
+    out = capsys.readouterr().out
+    assert "RECOMP_GPU_BACKEND" not in text
+    assert "RECOMP_FLIP_PACING=1" not in text
+    assert "which cannot hold it" in out
+    assert [r for r in runs if r.startswith("speed_")] == ["speed_RECOMP_GPU_BACKEND_d3d11.log"]
+
+
+def test_a_title_ahead_of_the_vblank_is_paced(tmp_path, monkeypatch, capsys):
+    runs = []
+    # 90 fps on the CPU already: pacing first (holds it to 60), then the back
+    # end, paced at 60, is no faster
+    text = _speed_probe(tmp_path, monkeypatch, speed_title(runs, cpu=90.0))
+    assert "\nRECOMP_FLIP_PACING=1\n" in text
+    assert "held to the title's swap interval" in text
+    assert "RECOMP_GPU_BACKEND" not in text
+    assert [r for r in runs if r.startswith("speed_")] == [
+        "speed_pacing.log", "speed_RECOMP_GPU_BACKEND_d3d11.log"]
+
+
+def test_a_loading_screen_ahead_of_the_vblank_is_paced(tmp_path, monkeypatch):
+    # 50 where it settles, but 400 on a loading screen: ahead of the vblank
+    # all the same, and pacing holds it
+    text = _speed_probe(tmp_path, monkeypatch, speed_title([], cpu=50.0, gpu=50.0,
+                                                           spike=400.0))
+    assert "\nRECOMP_FLIP_PACING=1\n" in text
+    assert "flipped up to 400.0 a second" in text
+    assert "RECOMP_GPU_BACKEND" not in text           # 50 -> 50: not faster
+    # a title that is never held (no swap interval) keeps its own rate
+    for kw in ({"cpu": 90.0, "gpu": 90.0, "waits": False},
+               {"cpu": 50.0, "gpu": 50.0, "spike": 400.0, "waits": False},
+               # held, but still over the console's rate
+               {"cpu": 90.0, "gpu": 90.0, "hold_to": 90.0},
+               # held, but its paced run draws black
+               {"cpu": 90.0, "gpu": 90.0, "paced_black": True}):
+        text = _speed_probe(tmp_path, monkeypatch, speed_title([], **kw))
+        assert "RECOMP_FLIP_PACING" not in text and "RECOMP_GPU_BACKEND" not in text, kw
+
+
+def test_no_speed_from_a_frozen_run(tmp_path, monkeypatch):
+    # the final run froze and nothing got past it: speed is not the question
+    runs = []
+    text = _speed_probe(tmp_path, monkeypatch, speed_title(runs, freeze=(150,)))
+    assert not [r for r in runs if r.startswith("speed_")]
+    assert "RECOMP_GPU_BACKEND" not in text
+    # the back end is faster but its frames stop: not kept
+    text = _speed_probe(tmp_path, monkeypatch, speed_title([], gpu_freeze=True))
+    assert "RECOMP_GPU_BACKEND" not in text
+
+
+def test_the_host_gpu_must_be_clearly_faster_and_sound(tmp_path, monkeypatch):
+    for kw in ({"cpu": 58.5},                         # 58.5 -> 60: no clear gain
+               {"cpu": 55.0},                         # +5, but under 10%
+               {"cpu": 10.0, "gpu": 11.5},            # +15%, but under 2
+               {"gpu_black": True},                   # faster, but a black frame
+               {"gpu_files": 10},                     # faster, but its load broke
+               # faster unpaced, but paced (as it would be kept) black
+               {"paced_black": True}):
+        text = _speed_probe(tmp_path, monkeypatch, speed_title([], **kw))
+        assert "RECOMP_GPU_BACKEND" not in text, kw
+        assert "RECOMP_FLIP_PACING=1" not in text, kw
+
+
+def test_a_faster_path_pacing_cannot_hold_is_not_kept(tmp_path, monkeypatch, capsys):
+    # paced it still flips 600 a second (the title asked for no swap
+    # interval): on the back end it would play ten times too fast
+    text = _speed_probe(tmp_path, monkeypatch, speed_title([], waits=False))
+    assert "RECOMP_GPU_BACKEND" not in text and "RECOMP_FLIP_PACING=1" not in text
+    assert "pacing holds nothing: not kept" in capsys.readouterr().out
+    # ...and a slow title gets the back end where nothing can pace it, as
+    # long as it stays under the console's rate
+    text = _speed_probe(tmp_path, monkeypatch, speed_title([], cpu=9.0, gpu=58.0),
+                        env_text="# switches\n")
+    assert "\nRECOMP_GPU_BACKEND=d3d11\n" in text
+    assert "faster: 9.0 -> 58.0 fps" in text
+
+
+def test_speed_switches_the_exe_does_not_read_are_skipped(tmp_path, monkeypatch, capsys):
+    # the back end and pacing are read only by an exe built with them (the
+    # back end only on Windows): without the names they are not tried
+    exe = tmp_path / "game.exe"
+    env = tmp_path / "recomp.env"
+    for k in ("RECOMP_PAD_SCRIPT", "RECOMP_PAD_LIVE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    def probe(names):
+        runs = []
+        exe.write_bytes(b"MZ " + b" ".join(names))
+        env.write_text("RECOMP_VBLANK=paced\n")
+        monkeypatch.setattr(env_probe, "run_once", speed_title(runs))
+        assert env_probe.main(["--secs", "30", "--env", str(env), "--logs",
+                               str(tmp_path / "logs"), "--lock", str(exe)]) == 0
+        return runs, env.read_text()
+
+    runs, text = probe([b"RECOMP_PB_EXEC", b"RECOMP_VBLANK", b"RECOMP_FLIP_PACING"])
+    assert not [r for r in runs if r.startswith("speed_")]
+    assert "RECOMP_GPU_BACKEND" not in text
+    # the back end without pacing in the exe: 600 fps cannot be held
+    runs, text = probe([b"RECOMP_PB_EXEC", b"RECOMP_VBLANK", b"RECOMP_GPU_BACKEND"])
+    assert [r for r in runs if r.startswith("speed_")] == ["speed_RECOMP_GPU_BACKEND_d3d11.log"]
+    assert "RECOMP_GPU_BACKEND" not in text and "RECOMP_FLIP_PACING" not in text
+    # both: kept, paced
+    runs, text = probe([b"RECOMP_PB_EXEC", b"RECOMP_VBLANK", b"RECOMP_GPU_BACKEND",
+                        b"RECOMP_FLIP_PACING"])
+    assert "\nRECOMP_GPU_BACKEND=d3d11\n" in text and "\nRECOMP_FLIP_PACING=1\n" in text
+
+
+def test_no_speed_pass_without_the_switches(tmp_path, monkeypatch, capsys):
+    env = tmp_path / "recomp.env"
+    env.write_text("RECOMP_VBLANK=paced\nRECOMP_GPU_BACKEND=d3d11\n")
+    runs = []
+    monkeypatch.setattr(env_probe, "run_once", speed_title(runs))
+    for k in ("RECOMP_PAD_SCRIPT", "RECOMP_PAD_LIVE"):
+        monkeypatch.delenv(k, raising=False)
+    # already on in recomp.env: not tried again
+    assert env_probe.main(["--secs", "30", "--env", str(env), "--logs", str(tmp_path / "logs"),
+                           "--only", SPEED_ONLY, "game.exe"]) == 0
+    assert not [r for r in runs if r.startswith("speed_")]
+    assert "Speed," not in capsys.readouterr().out

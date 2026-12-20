@@ -58,6 +58,20 @@ run lived is not compared: one that froze can end on its own early). The final
 run and this pass come also when no new switch was kept, as on a later
 tools.first_boot round with the earlier picks on in recomp.env.
 
+Last comes speed, also in runs as long as the final one, judged by the
+[GPU] reports' frames a second (the middle value over the run's second half).
+A title flipping faster than the console's 60 a second anywhere in the run
+(any report after the first over 62) is running ahead of the vblank its swap
+interval waits for: RECOMP_FLIP_PACING (SPEED_PACING) holds each flip to it,
+as the console's GPU does, and is kept when it takes hold (its run held
+flips and settled within 62) with the long-run checks above; it needs
+RECOMP_VBLANK=paced, the 60 Hz clock it holds to. Then the switches in
+SPEED (the host GPU drawing) are tried, paced too when they run ahead of the
+vblank, and kept when the frame rate is clearly higher (by 10% and 2) with
+the same checks; one that runs ahead with nothing that holds it is not kept. These never show in a --secs run: a faster title opens the
+same files, and a paced one flips less. The rate counts what the final run
+reaches, so a test input that gets the title into play makes it count.
+
 Test input (RECOMP_PAD_SCRIPT, RECOMP_PAD_LIVE) is inherited by every run. A
 press that comes late in a --secs run, or after it, never shows there, nor does
 a switch that only matters once the title has input: its pad is a USB device,
@@ -171,6 +185,21 @@ INPUT = [
     "RECOMP_USB=1",
 ]
 
+# Switches that make a title faster, not further: tried last, in runs as long
+# as the final one, and kept for a clearly higher frame rate (speed_pass).
+# The host GPU draws what the executor decodes (Windows; an exe that does not
+# read the switch skips it).
+SPEED = [
+    "RECOMP_GPU_BACKEND=d3d11",
+]
+# The console's GPU holds each flip to the title's swap interval; without
+# this the executor completes flips at once. Tried in speed_pass when a run
+# flips faster than SPEED_MAX_FPS, with the 60 Hz vblank it holds to.
+SPEED_PACING = "RECOMP_FLIP_PACING=1"
+SPEED_PACING_NEEDS = ("RECOMP_VBLANK", "paced")
+SPEED_MAX_FPS = 62.0     # the console's 60, and a little for timing
+SPEED_GAIN = (0.10, 2.0)  # a faster run beats by 10% and by 2 frames a second
+
 # Files come before flips: a loading or black screen can flip thousands of
 # times a second, so a switch that lets the title open five times the files at
 # a few percent fewer flips got further, not less far.
@@ -244,6 +273,8 @@ def supersede(kept):
 _FILE_OK = re.compile(r"\[FILE\] (.+?) \(disp \d+ opts .*?-> 0x00000000\s*$", re.M)
 _THREAD = re.compile(r"PsCreateSystemThreadEx #(\d+)")
 _FLIPS = re.compile(r"\[GPU\] [\d.]+ fps \((\d+) flips\)")
+_FPS = re.compile(r"\[GPU\] ([\d.]+) fps \(\d+ flips\)")
+_HOLDS = re.compile(r"\[GPU\] flip hold: holds (\d+)")
 _EXIT = re.compile(r"\[EXIT\] (.+?)\s*$|\*\*\* (KeBugCheck(?:Ex)?: code=0x[0-9A-Fa-f]+)", re.M)
 _ACTIVE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(\S.*?)\s*$")
 
@@ -278,6 +309,7 @@ def bmp_lit(path, step=8):
 def measure(log_text, alive, crashed):
     """Progress numbers for one run's log."""
     flips = [int(n) for n in _FLIPS.findall(log_text)]
+    rates = [float(f) for f in _FPS.findall(log_text)]
     return {
         "alive": int(alive),
         "flips": max(flips, default=0),
@@ -293,7 +325,25 @@ def measure(log_text, alive, crashed):
         # frames drawn over the last three reports (30 s): still drawing at
         # the end of the run, whatever the total
         "late_flips": flips[-1] - flips[max(len(flips) - 4, 0)] if flips else 0,
+        # frames a second, the middle report of the run's second half: what
+        # it settled at, not its start-up or one slow load (speed_pass)
+        "fps": fps_settled(rates),
+        # the fastest report after the first: a title ahead of the vblank
+        # anywhere (a menu, a loading screen), not only where it settled
+        "fps_peak": max(rates[1:] or rates or [0.0]),
+        # flips RECOMP_FLIP_PACING held ([GPU] flip hold, per report)
+        "holds": sum(int(n) for n in _HOLDS.findall(log_text)),
     }
+
+
+def fps_settled(rates):
+    """The middle of the [GPU] reports' frame rates over the second half
+    of a run (0 without reports)."""
+    half = sorted(rates[len(rates) // 2:])
+    if not half:
+        return 0.0
+    mid = len(half) // 2
+    return half[mid] if len(half) % 2 else (half[mid - 1] + half[mid]) / 2
 
 
 MIN_GAIN = 0.10   # of the larger of the two values compared
@@ -551,6 +601,102 @@ def late_pass(cmd, kept, final, noise, tries, secs, logs, test_input=None):
     return [], None
 
 
+def faster(new, old):
+    """True when `new` settled at a clearly higher frame rate than `old`."""
+    share, at_least = SPEED_GAIN
+    gain = new.get("fps", 0) - old.get("fps", 0)
+    return gain > at_least and gain > share * old.get("fps", 0)
+
+
+def pacing_state(on, kept, may_try):
+    """speed_pass's `pacing`: "on" when SPEED_PACING (any value but 0) is on
+    in recomp.env or kept, "try" when it may be tried and the vblank it holds
+    to is on, else None."""
+    eff = dict(on)
+    eff.update(switches(kept))
+    key = SPEED_PACING.split("=")[0]
+    if eff.get(key, "0") not in ("", "0"):
+        return "on"
+    need, value = SPEED_PACING_NEEDS
+    return "try" if may_try and eff.get(need) == value else None
+
+
+def speed_pass(cmd, kept, base, noise, speed, pacing, secs, logs):
+    """Pacing, then the SPEED switches, on top of `kept` in `secs`-long
+    runs against `base` (the kept set's own long run). `speed` is the SPEED
+    switches the probe may try. `pacing`: "on" (SPEED_PACING already on),
+    "try" (the exe reads it and the vblank it holds to is on) or None (it
+    cannot hold). Returns (picks, the run with exactly kept + picks or None,
+    {pick: why}).
+
+    A run is ahead of the vblank when any report after its first is over
+    SPEED_MAX_FPS. Pacing took hold when its run held flips ([GPU] flip
+    hold) and settled within the console's rate. A faster switch that runs
+    ahead is judged paced; when nothing can pace it, or pacing holds
+    nothing, it is not kept: the title would play faster than on the
+    console."""
+    if not base or base["crashed"] or base.get("stalled"):
+        return [], None, {}
+    ahead = base["fps_peak"] > SPEED_MAX_FPS
+    if not speed and not (pacing == "try" and ahead):
+        return [], None, {}
+
+    def run(items, name):
+        return run_once(cmd, switches(kept + items), secs,
+                        os.path.join(logs, "speed_%s.log" % re.sub(r"\W", "_", name)))
+
+    def sound(m, against):
+        return not m.get("stalled") and long_run_ok(m, against, noise)
+
+    def held(m):
+        return m["holds"] > 0 and m["fps"] <= SPEED_MAX_FPS
+
+    def show(name, m, verdict):
+        print("%-28s %s fps %.1f (peak %.1f)   %s"
+              % (name, _fmt(m), m["fps"], m["fps_peak"], verdict))
+
+    print("\nSpeed, %gs each, on top of the picks (frame rate: the middle report"
+          " of each run's second half, and the fastest after the first; the"
+          " picks' own run: %.1f, peak %.1f):" % (secs, base["fps"], base["fps_peak"]))
+    picks, cur, why = [], base, {}
+    if pacing == "try" and ahead:
+        m = run([SPEED_PACING], "pacing")
+        ok = sound(m, base) and held(m)
+        show(SPEED_PACING, m, "KEEP (flipped up to %.1f a second, over the console's"
+             " 60)" % base["fps_peak"] if ok else "no hold")
+        if ok:
+            # It holds this title, so it holds the faster paths below too.
+            picks, cur = [SPEED_PACING], m
+            why[SPEED_PACING] = ("flipped up to %.1f a second, over the console's 60:"
+                                 " held to the title's swap interval" % base["fps_peak"])
+    for item in speed:
+        m = run(picks + [item], item)
+        with_ = [item]
+        if m["fps_peak"] > SPEED_MAX_FPS and pacing != "on" and SPEED_PACING not in picks:
+            if pacing != "try":
+                show(item, m, "runs ahead of the vblank, which cannot hold it"
+                     " (RECOMP_FLIP_PACING needs %s=%s): not kept" % SPEED_PACING_NEEDS)
+                continue
+            show(item, m, "runs ahead of the vblank: once more, paced")
+            paced = run(picks + [item, SPEED_PACING], item + "_paced")
+            if not paced["holds"]:
+                # Nothing held: the title does not wait for the vblank, and
+                # this switch would run it faster than the console could.
+                show(item + " paced", paced, "pacing holds nothing: not kept")
+                continue
+            m, with_ = paced, [item, SPEED_PACING]
+        ok = sound(m, cur) and faster(m, cur)
+        show("+".join(with_), m, "KEEP (%.1f -> %.1f fps)" % (cur["fps"], m["fps"])
+             if ok else "not faster")
+        if ok:
+            for c in with_:
+                why[c] = "faster: %.1f -> %.1f fps%s" % (
+                    cur["fps"], m["fps"],
+                    "" if c == item else ", paced (%s ran ahead of the vblank)" % item)
+            picks, cur = picks + with_, m
+    return (picks, cur, why) if picks else ([], None, {})
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -589,12 +735,19 @@ def main(argv=None):
     tries = [c for c in tries
              if all("=" in p for p in c.split("+"))
              and not all(k in on for k, _ in pairs(c))]
+    # Speed is judged on its own, last (speed_pass): never in the --secs runs.
+    only = [c.strip() for c in args.only.split(",") if c.strip()]
+    speed = [c for c in (only or SPEED) if c in SPEED and not all(k in on for k, _ in pairs(c))]
+    tries = [c for c in tries if c not in SPEED]
+    may_pace = SPEED_PACING in (only or [SPEED_PACING])
     if not args.only:
-        missing = not_in_exe(args.cmd[0], tries)
+        missing = not_in_exe(args.cmd[0], tries + speed + [SPEED_PACING])
         if missing:
             print("skipped %d switch(es) %s does not read (built from an older"
                   " runtime?): %s" % (len(missing), args.cmd[0], ", ".join(missing)))
             tries = [c for c in tries if c not in missing]
+            speed = [c for c in speed if c not in missing]
+            may_pace = SPEED_PACING not in missing
     os.makedirs(args.logs, exist_ok=True)
     print("recomp.env: %s (%d switch(es) already on)" % (args.env, len(on)))
     test_input = late_input(os.environ, args.secs) if args.final_secs > args.secs else None
@@ -714,7 +867,7 @@ def main(argv=None):
         # not 90: one title froze about 95 s in, which a 90 s run never saw.
         m = run_once(args.cmd, switches(kept), args.final_secs,
                      os.path.join(args.logs, "final.log"))
-        print("final run, %gs: %s" % (args.final_secs, _fmt(m)))
+        print("final run, %gs: %s, %.1f fps" % (args.final_secs, _fmt(m), m["fps"]))
         if m.get("shot"):
             best = m
         picks, late = late_pass(args.cmd, kept, m, noise, tries, args.final_secs,
@@ -738,6 +891,18 @@ def main(argv=None):
         elif m.get("stalled"):
             print("The final run's frames stopped and no switch here got past it:"
                   " look at the end of %s." % os.path.join(args.logs, "final.log"))
+        fast, run, why = speed_pass(args.cmd, kept, late if picks else m, noise, speed,
+                                    pacing_state(on, kept, may_pace),
+                                    args.final_secs, args.logs)
+        if fast:
+            notes.update(why)
+            kept, gone = supersede(kept + fast)
+            print("Faster: %s" % ", ".join(fast))
+            print("Kept: %s" % ", ".join(kept))
+            print("The kept set's own run: %s, %s, %.1f fps"
+                  % (run.get("log", "?"), _fmt(run), run["fps"]))
+            if run.get("shot"):
+                best = run
     if best.get("shot"):
         pic = os.path.join(args.logs, "best_frame.bmp")
         shutil.copyfile(best["shot"], pic)

@@ -98,18 +98,24 @@ def test_probe_cmd():
     assert first_boot.probe_cmd("g.exe", 30, "e", "l", "x", 300)[-2:] == ["--final-secs", "300"]
 
 
-def test_probe_summary_shows_what_the_late_pass_added():
+def test_probe_summary_shows_what_the_late_and_speed_passes_added():
     out = ["plain run: alive 30\n", "  + RECOMP_PB_EXEC=1  KEEP\n",
            "No new switch got the game further in 30s runs.\n",
            "final run, 150s: alive 150 FROZE\n",
            "all 5 together   no help\n",
            "Helped past the stall: RECOMP_D3D_CAUGHT_UP_FILL=1\n",
-           "Kept: RECOMP_D3D_CAUGHT_UP_FILL=1\n", "Locked into recomp.env.\n"]
+           "Kept: RECOMP_D3D_CAUGHT_UP_FILL=1\n",
+           "RECOMP_GPU_BACKEND=d3d11   fps 600.0   runs ahead of the vblank\n",
+           "Faster: RECOMP_GPU_BACKEND=d3d11, RECOMP_FLIP_PACING=1\n",
+           "Kept: RECOMP_D3D_CAUGHT_UP_FILL=1, RECOMP_GPU_BACKEND=d3d11, RECOMP_FLIP_PACING=1\n",
+           "Locked into recomp.env.\n"]
     assert first_boot.probe_summary(out) == [
         "plain run: alive 30", "No new switch got the game further in 30s runs.",
         "final run, 150s: alive 150 FROZE",
         "Helped past the stall: RECOMP_D3D_CAUGHT_UP_FILL=1",
-        "Kept: RECOMP_D3D_CAUGHT_UP_FILL=1"]
+        "Kept: RECOMP_D3D_CAUGHT_UP_FILL=1",
+        "Faster: RECOMP_GPU_BACKEND=d3d11, RECOMP_FLIP_PACING=1",
+        "Kept: RECOMP_D3D_CAUGHT_UP_FILL=1, RECOMP_GPU_BACKEND=d3d11, RECOMP_FLIP_PACING=1"]
 
 
 def test_lift_args_adds_back_edge_yield_only_with_the_guest_lock_on(tmp_path):
