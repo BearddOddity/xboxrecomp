@@ -110,3 +110,39 @@ def test_probe_summary_shows_what_the_late_pass_added():
         "final run, 150s: alive 150 FROZE",
         "Helped past the stall: RECOMP_D3D_CAUGHT_UP_FILL=1",
         "Kept: RECOMP_D3D_CAUGHT_UP_FILL=1"]
+
+
+def test_lift_args_adds_back_edge_yield_only_with_the_guest_lock_on(tmp_path):
+    env = tmp_path / "recomp.env"
+    assert first_boot.lift_args(str(env)) == []                 # no file
+    env.write_text("RECOMP_PB_EXEC=1\n", encoding="utf-8")
+    assert first_boot.lift_args(str(env)) == []
+    env.write_text("# RECOMP_GUEST_LOCK=1\nRECOMP_PB_EXEC=1\n", encoding="utf-8")
+    assert first_boot.lift_args(str(env)) == []                 # commented out
+    env.write_text("RECOMP_GUEST_LOCK=0\n", encoding="utf-8")
+    assert first_boot.lift_args(str(env)) == []
+    env.write_text("RECOMP_GUEST_LOCKS=1\n", encoding="utf-8")
+    assert first_boot.lift_args(str(env)) == []                 # another key
+    env.write_text("# one\n  RECOMP_GUEST_LOCK = 1  \n", encoding="utf-8")
+    assert first_boot.lift_args(str(env)) == ["--back-edge-yield"]
+
+
+def _recomp_call(tmp_path, monkeypatch, env_text):
+    proj = tmp_path / "game"
+    proj.mkdir()
+    if env_text is not None:
+        (proj / "recomp.env").write_text(env_text, encoding="utf-8")
+    code, calls = _first_boot(tmp_path, monkeypatch)
+    assert code == 0
+    recomp = [c for c in calls if "tools.recomp" in c]
+    assert len(recomp) == 1
+    return recomp[0]
+
+
+def test_the_lift_yields_at_back_edges_when_recomp_env_turns_the_lock_on(tmp_path, monkeypatch):
+    assert "--back-edge-yield" in _recomp_call(
+        tmp_path, monkeypatch, "RECOMP_GUEST_LOCK=1\nRECOMP_GUEST_CPUS=one\n")
+
+
+def test_the_lift_is_unchanged_without_the_lock(tmp_path, monkeypatch):
+    assert "--back-edge-yield" not in _recomp_call(tmp_path, monkeypatch, "RECOMP_PB_EXEC=1\n")

@@ -404,6 +404,9 @@ py -3 -m tools.first_boot path/to/my_xbox_game --game-dir "D:/games/My Game"   #
 ```
 
 Each round's probe table and logs stay in the project (`first_boot/round<N>/`).
+When `recomp.env` turns on `RECOMP_GUEST_LOCK=1`, the round lifts with
+`--back-edge-yield`, so a loop that makes no kernel call still hands the guest
+CPU over (lifting by hand, add it yourself).
 Read on for what it does when you need to do a step by hand.
 
 ## Step 8: Debug Iteratively

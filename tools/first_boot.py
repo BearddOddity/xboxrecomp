@@ -5,7 +5,9 @@ runtime switches it needs, and feed the functions the run found missing back
 into the lifter. Each step has its own tool; this runs them in order:
 
   1. disasm (with the project's config/seed_functions.json), func_id,
-     abi_analysis and recomp into the project's src/recomp/gen
+     abi_analysis and recomp into the project's src/recomp/gen; with
+     RECOMP_GUEST_LOCK=1 on in recomp.env, recomp lifts with
+     --back-edge-yield (lift_args)
   2. cmake configure, then tools.build_watch (stalled chunks go to /Od)
   3. tools.env_probe --lock from the project folder (keeps the switches that
      get the title further and writes them into recomp.env)
@@ -58,6 +60,30 @@ def new_seeds(seed_output):
     """How many seeds tools.seed_from_log added, from its output (0 if none)."""
     found = _NEW_SEEDS.findall(seed_output)
     return int(found[-1]) if found else 0
+
+
+_ENV_LINE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(\S.*?)\s*$")
+
+
+def lift_args(env_path):
+    """The lifter flags recomp.env asks for.
+
+    RECOMP_GUEST_LOCK=1 (read as the runtime reads it: a value starting with
+    1) lets one guest thread run at a time, and hands the CPU over at a kernel
+    call or, in code lifted with --back-edge-yield, at a loop back edge. A
+    loop that makes no kernel call -- a spin on a GPU register -- then keeps
+    the CPU from every other guest thread until it ends: one title's music
+    stream starved while its main thread spun in the D3D kickoff. So with the
+    lock on, the lift adds the quantum check at every back edge; with it off
+    the lift stays as it was."""
+    if not env_path or not os.path.isfile(env_path):
+        return []
+    with open(env_path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            m = _ENV_LINE.match(line)      # a commented line does not match
+            if m and m.group(1) == "RECOMP_GUEST_LOCK":
+                return ["--back-edge-yield"] if m.group(2).startswith("1") else []
+    return []
 
 
 def probe_cmd(exe, secs, env_file, logs, xbe, final_secs=None):
@@ -170,8 +196,13 @@ def main(argv=None):
         if ok:
             for c in glob.glob(os.path.join(gen, "*.c")):
                 os.remove(c)   # a function that moved chunk must not stay in two
+            extra = lift_args(os.path.join(proj, "recomp.env"))
+            if extra:
+                print("  lifting with %s (recomp.env turns on RECOMP_GUEST_LOCK)"
+                      % " ".join(extra))
             ok = _run(py + ["tools.recomp", xbe, "--all", "--split", "250",
-                            "--split-functions", "1000", "--gen-dir", gen], log, sdk, env)
+                            "--split-functions", "1000", "--gen-dir", gen] + extra,
+                      log, sdk, env)
         ok = ok and _run(["cmake", "-S", proj, "-B", os.path.join(proj, "build"),
                           "-DXBOXRECOMP_DIR=" + sdk.replace("\\", "/")], log)
         ok = ok and _run(py + ["tools.build_watch", proj, "--stall", str(args.stall)], log, sdk, env)
