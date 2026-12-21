@@ -68,7 +68,7 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | `RECOMP_DVD_STRUCTURE=1` * | Answers the disc checks a real drive answers. Fixes games that reboot at 0 s (`[EXIT] HalReturnToFirmware routine=2`) |
 | `RECOMP_ASYNC_IO=1` | Reports a disc read as still in progress, as a real drive does. Fixes games that show "There's a problem with the disc you're using" |
 | `RECOMP_IO_APC_DEFER=1` * | Runs a read's "done" callback at the game's next wait, as a real Xbox does, not inside the read. Fixes loading or a movie that stops right after a file read |
-| `RECOMP_SKIP_MOVIES=1` * | Tells the game its movie files (`.xmv` `.bik` `.sfd` `.wmv`) are missing, so it skips them. Fixes a black screen during an intro movie. For bring-up only: you lose the movies. Leave it off if the game's menu is itself a movie |
+| `RECOMP_SKIP_MOVIES=1` * | Tells the game its movie files (`.xmv` `.bik` `.sfd` `.wmv`) are missing, so it skips them. Fixes a black screen during an intro movie. For bring-up only: you lose the movies. Leave it off if the game's menu is itself a movie. **To play instead:** `RECOMP_SKIP_MOVIES=hold` * keeps the movies, and holding A for 1 s ends the one playing ("HOLD A TO SKIP" shows in the window). With `RECOMP_PB_EXEC`, a menu over a background movie keeps its movie. `hold:<ms>` sets the time |
 | `RECOMP_HEAP_RECLAIM=1` | Reuses memory the game freed. Fixes a title screen that stays black because a big allocation (the title art) was refused |
 | `RECOMP_CMDLINE=<text>` | Passes a command line to the game |
 | `RECOMP_SAVE_DIR=<dir>` | Where saves go (absolute path) |
@@ -81,22 +81,31 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | `RECOMP_PB_EXEC=1` | Runs the game's GPU pushbuffer (for titles with static XDK D3D) |
 | `RECOMP_D3D_DEVICE=<va>` * | Answers D3D's "wait for the GPU" loop. Fixes a black window with 0 frames. `<va>` comes from `py -3 -m tools.d3d_wait game\default.xbe`. Game has its own D3D and `d3d_wait` finds nothing? Use `<va>:<put>:<get>` * with the two offsets its spin loop compares |
 | `RECOMP_D3D_CAUGHT_UP=1` * | With `RECOMP_D3D_DEVICE` + `RECOMP_PB_EXEC`: the GPU always reads as finished. Try it if the set above still shows nothing |
+| `RECOMP_D3D_CAUGHT_UP_FILL=1` * | With `RECOMP_D3D_DEVICE` + `RECOMP_PB_EXEC`: when the GPU has done all the work sent, moves D3D's "GPU has read up to here" word forward. Fixes a loading screen or title card that freezes after the movies. `0` turns it off |
+| `RECOMP_GPU_BACKEND=d3d11` * | Windows. Your graphics card draws, through Direct3D 11, instead of the CPU rasteriser. Much faster in busy 3D scenes. If the device can't be made, the CPU draws as before. Add `RECOMP_FLIP_PACING=1` |
 | `RECOMP_PVIDEO=1` * | With `RECOMP_FB_WINDOW`: shows movies drawn on the video overlay and hands each frame back to the game. Not yet proven on a real game |
 | `RECOMP_NV2A_TRACE` | Shows whether the GPU queue moves at all |
 | `RECOMP_PGRAPH_TRAP=1` | Needed for D3D8 3925 flips (Windows) |
 | `RECOMP_VBLANK[=paced]` | Raises vblank interrupts |
 | `RECOMP_PB_WALK=dma` | Walks the pushbuffer as the GPU's DMA engine does, so D3D's "signal me" interrupt arrives. Part of the LOADING-screen set (with `RECOMP_TITLE_KEVENTS`, `RECOMP_PGRAPH_TRAP`, `RECOMP_VBLANK`, `RECOMP_IO_APC_DEFER`) |
-| `RECOMP_FLIP_PACING[=edge]` | Holds each flip to the vblank count, so the game doesn't run too fast |
+| `RECOMP_FLIP_PACING[=edge]` | Holds each flip to the vblank count, so the game doesn't run too fast. Needs `RECOMP_VBLANK=paced`. Turn it on with `RECOMP_GPU_BACKEND`: a game that counts frames otherwise runs too fast |
 | `RECOMP_FB_DUMP=<prefix>` | Saves the screen as BMP at each report |
 | `RECOMP_TEX_DUMP=<prefix>` | Saves each texture as BMP |
 | `RECOMP_RASTER_TEST` | Draws a magenta triangle to prove the renderer works |
+
+## Sound
+
+| Variable | What it does |
+|---|---|
+| `RECOMP_APU_SSL_ADVANCE=1` | A streamed sound (music, movie sound) goes on to its next piece when one arrives late, instead of replaying the last one. Fixes music that slows, garbles or repeats |
+| `RECOMP_AUDIO_BUF_COUNT=<n>` + `RECOMP_AUDIO_BUF_SAMPLES=<n>` | Size of the PC's sound queue. Bigger (for example 8 and 1024) may help with crackle; the range is 2–8 buffers of 128–4096 samples |
 
 ## Threads
 
 | Variable | What it does |
 |---|---|
-| `RECOMP_GUEST_LOCK=1` | Only one guest thread runs at a time. Good for race bugs |
-| `RECOMP_GUEST_CPUS=<n>` | Pins the game to one core |
+| `RECOMP_GUEST_LOCK=1` | Only one guest thread runs at a time. Good for race bugs. A loop that makes no kernel call hands over only in code lifted with `--back-edge-yield`; `tools.first_boot` * adds it when this is on |
+| `RECOMP_GUEST_CPUS=<n>` | Pins the game to one core. `one` keeps all its threads on the same core, as on the one-CPU console |
 | `RECOMP_DISPATCH_GATE=1` | One-CPU gate; interrupts only at safe points. Helped about half of our test games |
 | `RECOMP_TITLE_KEVENTS=1` | Makes events the game builds by hand (not through the kernel) work as real events. Part of the LOADING-screen set |
 

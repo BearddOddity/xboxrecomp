@@ -155,6 +155,7 @@ RECOMP_FB_WINDOW=1 RECOMP_WATCHDOG_SECS=10 ./my_game.exe 2> stderr.txt
 | Waits at boot for network | Fake cable "plugged in", no network card | `RECOMP_ETH_LINK=0` |
 | Stall far from the cause | Code hit an unresolved stub | `RECOMP_STUB_LOG=1` shows each stub the first time it runs |
 | A pad script (`RECOMP_PAD_SCRIPT`) presses nothing: the game sits on its "Press START" screen | Test input goes through the toolkit's USB pad model, which is off by default | Add `RECOMP_USB=1` |
+| LOADING screen or title card freezes after the intro movies, 0 fps, buttons do nothing (with `RECOMP_PB_EXEC` + `RECOMP_D3D_DEVICE`) | D3D waits for its "GPU has read up to here" word, and nothing moves it even though the GPU finished | `RECOMP_D3D_CAUGHT_UP_FILL=1` * |
 
 > A shim that just makes a wait return usually **moves** the stall. Find the probe that failed.
 
@@ -169,6 +170,10 @@ RECOMP_FB_WINDOW=1 RECOMP_WATCHDOG_SECS=10 ./my_game.exe 2> stderr.txt
 | Crash after 30+ minutes | Stack leak from failed ICALLs | Fix the failing ICALLs. Use `RECOMP_ICALL_SAFE` for stdcall call sites. Watch `g_esp` |
 | Stack overflow | Recursive indirect calls burn the **native** stack | Raise native stack size in linker, or stub one function in the loop |
 | File names / strings turn to garbage | Game writes into `.rdata` | Read those strings from the original XBE copy. See [.rdata](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/technical/memory-layout.md#rdata-string-corruption) |
+| Game runs very slowly in 3D scenes (single-digit fps) | The CPU rasteriser draws everything in software | Windows: `RECOMP_GPU_BACKEND=d3d11` * + `RECOMP_FLIP_PACING=1`, so your graphics card draws |
+| With `RECOMP_GPU_BACKEND`, the title screen keeps jumping to the attract movie, or the game runs too fast | The game counts frames, and frames now come hundreds of times a second | `RECOMP_FLIP_PACING=1` with `RECOMP_VBLANK=paced` |
+| A short hitch (a few hundred ms) every few seconds | The GPU thread wrote its own status report | Fixed in the toolkit *: reports and log lines are written on their own thread. Update |
+| Music slows down, garbles or repeats | A late music packet made the sound model replay the last piece | `RECOMP_APU_SSL_ADVANCE=1`. If the music still drops out with `RECOMP_GUEST_LOCK=1`, lift with `--back-edge-yield` |
 | Wrong results after a divide by zero | A crash handler swallowed it before the game's own `__except` | Never catch divide-by-zero in the crash handler. See [division by zero](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/pipeline/06-debugging.md#division-by-zero) |
 
 ---

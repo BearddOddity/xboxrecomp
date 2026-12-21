@@ -23,7 +23,7 @@ Games are named only as examples. Every fix below is generic: it can hit any gam
 
 Two games (Wreckless, Van Helsing) were proven again from a clean SDK checkout and a brand-new project, with no hand edits.
 
-**Update, 18 Dec:** Burnout 3 now gets past its loading screen to its menus, saves a profile and starts a race, with a test version of the toolkit. Those fixes still have to become opt-in switches and pass the other games before they join the toolkit, so it stays in the "stuck" row for now.
+**Update, 20 Dec:** Burnout 3 now plays full races at 58–60 fps, at the game's own speed, with music and a real controller. Every fix that changes what a game does is an opt-in switch on the fork's toolkit, set in the game's `recomp.env`. The switches were picked by hand and with tools, not yet by a fresh first boot, so it stays in the "stuck" row for now. The whole story: [[Burnout 3 Case Study]].
 
 ## How we ran each game
 

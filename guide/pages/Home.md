@@ -29,6 +29,7 @@
 | Understand a crash address | [[Crash Address Cheat Sheet]] |
 | Get from booting to the menu | [[Road to the Title Screen]] |
 | Learn from 17 real games | [[What 17 Games Taught Us]] |
+| See one game go from a loading screen to 60 fps races | [[Burnout 3 Case Study]] |
 | Ask someone | [[Asking for Help]] |
 | Send a fix back | [[Contributing]] |
 
@@ -48,6 +49,7 @@
 - [[Crash Address Cheat Sheet]]: read a crash report, look up the address
 - [[Road to the Title Screen]]: the bring-up stages and how to know each is done
 - [[What 17 Games Taught Us]]: results, switch recipes and lessons from 17 retail games
+- [[Burnout 3 Case Study]]: one game from a stuck loading screen to 60 fps races, step by step
 - [[Asking for Help]]: where to ask, plus a copy-paste template
 
 **Learn more**
