@@ -158,6 +158,8 @@ pub struct Pkg {
 pub struct Cfg {
     pub sdk_dir: String,
     pub work_dir: String,
+    /// Play runs auto_recomp --learn: each session is recorded and watched
+    pub learn: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -166,6 +168,61 @@ pub enum Job {
     Rebuild,
     /// run every probe again (hours)
     Reprobe,
+    /// play one session through auto_recomp --learn, then learn from it
+    Learn,
+    /// the player is through the game: the final report
+    LearnDone,
+}
+
+/// What learn/learn.json says, for the Learn tab.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LearnState {
+    pub sessions: usize,
+    pub minutes: f64,
+    pub files: usize,
+    pub seeds: u64,
+    pub locked: Vec<String>,
+    pub trial: Option<String>,
+    pub open: Vec<String>,
+    pub fixed: Vec<String>,
+    pub finished: bool,
+}
+
+impl LearnState {
+    pub fn from_json(text: &str) -> Option<LearnState> {
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        let arr = |k: &str| v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let mut st = LearnState {
+            sessions: arr("sessions").len(),
+            minutes: arr("sessions").iter()
+                .filter_map(|s| s.get("secs").and_then(|x| x.as_f64())).sum::<f64>() / 60.0,
+            files: v.get("files").and_then(|x| x.as_object()).map(|o| o.len()).unwrap_or(0),
+            seeds: v.get("seeds").and_then(|x| x.as_u64()).unwrap_or(0),
+            finished: v.get("finished").and_then(|x| x.as_bool()).unwrap_or(false),
+            ..Default::default()
+        };
+        for lk in arr("locked") {
+            for s in lk.get("switches").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+                if let Some(s) = s.as_str() {
+                    st.locked.push(s.to_string());
+                }
+            }
+        }
+        if let Some(t) = v.get("trial").filter(|t| !t.is_null()) {
+            st.trial = Some(format!("{} (for {})", t.get("item").and_then(|x| x.as_str()).unwrap_or("?"),
+                                    t.get("spot").and_then(|x| x.as_str()).unwrap_or("?")));
+        }
+        if let Some(fs) = v.get("failures").and_then(|x| x.as_object()) {
+            for (spot, f) in fs {
+                match f.get("fixed_by").and_then(|x| x.as_array()) {
+                    Some(by) if !by.is_empty() => st.fixed.push(format!(
+                        "{spot}: {}", by.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "))),
+                    _ => st.open.push(spot.clone()),
+                }
+            }
+        }
+        Some(st)
+    }
 }
 
 impl Pkg {
@@ -180,6 +237,20 @@ impl Pkg {
     pub fn recipe(&self) -> PathBuf { self.dir.join("rebuild").join("recipe") }
     pub fn tool(&self) -> PathBuf { self.dir.join("rebuild").join("auto_recomp.py") }
     pub fn report(&self) -> PathBuf { self.recipe().join("auto_recomp").join("report.md") }
+    pub fn learn_dir(&self) -> PathBuf { self.dir.join("learn") }
+    pub fn learn_report(&self) -> PathBuf { self.learn_dir().join("report.md") }
+    /// Tells a learn session the game is stuck: it is stopped and counted
+    /// as frozen where its frames stopped.
+    pub fn stuck_file(&self) -> PathBuf { self.learn_dir().join("stuck") }
+
+    pub fn learn_state(&self) -> Option<LearnState> {
+        LearnState::from_json(&fs::read_to_string(self.learn_dir().join("learn.json")).ok()?)
+    }
+
+    pub fn say_stuck(&self) -> io::Result<()> {
+        fs::create_dir_all(self.learn_dir())?;
+        fs::write(self.stuck_file(), "")
+    }
     fn cfg_path(&self) -> PathBuf { self.dir.join("launcher.json") }
 
     pub fn load_cfg(&self) -> Cfg {
@@ -278,9 +349,12 @@ impl Pkg {
         if !self.game.sdk_commit.is_empty() {
             args.extend(["--sdk-ref".into(), self.game.sdk_commit.clone()]);
         }
+        let pkg = self.dir.display().to_string();
         match job {
             Job::Rebuild => args.extend(["--rebuild", "--no-zip", "--look-secs", "60"].map(String::from)),
             Job::Reprobe => args.extend(["--restart", "--no-zip"].map(String::from)),
+            Job::Learn => args.extend(["--learn".to_string(), "--package".into(), pkg]),
+            Job::LearnDone => args.extend(["--learn-done".to_string(), "--package".into(), pkg]),
         }
         (python[0].clone(), args)
     }
@@ -389,6 +463,9 @@ pub fn no_window(c: &mut Command) {
 }
 
 /// End a child and everything it started (cmake, the compiler, the game).
+/// Windows: taskkill /T takes the whole tree. Elsewhere auto_recomp gets a
+/// SIGTERM first, which it takes as Ctrl+C: it ends the game and builds it
+/// started (each in its own process group) before it goes.
 pub fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     {
@@ -396,6 +473,19 @@ pub fn kill_tree(child: &mut Child) {
         c.args(["/PID", &child.id().to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
         no_window(&mut c);
         let _ = c.status();
+    }
+    #[cfg(not(windows))]
+    {
+        let term = Command::new("kill").args(["-TERM", &child.id().to_string()])
+            .stdout(Stdio::null()).stderr(Stdio::null()).status();
+        if term.map(|s| s.success()).unwrap_or(false) {
+            for _ in 0..100 {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -498,7 +588,7 @@ mod tests {
     #[test]
     fn job_cmd_builds_the_auto_recomp_command() {
         let p = Pkg::new("/pkg", game());
-        let cfg = Cfg { sdk_dir: "/sdk".into(), work_dir: "/work".into() };
+        let cfg = Cfg { sdk_dir: "/sdk".into(), work_dir: "/work".into(), learn: false };
         let py: Vec<String> = vec!["py".into(), "-3".into()];
         let (prog, a) = p.job_cmd(Job::Rebuild, &cfg, Path::new("/work/some-game"), Path::new("/g"), &py);
         assert_eq!(prog, "py");
@@ -514,12 +604,64 @@ mod tests {
     }
 
     #[test]
+    fn job_cmd_learn_plays_the_package() {
+        let p = Pkg::new("/pkg", game());
+        let cfg = Cfg { sdk_dir: "/sdk".into(), work_dir: "/work".into(), learn: true };
+        let py: Vec<String> = vec!["python3".into()];
+        let (prog, a) = p.job_cmd(Job::Learn, &cfg, Path::new("/work/some-game"), Path::new("/g"), &py);
+        assert_eq!(prog, "python3");
+        let s = a.join(" ");
+        for want in ["--learn --package /pkg", "--game-dir /g", "--project /work/some-game", "--sdk /sdk"] {
+            assert!(s.contains(want), "{want} in {s}");
+        }
+        let (_, b) = p.job_cmd(Job::LearnDone, &cfg, Path::new("/w"), Path::new("/g"), &py);
+        assert!(b.join(" ").contains("--learn-done --package /pkg"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn kill_tree_asks_politely_first() {
+        // a shell that, told to stop, leaves a mark first
+        let d = tmp("kill");
+        let mark = d.join("stopped");
+        let script = format!("trap 'echo bye > {}; exit 0' TERM; while :; do sleep 0.05; done",
+                             mark.display());
+        let mut c = Command::new("sh").args(["-c", &script]).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        kill_tree(&mut c);
+        assert!(mark.is_file());
+    }
+
+    #[test]
+    fn learn_state_reads_learn_json() {
+        let j = r#"{"sessions": [{"secs": 600}, {"secs": 1200}], "files": {"a": 1, "b": 2, "c": 2},
+                   "seeds": 3, "locked": [{"switches": ["RECOMP_PVIDEO=1"]}],
+                   "trial": {"item": "RECOMP_VBLANK=paced", "spot": "froze after d:\\x"},
+                   "failures": {"froze after d:\\a": {"fixed_by": ["RECOMP_PVIDEO=1"]},
+                                "crash after boot": {"fixed_by": null}},
+                   "finished": false}"#;
+        let st = LearnState::from_json(j).unwrap();
+        assert_eq!((st.sessions, st.files, st.seeds), (2, 3, 3));
+        assert!((st.minutes - 30.0).abs() < 0.01);
+        assert_eq!(st.locked, vec!["RECOMP_PVIDEO=1"]);
+        assert_eq!(st.trial.as_deref(), Some("RECOMP_VBLANK=paced (for froze after d:\\x)"));
+        assert_eq!(st.open, vec!["crash after boot"]);
+        assert_eq!(st.fixed, vec!["froze after d:\\a: RECOMP_PVIDEO=1"]);
+        assert!(LearnState::from_json("nope").is_none());
+        let d = tmp("learn");
+        let p = Pkg::new(&d, game());
+        assert!(p.learn_state().is_none());
+        p.say_stuck().unwrap();
+        assert!(p.stuck_file().is_file());
+    }
+
+    #[test]
     fn cfg_defaults_and_round_trip() {
         let d = tmp("cfg");
         let p = Pkg::new(&d, game());
         let c = p.load_cfg();
         assert!(c.sdk_dir.ends_with("sdk") && c.work_dir.ends_with("work"));
-        let c2 = Cfg { sdk_dir: "/s".into(), work_dir: "/w".into() };
+        let c2 = Cfg { sdk_dir: "/s".into(), work_dir: "/w".into(), learn: true };
         p.save_cfg(&c2).unwrap();
         assert_eq!(p.load_cfg(), c2);
     }
@@ -533,7 +675,7 @@ mod tests {
         fs::write(p.recipe().join("src").join("main.c"), "x").unwrap();
         fs::write(p.recipe().join("recomp.env"), "OLD=1\n").unwrap();
         fs::write(p.recomp_env(), "RECOMP_NEW=1\n").unwrap();
-        let cfg = Cfg { sdk_dir: "/s".into(), work_dir: d.join("w").display().to_string() };
+        let cfg = Cfg { sdk_dir: "/s".into(), work_dir: d.join("w").display().to_string(), learn: false };
         let w = p.prepare_work(&cfg).unwrap();
         assert!(w.join("src").join("main.c").is_file());
         assert_eq!(fs::read_to_string(w.join("recomp.env")).unwrap(), "RECOMP_NEW=1\n");

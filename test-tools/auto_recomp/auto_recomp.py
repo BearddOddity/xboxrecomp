@@ -63,6 +63,15 @@ starts over by itself). Before every step that builds or runs a game it waits
 while another probe, build or game runs anywhere on the PC (--no-wait to skip):
 two at once skew both sets of numbers.
 
+Learn while you play (--learn, or the launcher's "Learn while I play"): the
+player plays the package as usual, each session recorded (saves copied
+first, the pad recorded, the frames watched). After it: functions the game
+called that the lift missed are seeded and the game rebuilt; a freeze or a
+crash is replayed from the recording with switches on until one gets past
+that spot, or, when a replay cannot reach it, one is tried in the player's
+next session; what gets past is locked into recomp.env. --learn-done when
+the game is played through.
+
 Run it from anywhere (Windows: py -3, Linux: python3):
 
     py -3 auto_recomp.py --game-dir "D:/games/My Game"
@@ -763,10 +772,11 @@ def seed_from_rung(py, sdk, proj, xbe, logs, env, out, say):
     return first_boot.new_seeds(read(out)[before:])
 
 
-def lift_and_build(py, sdk, proj, xbe, env, out, say, deadline=None):
+def lift_and_build(py, sdk, proj, xbe, env, out, say, deadline=None, analyze_only=False):
     """The lift and build steps of tools.first_boot, without its probe: for a
     rebuild with switches already locked. Exit code of the first step that
-    failed, or 0."""
+    failed, or 0. analyze_only: just the analysis of this XBE (what
+    tools.seed_from_log reads), no lift or build."""
     sys.path.insert(0, sdk)
     try:
         from tools import first_boot
@@ -789,6 +799,8 @@ def lift_and_build(py, sdk, proj, xbe, env, out, say, deadline=None):
         code = step(cmd, sdk)
         if code:
             return code
+    if analyze_only:
+        return 0
     for c in glob.glob(os.path.join(gen, "*.c")):
         os.remove(c)          # a function that moved chunk must not stay in two
     extra = first_boot.lift_args(os.path.join(proj, "recomp.env"))
@@ -1307,6 +1319,710 @@ def save_state(path, st):
     os.replace(tmp, path)
 
 
+# ---------------------------------------------------------------- learn while you play
+
+LEARN_DIR = "learn"
+FREEZE_STOP = 90      # seconds with no new frame before a session counts as frozen
+REPLAY_MARGIN = 60    # a replay runs this long past the spot the session failed at
+REPLAY_FREEZE = 30    # a replay with no new frame this long froze
+QUIT_FROZE = 25       # closed after this long with no new frame: it had frozen
+TRIAL_SESSIONS = 3    # sessions a live trial waits for the player to reach its spot
+# Switches tried at a spot where a session failed, by how it failed, in this
+# order: the documented fixers env_probe tries too (a test checks), for a
+# late stall (frames stop at a movie, a load, a menu) and for a crash or an
+# early exit (memory layout, threads racing on a many-core host, I/O order).
+LEARN_TRIES = {
+    "froze": ["RECOMP_D3D_CAUGHT_UP_FILL=1", "RECOMP_PVIDEO=1", "RECOMP_VBLANK=paced",
+              "RECOMP_GUEST_LOCK=1+RECOMP_GUEST_CPUS=one", "RECOMP_TITLE_KEVENTS=1",
+              "RECOMP_ASYNC_IO=1", "RECOMP_IO_APC_DEFER=1", "RECOMP_DISPATCH_GATE=1",
+              "RECOMP_APU_SSL_ADVANCE=1", "RECOMP_SKIP_MOVIES=1"],
+    "crash": ["RECOMP_HEAP_RECLAIM=1", "RECOMP_EXT_VMA=1", "RECOMP_CONTIG_AVOID_IMAGE=1",
+              "RECOMP_GUEST_LOCK=1+RECOMP_GUEST_CPUS=one", "RECOMP_CS_MODE=single",
+              "RECOMP_CS_MODE=guest", "RECOMP_CPUID_NO_SIMD=1", "RECOMP_ASYNC_IO=1",
+              "RECOMP_IO_APC_DEFER=1"],
+}
+LEARN_TRIES["exited"] = LEARN_TRIES["crash"]
+_FLIPS_B = re.compile(rb"\[GPU\] [\d.]+ fps \((\d+) flips\)")
+_FILE_B = re.compile(rb"\[FILE\] (.+?) \(disp \d+ opts .*?-> 0x00000000\s*$")
+_CLOSED = "[FBWIN] window closed"
+
+
+def xbe_title_id(xbe):
+    """The title ID from the XBE's certificate, as the save folders name it
+    (8 lower-case hex digits), or None."""
+    try:
+        with open(xbe, "rb") as fh:
+            head = fh.read(0x200)
+            if head[:4] != b"XBEH":
+                return None
+            base, cert = struct.unpack_from("<I", head, 0x104)[0], struct.unpack_from("<I", head, 0x118)[0]
+            fh.seek(cert - base + 8)
+            return "%08x" % struct.unpack("<I", fh.read(4))[0]
+    except (OSError, struct.error, ValueError):
+        return None
+
+
+def save_roots(env, game_dir, cwd):
+    """Where the runtime keeps this player's UDATA and TDATA (kernel_path.c):
+    RECOMP_SAVE_DIR when set, else the save dir (LOCALAPPDATA\\xboxrecomp,
+    XDG_DATA_HOME/xboxrecomp or ~/.local/share/xboxrecomp), except a folder
+    left in the game dir that the save dir does not have."""
+    ov = env.get("RECOMP_SAVE_DIR")
+    if ov:
+        return {"UDATA": ov, "TDATA": ov}
+    if os.name == "nt":
+        base = (os.path.join(env["LOCALAPPDATA"], "xboxrecomp") if env.get("LOCALAPPDATA")
+                else os.path.join(cwd, "SaveData"))
+    elif env.get("XDG_DATA_HOME"):
+        base = os.path.join(env["XDG_DATA_HOME"], "xboxrecomp")
+    else:
+        base = os.path.join(env.get("HOME") or ".", ".local", "share", "xboxrecomp")
+    return {k: (game_dir if not os.path.isdir(os.path.join(base, k))
+                and os.path.isdir(os.path.join(game_dir, k)) else base)
+            for k in ("UDATA", "TDATA")}
+
+
+def snapshot_saves(roots, tid, dest):
+    """Copy this title's save folders (all of them when tid is None) into
+    dest/UDATA and dest/TDATA. Folders copied."""
+    n = 0
+    for kind, root in roots.items():
+        d = os.path.join(root, kind)
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            if os.path.isdir(os.path.join(d, name)) and (tid is None or name.lower() == tid):
+                shutil.copytree(os.path.join(d, name), os.path.join(dest, kind, name))
+                n += 1
+    os.makedirs(dest, exist_ok=True)
+    return n
+
+
+def play_session(cmd, cwd, env, log_path, freeze_stop, max_secs=None, stop_file=None,
+                 say=None):
+    """Run the game, its output to log_path, and watch it: the frame count of
+    every [GPU] report and when each file was first opened. Stops it when no
+    new frame came for freeze_stop seconds (once frames have come; 0 = never),
+    after max_secs, when stop_file appears (the player says it is stuck), or
+    soon after an [EXIT] or bug check line. {"secs", "code", "stopped"
+    (None, "froze", "stuck", "time", "ended"), "froze_at", "files" [[name, secs]],
+    "quiet": seconds with no new frame when it ended, "last_frame": when the
+    last new frame came}."""
+    start = time.monotonic()
+    flips, flip_at, froze_at, stopped, ended_at = 0, None, None, None, None
+    files, seen, pending = [], set(), b""
+    flags = dict(_popen_group())
+    if os.name == "nt":
+        flags["creationflags"] = flags.get("creationflags", 0) | 0x08000000   # no console
+    with open(log_path, "wb") as log, open(log_path, "rb") as tail:
+        try:
+            p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                 **flags)
+        except OSError as exc:
+            log.write(("could not start: %s\n" % exc).encode())
+            return {"secs": 0.0, "code": 127, "stopped": None, "froze_at": None, "files": [],
+                    "quiet": 0.0, "last_frame": None}
+        try:
+            while True:
+                code = p.poll()
+                now = time.monotonic()
+                pending += tail.read()
+                lines = pending.split(b"\n")
+                pending = lines.pop()
+                for ln in lines:
+                    m = _FLIPS_B.search(ln)
+                    if m and int(m.group(1)) > flips:
+                        flips, flip_at = int(m.group(1)), now
+                    m = _FILE_B.search(ln)
+                    if m:
+                        name = m.group(1).decode("utf-8", "replace").strip()
+                        if name.lower() not in seen:
+                            seen.add(name.lower())
+                            files.append([name, round(now - start, 1)])
+                    if ended_at is None and any(e in ln for e in _END):
+                        ended_at = now
+                if code is not None:
+                    break
+                if stop_file and os.path.exists(stop_file):
+                    stopped, froze_at = "stuck", (flip_at or now) - start
+                    try:
+                        os.remove(stop_file)
+                    except OSError:
+                        pass
+                elif freeze_stop and flip_at is not None and now - flip_at >= freeze_stop:
+                    stopped, froze_at = "froze", flip_at - start
+                elif max_secs is not None and now - start >= max_secs:
+                    stopped = "time"
+                elif ended_at is not None and now - ended_at >= 5:
+                    stopped = "ended"
+                if stopped:
+                    if say and stopped in ("froze", "stuck"):
+                        say("no new frame since %s: stopping the game" % _clock(froze_at))
+                    break
+                time.sleep(0.1)
+        except KeyboardInterrupt:
+            kill_tree(p)
+            raise
+        finally:
+            secs = time.monotonic() - start
+            kill_tree(p)
+            rest = tail.read()
+            for ln in (pending + rest).split(b"\n"):
+                m = _FILE_B.search(ln)
+                if m:
+                    name = m.group(1).decode("utf-8", "replace").strip()
+                    if name.lower() not in seen:
+                        seen.add(name.lower())
+                        files.append([name, round(secs, 1)])
+    end = start + secs
+    return {"secs": round(secs, 1), "code": p.returncode if stopped is None else None,
+            "stopped": stopped, "froze_at": None if froze_at is None else round(froze_at, 1),
+            "files": files, "quiet": round(end - flip_at, 1) if flip_at else 0.0,
+            "last_frame": round(flip_at - start, 1) if flip_at else None}
+
+
+def _clock(secs):
+    secs = int(secs or 0)
+    return "%d:%02d:%02d" % (secs // 3600, secs // 60 % 60, secs % 60) if secs >= 3600 \
+        else "%d:%02d" % (secs // 60, secs % 60)
+
+
+def session_end(text, res):
+    """How a session ended and where: (kind, secs). kind: quit (the player
+    closed it), froze, crash, exited (the title quit or rebooted). A game
+    the player closed a while after its last new frame had frozen: nobody
+    waits for --freeze-stop."""
+    if res["stopped"] in ("froze", "stuck"):
+        return "froze", res["froze_at"] or 0.0
+    if _CLOSED not in text:
+        m = measure_log(text, res["secs"], res["secs"], res["code"], 100)
+        if m["crashed"]:
+            return "crash", res["secs"]
+        if m["exit"]:
+            return "exited", res["secs"]
+    if res.get("quiet", 0) >= QUIT_FROZE and res.get("last_frame") is not None:
+        return "froze", res["last_frame"]
+    return "quit", res["secs"]
+
+
+def spot_of(kind, at, files):
+    """Where a failure happened, the same way each time: its kind and the
+    last file first opened before it ("boot" when none was)."""
+    last = [n for n, t in files if t <= at + 2]
+    return "%s after %s" % (kind, last[-1] if last else "boot"), (last[-1] if last else None)
+
+
+def exe_reads(exe, item):
+    """Whether the exe reads every switch of a candidate (env_probe's
+    not_in_exe: each switch is a getenv string in the runtime)."""
+    try:
+        with open(exe, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return True
+    if b"RECOMP_" not in data:
+        return True
+    return all(kv.split("=", 1)[0].encode() in data for kv in item.split("+"))
+
+
+def learn_tries(kind, on, exe, tried):
+    """The candidates for a failure kind, minus those whose switches are all on
+    already, the exe does not read, or were tried at this spot."""
+    out = []
+    for item in LEARN_TRIES.get(kind, []):
+        kv = [p.split("=", 1) for p in item.split("+")]
+        if all(on.get(k) == v for k, v in kv) or item in tried or not exe_reads(exe, item):
+            continue
+        out.append(item)
+    return out
+
+
+def together(items):
+    """One candidate set from many: one value per switch (the first)."""
+    keys, out = set(), []
+    for item in items:
+        ks = [p.split("=", 1)[0] for p in item.split("+")]
+        if not keys & set(ks):
+            keys |= set(ks)
+            out.append(item)
+    return out
+
+
+def env_of(items):
+    return dict(p.split("=", 1) for item in items for p in item.split("+"))
+
+
+def set_switches(path, items, why):
+    """Turn items on in a recomp.env: a line already setting the switch to
+    another value is commented out, the new lines go at the end under a note."""
+    want = env_of(items)
+    lines = read(path).splitlines() if os.path.isfile(path) else []
+    out = []
+    for ln in lines:
+        m = _ENV_LINE.match(ln)
+        if m and m.group(1) in want:
+            if m.group(2) == want[m.group(1)]:
+                continue
+            ln = "# " + ln + "   (replaced by auto_recomp learn)"
+        out.append(ln)
+    out.append("# auto_recomp learn: %s" % why)
+    out += ["%s=%s" % kv for kv in want.items()]
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(out) + "\n")
+
+
+class Learner:
+    """Learn while you play: one session of the player playing the package,
+    then what it taught (see learn() below)."""
+
+    def __init__(self, a, sdk, pkg, game_dir, say):
+        self.a, self.sdk, self.pkg, self.game_dir, self.say = a, sdk, pkg, game_dir, say
+        self.root = os.path.join(pkg, LEARN_DIR)
+        os.makedirs(os.path.join(self.root, "sessions"), exist_ok=True)
+        self.state_path = os.path.join(self.root, "learn.json")
+        self.proj = os.path.abspath(a.project) if a.project else None
+        if self.proj and not os.path.isfile(os.path.join(self.proj, "CMakeLists.txt")):
+            self.proj = None
+        self.py = [sys.executable, "-m"]
+        self.xbe = os.path.join(game_dir, "default.xbe")
+        self.deadline = None
+        try:
+            with open(self.state_path, encoding="utf-8") as fh:
+                self.st = json.load(fh)
+        except (OSError, ValueError):
+            self.st = {"sessions": [], "files": {}, "failures": {}, "locked": [],
+                       "trial": None, "seeds": 0, "finished": False}
+        info = recorded(os.path.join(pkg, "rebuild", "recipe"))
+        self.name = info.get("name") or os.path.basename(pkg.rstrip("\\/"))
+
+    # -- state
+
+    def save(self):
+        tmp = self.state_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self.st, fh, indent=1)
+        os.replace(tmp, self.state_path)
+        with open(os.path.join(self.root, "report.md"), "w", encoding="utf-8",
+                  newline="\n") as fh:
+            fh.write(self.report())
+
+    def exe(self):
+        """The game's exe in the package (the launcher's game.json names it)."""
+        try:
+            with open(os.path.join(self.pkg, "rebuild", "game.json"), encoding="utf-8") as fh:
+                named = os.path.join(self.pkg, json.load(fh)["exe"])
+            if os.path.isfile(named):
+                return named
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        exes = sorted(f for f in glob.glob(os.path.join(self.pkg, "*.exe"))
+                      if not os.path.basename(f).endswith(" Launcher.exe"))
+        return exes[0] if exes else None
+
+    def on(self):
+        """Switches on for the game: recomp.env, then host.env over it."""
+        on = env_switches(os.path.join(self.pkg, "recomp.env"))
+        on.update(env_switches(os.path.join(self.pkg, "host.env")))
+        return on
+
+    def base_env(self):
+        env = run_env(os.environ, self.sdk or HERE, self.a.run_env)
+        env.update(env_switches(os.path.join(self.pkg, "host.env")))
+        env["RECOMP_GAME_DIR"] = self.game_dir
+        return env
+
+    def left(self):
+        return None if self.deadline is None else self.deadline - time.time()
+
+    # -- one session
+
+    def play(self):
+        """The player's session: saves copied first, the pad recorded, the
+        game watched. The session's record."""
+        n = len(self.st["sessions"]) + 1
+        sd = os.path.join(self.root, "sessions", "%03d" % n)
+        shutil.rmtree(sd, ignore_errors=True)
+        os.makedirs(sd)
+        env = self.base_env()
+        roots = save_roots(env, self.game_dir, self.pkg)
+        saved = snapshot_saves(roots, xbe_title_id(self.xbe), os.path.join(sd, "save_start"))
+        env["RECOMP_PAD_RECORD"] = os.path.join(sd, "movie.txt")
+        trial = self.st.get("trial")
+        if trial:
+            env.update(env_of([trial["item"]]))
+            self.say("trying %s this session, for %s (it goes back off after)"
+                     % (trial["item"], trial["spot"]))
+        exe = self.exe()
+        self.say("session %d: play as usual. Close the game window when you are done; if it"
+                 " freezes, the launcher's It's stuck (or %d s) stops it.%s"
+                 % (n, self.a.freeze_stop, " (%d save folder(s) copied first)" % saved
+                    if saved else ""))
+        res = play_session([exe], self.pkg, env, os.path.join(sd, "play.log"),
+                           self.a.freeze_stop, stop_file=os.path.join(self.root, "stuck"),
+                           say=self.say)
+        text = read_log_text(os.path.join(sd, "play.log"))
+        kind, at = session_end(text, res)
+        new = [f for f, _ in res["files"] if f.lower() not in self.st["files"]]
+        for f in new:
+            self.st["files"][f.lower()] = n
+        s = {"n": n, "when": datetime.datetime.now().isoformat(timespec="minutes"),
+             "secs": res["secs"], "end": kind, "at": at, "new_files": len(new),
+             "files": res["files"], "trial": trial["item"] if trial else None,
+             "movie": os.path.isfile(os.path.join(sd, "movie.txt")), "saves": saved,
+             "dir": sd, "spot": None, "seeds": 0}
+        if kind != "quit":
+            s["spot"], s["last_file"] = spot_of(kind, at, res["files"])
+        self.st["sessions"].append(s)
+        self.say("session %d: %s, %s played, %d new file(s) opened%s"
+                 % (n, kind, _clock(res["secs"]), len(new),
+                    "; %s at %s" % (s["spot"], _clock(at)) if s["spot"] else ""))
+        self.save()
+        return s
+
+    # -- what a session taught
+
+    def learn_seeds(self, s):
+        """Functions the session called that the lift never found: seeded and
+        rebuilt, the new exe put in the package."""
+        if not self.proj or not self.sdk:
+            if "Failed to resolve VA" in read_log_text(os.path.join(s["dir"], "play.log")):
+                self.say("the game called code the lift has not got: a rebuild with --project"
+                         " and an SDK adds it")
+            return 0
+        sys.path.insert(0, self.sdk)
+        try:
+            from tools import first_boot
+        finally:
+            sys.path.pop(0)
+        if not first_boot.seed_input(s["dir"]):
+            return 0
+        out = os.path.join(self.root, "build.txt")
+        env = run_env(os.environ, self.sdk, self.a.run_env)
+        if lift_and_build(self.py, self.sdk, self.proj, self.xbe, env, out, self.say,
+                          analyze_only=True):
+            return 0
+        n = seed_from_rung(self.py, self.sdk, self.proj, self.xbe, s["dir"], env, out, self.say)
+        if n:
+            s["seeds"] = n
+            self.st["seeds"] += n
+            self.say("%d function(s) the lift had missed: rebuilding" % n)
+            self.rebuild("%d new function(s) from session %d" % (n, s["n"]))
+        return n
+
+    def rebuild(self, why):
+        if not self.proj or not self.sdk:
+            return False
+        out = os.path.join(self.root, "build.txt")
+        env = run_env(os.environ, self.sdk, self.a.run_env)
+        code = lift_and_build(self.py, self.sdk, self.proj, self.xbe, env, out, self.say)
+        exe = find_exe(self.proj)
+        if code or not exe:
+            self.say("rebuild failed (exit %d): see %s; the package keeps its exe" % (code, out))
+            return False
+        old = self.exe()
+        if old and os.path.isfile(old):
+            shutil.copy2(old, old + ".bak")
+        picks = [exe] + sorted(glob.glob(os.path.join(os.path.dirname(exe), "*.dll")))
+        pdb = os.path.splitext(exe)[0] + ".pdb"
+        if os.path.isfile(pdb):
+            picks.append(pdb)
+        for f in picks:
+            shutil.copy2(f, os.path.join(self.pkg, os.path.basename(f)))
+        self.say("rebuilt (%s): the package has the new exe" % why)
+        return True
+
+    def lock(self, items, why):
+        for path in [os.path.join(self.pkg, "recomp.env")] + (
+                [os.path.join(self.proj, "recomp.env")] if self.proj else []):
+            set_switches(path, items, why)
+        self.st["locked"].append({"switches": items, "why": why,
+                                  "when": datetime.datetime.now().isoformat(timespec="minutes")})
+        self.say("LOCKED %s into recomp.env: %s" % (", ".join(items), why))
+        if any(p.split("=", 1)[0] == "RECOMP_GUEST_LOCK" for i in items for p in i.split("+")):
+            self.rebuild("RECOMP_GUEST_LOCK changes the lift")
+
+    def judge_trial(self, s):
+        """The session after a live trial: passed its spot, failed there again,
+        or never got there."""
+        t = self.st.get("trial")
+        if not t or s["trial"] != t["item"]:
+            return
+        f = self.st["failures"].get(t["spot"])
+        reached = t["file"] is None or any(n.lower() == t["file"].lower() for n, _ in s["files"])
+        if s["spot"] == t["spot"]:
+            f["tried"][t["item"]] = "fails"
+            self.say("%s did not get past %s" % (t["item"], t["spot"]))
+            self.st["trial"] = None
+        elif s["spot"] and not reached:
+            self.say("another stop came first with %s on: it goes back off" % t["item"])
+            self.st["trial"] = None
+        elif reached:
+            f["tried"][t["item"]] = "passes"
+            f["fixed_by"] = [t["item"]]
+            self.st["trial"] = None
+            self.lock([t["item"]], "got past %s in session %d" % (t["spot"], s["n"]))
+        else:
+            t["waited"] += 1
+            if t["waited"] >= TRIAL_SESSIONS:
+                self.say("%s: you did not get back to %s in %d sessions; trial ended"
+                         % (t["item"], t["spot"], TRIAL_SESSIONS))
+                self.st["trial"] = None
+
+    def record_failure(self, s):
+        if not s["spot"]:
+            return None
+        f = self.st["failures"].setdefault(s["spot"], {
+            "spot": s["spot"], "kind": s["end"], "file": s.get("last_file"),
+            "sessions": [], "tried": {}, "runs": {}, "repro": {}, "fixed_by": None})
+        f["sessions"].append(s["n"])
+        if f["fixed_by"]:
+            # it came back with its fix locked: the fix was luck
+            self.say("%s came back with %s on" % (s["spot"], ", ".join(f["fixed_by"])))
+            f["fixed_by"] = None
+        return f
+
+    def replay(self, f, s, items, label):
+        """One replay of session s with items on top: "pass" (got past the
+        spot), "same" (failed there again), "short" (never got there: the
+        replay drifted) or "other" (failed somewhere else first)."""
+        key = ",".join(sorted("%s=%s" % kv for kv in env_of(items).items())) or "(as is)"
+        runs = f["runs"].setdefault(str(s["n"]), {})
+        if key in runs:
+            return runs[key]
+        rd = os.path.join(s["dir"], "replays")
+        os.makedirs(rd, exist_ok=True)
+        slug = re.sub(r"\W+", "_", key)[:80]
+        save = os.path.join(rd, "save_" + slug)
+        shutil.rmtree(save, ignore_errors=True)
+        shutil.copytree(os.path.join(s["dir"], "save_start"), save)
+        env = self.base_env()
+        env.update({"RECOMP_PAD_MOVIE": os.path.join(s["dir"], "movie.txt"),
+                    "RECOMP_SAVE_DIR": save, "RECOMP_MUTE": "1"})
+        env.update(env_of(items))
+        if not self.a.no_wait:
+            wait_idle(self.say, "a replay")
+        res = play_session([self.exe()], self.pkg, env, os.path.join(rd, slug + ".log"),
+                           min(self.a.freeze_stop or REPLAY_FREEZE, REPLAY_FREEZE),
+                           max_secs=s["at"] + REPLAY_MARGIN)
+        shutil.rmtree(save, ignore_errors=True)
+        text = read_log_text(os.path.join(rd, slug + ".log"))
+        kind = "time" if res["stopped"] == "time" else session_end(text, res)[0]
+        reached = f["file"] is None or any(n.lower() == f["file"].lower()
+                                           for n, _ in res["files"])
+        if not reached:
+            got = "short" if kind in ("time", "quit") else "other"
+        elif kind == "time":
+            got = "pass"
+        elif kind == f["kind"]:
+            got = "same"
+        else:
+            got = "other"
+        runs[key] = got
+        self.say("replay %s: %s" % (label if not items else "%s (%s)" % (label, key), got))
+        self.save()
+        return got
+
+    def replay_fix(self, f, s):
+        """Find what gets past f by replaying session s: does it stop there
+        again as it is; then the candidates all at once, then each left out
+        (one it passes without is dropped); when all at once does not get
+        past, one at a time. A replay that never reaches the spot (it
+        drifted) says nothing about a switch. The switches that got past, or
+        None."""
+        n = str(s["n"])
+        if n not in f["repro"]:
+            f["repro"][n] = self.replay(f, s, [], "as it was") == "same"
+        if not f["repro"][n]:
+            self.say("the replay did not stop at %s: a replay cannot test it; your next"
+                     " sessions will" % f["spot"])
+            return None
+
+        def out_of_time():
+            return self.left() is not None and self.left() <= 0
+
+        tries = learn_tries(f["kind"], self.on(), self.exe(), f["tried"])
+        if not tries or out_of_time():
+            return None
+        group = together(tries)
+        if len(group) > 1 and self.replay(f, s, group, "all at once") == "pass":
+            # halves first (one switch among ten: a few runs, not nine), then
+            # each left out of what is left (two that only work together)
+            keep = list(group)
+            while len(keep) > 1 and not out_of_time():
+                half = len(keep) // 2
+                if self.replay(f, s, keep[:half], "first half") == "pass":
+                    keep = keep[:half]
+                elif self.replay(f, s, keep[half:], "second half") == "pass":
+                    keep = keep[half:]
+                else:
+                    break
+            for item in list(keep):
+                if len(keep) == 1 or out_of_time():
+                    break
+                rest = [i for i in keep if i != item]
+                if self.replay(f, s, rest, "without " + item) == "pass":
+                    keep = rest
+            return keep
+        for item in tries:
+            if out_of_time():
+                return None
+            got = self.replay(f, s, [item], "one at a time")
+            if got == "pass":
+                f["tried"][item] = "passes"
+                return [item]
+            if got in ("same", "other"):
+                f["tried"][item] = "fails" if got == "same" else "stops elsewhere"
+        return None
+
+    def next_trial(self, f):
+        """A candidate for the player's next session, when replays cannot
+        tell (the spot is too far into a session, or a replay drifts)."""
+        if self.st.get("trial"):
+            return
+        tries = learn_tries(f["kind"], self.on(), self.exe(), f["tried"])
+        if tries:
+            self.st["trial"] = {"item": tries[0], "spot": f["spot"], "file": f["file"],
+                                "waited": 0}
+            self.say("next session tries %s for %s" % (tries[0], f["spot"]))
+        else:
+            self.say("no switch left to try for %s: it needs a closer look" % f["spot"])
+
+    def learn(self, s):
+        self.deadline = (time.time() + self.a.learn_hours * 3600) if self.a.learn_hours else None
+        self.judge_trial(s)
+        self.learn_seeds(s)
+        f = self.record_failure(s)
+        if f and not f["fixed_by"]:
+            fix = None
+            if s["movie"] and not self.a.no_replay and s["at"] <= self.a.replay_max * 60:
+                self.say("replaying your session to %s (each run about %s)"
+                         % (f["spot"], _clock(s["at"] + REPLAY_MARGIN)))
+                fix = self.replay_fix(f, s)
+            elif s["at"] > self.a.replay_max * 60:
+                self.say("%s came %s into the session: too long to replay. Load a save near"
+                         " there next time and it can be." % (f["spot"], _clock(s["at"])))
+            if fix:
+                f["fixed_by"] = fix
+                self.lock(fix, "got past %s on a replay of session %d" % (f["spot"], s["n"]))
+            else:
+                self.next_trial(f)
+        self.save()
+
+    # -- the report
+
+    def report(self):
+        st = self.st
+        mins = sum(s["secs"] for s in st["sessions"]) / 60
+        lines = ["# Learn while you play: %s" % self.name, "",
+                 "- Sessions: %d (%.0f min played)%s" % (len(st["sessions"]), mins,
+                                                       ", finished" if st["finished"] else ""),
+                 "- Files the game opened, all sessions: %d" % len(st["files"]),
+                 "- Functions added from play: %d" % st["seeds"],
+                 "- Switches locked from play: %s" % (", ".join(
+                     i for lk in st["locked"] for i in lk["switches"]) or "none"),
+                 "- On trial next session: %s" % (
+                     "%s for %s" % (st["trial"]["item"], st["trial"]["spot"])
+                     if st.get("trial") else "nothing"), "",
+                 "## Sessions", "", "| # | When | Played | Ended | Where | New files | Seeds |"
+                 " On trial |", "|---|---|---|---|---|---|---|---|"]
+        for s in st["sessions"]:
+            lines.append("| %d | %s | %s | %s | %s | %d | %d | %s |" % (
+                s["n"], s["when"], _clock(s["secs"]), s["end"],
+                "%s at %s" % (s["spot"], _clock(s["at"])) if s["spot"] else "-",
+                s["new_files"], s["seeds"], s["trial"] or "-"))
+        lines += ["", "## Spots it stopped at", ""]
+        for f in st["failures"].values():
+            tried = ", ".join("%s %s" % kv for kv in f["tried"].items()) or "none yet"
+            lines.append("- **%s** (sessions %s): %s. Tried: %s." % (
+                f["spot"], ", ".join(map(str, f["sessions"])),
+                "fixed by %s" % ", ".join(f["fixed_by"]) if f["fixed_by"] else
+                ("open; a replay does not stop there" if f["repro"] and not any(
+                    f["repro"].values()) else "open"),
+                tried))
+        if not st["failures"]:
+            lines.append("- none")
+        lines += ["", "## Locked", ""]
+        lines += ["- `%s`: %s (%s)" % (", ".join(lk["switches"]), lk["why"], lk["when"])
+                  for lk in st["locked"]] or ["- none"]
+        lines += ["", "Switches can't change while the game runs: each one found applies from"
+                  " the next session. Your saves are copied before each session and replays"
+                  " use the copy, never your own.", ""]
+        return "\n".join(lines)
+
+    def finish(self, repo, push):
+        """The player says the game is played through: the final report, and
+        the export to the game repo."""
+        self.st["finished"] = True
+        self.save()
+        stage = os.path.join(self.root, "export")
+        shutil.rmtree(stage, ignore_errors=True)
+        os.makedirs(os.path.join(stage, EXPORT_DIR))
+        files = ["recomp.env"]
+        shutil.copyfile(os.path.join(self.pkg, "recomp.env"), os.path.join(stage, "recomp.env"))
+        seeds = os.path.join(self.proj or "", "config", "seed_functions.json")
+        if self.proj and os.path.isfile(seeds):
+            os.makedirs(os.path.join(stage, "config"))
+            shutil.copyfile(seeds, os.path.join(stage, "config", "seed_functions.json"))
+            files.append(os.path.join("config", "seed_functions.json"))
+        shutil.copyfile(os.path.join(self.root, "report.md"),
+                        os.path.join(stage, EXPORT_DIR, "learn_report.md"))
+        files.append(os.path.join(EXPORT_DIR, "learn_report.md"))
+        self.say("finished: %s" % os.path.join(self.root, "report.md"))
+        if not repo:
+            return None
+        info = {"name": self.name, "verdict": "played through", "stamp":
+                datetime.datetime.now().strftime("%Y%m%d-%H%M"),
+                "switches": env_switches(os.path.join(self.pkg, "recomp.env")),
+                "best_rung": "learn, %d sessions" % len(self.st["sessions"]),
+                "sdk_commit": (git(self.sdk, "rev-parse", "--short", "HEAD").stdout.strip()
+                               if self.sdk else "?")}
+        return export(info, stage, files, repo, push, self.say)
+
+
+def package_game_dir(pkg):
+    """The game folder the player picked: play.cfg (play.bat) or the
+    launcher's launcher.json, else a game folder in the package."""
+    for cfg, key in (("launcher.json", "game_dir"), ("play.cfg", None)):
+        p = os.path.join(pkg, cfg)
+        if not os.path.isfile(p):
+            continue
+        try:
+            got = json.load(open(p, encoding="utf-8")).get(key) if key else read(p).strip()
+        except (OSError, ValueError, AttributeError):
+            got = None
+        if got and os.path.isfile(os.path.join(got, "default.xbe")):
+            return got
+    if os.path.isfile(os.path.join(pkg, "game", "default.xbe")):
+        return os.path.join(pkg, "game")
+    return None
+
+
+def learn(a, sdk):
+    """--learn: one session of play, then what it taught; --learn-done: the
+    player is through the game."""
+    pkg = os.path.abspath(a.package)
+    if not os.path.isfile(os.path.join(pkg, "recomp.env")):
+        print("--package %s is not an auto_recomp package (no recomp.env)" % pkg)
+        return 2
+    game_dir = a.game_dir or package_game_dir(pkg)
+    if not game_dir or not os.path.isfile(os.path.join(game_dir, "default.xbe")):
+        print("no game folder: give --game-dir (the folder holding your default.xbe)")
+        return 2
+    say = Log()
+    lr = Learner(a, sdk, pkg, os.path.abspath(game_dir), say)
+    say.to(os.path.join(lr.root, "learn.log"))
+    if a.learn_done:
+        lr.finish(a.repo, a.push)
+        return 0
+    if not lr.exe():
+        say("no game exe in %s" % pkg)
+        return 2
+    s = lr.play()
+    lr.learn(s)
+    say("report: %s" % os.path.join(lr.root, "report.md"))
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 def parse(argv, ask=input):
@@ -1361,7 +2077,38 @@ def parse(argv, ask=input):
                          " package and a look run")
     ap.add_argument("--sdk-url", help="git URL to clone the SDK from when --sdk has none")
     ap.add_argument("--sdk-ref", help="commit to check out after that clone")
+    lg = ap.add_argument_group("learn while you play")
+    lg.add_argument("--learn", action="store_true",
+                    help="play the package as usual: the session is recorded and watched, then"
+                         " missing functions are added and a freeze or crash is replayed to find"
+                         " the switch that gets past it (or tried in your next session)")
+    lg.add_argument("--learn-done", action="store_true",
+                    help="you played the game through: the final report, exported with --repo")
+    lg.add_argument("--package", help="the package folder (default: the one holding rebuild\\"
+                                      " when this copy is there)")
+    lg.add_argument("--freeze-stop", type=float, default=FREEZE_STOP,
+                    help="seconds with no new frame before the game counts as frozen and is"
+                         " stopped (%d; 0 = never)" % FREEZE_STOP)
+    lg.add_argument("--replay-max", type=float, default=20,
+                    help="replay a session only when it stopped within this many minutes (20);"
+                         " later stops get tried in your next sessions")
+    lg.add_argument("--learn-hours", type=float, default=1,
+                    help="time for replays after a session (1; 0 = no limit)")
+    lg.add_argument("--no-replay", action="store_true",
+                    help="no replays: candidates are tried in your next sessions only")
     a = ap.parse_args(argv)
+    a.learn = a.learn or a.learn_done
+    if a.learn:
+        if not a.package:
+            up = os.path.dirname(HERE)
+            if os.path.basename(HERE) == "rebuild" and os.path.isfile(os.path.join(up, "recomp.env")):
+                a.package = up
+            else:
+                ap.error("--learn wants --package (the package folder)")
+        if a.rebuild or a.all:
+            ap.error("--learn plays one package: no --rebuild or --all")
+        a.games = None
+        return a
     if a.rebuild and (a.all or a.no_package):
         ap.error("--rebuild is for one project and makes its package: no --all or --no-package")
     if a.goal == "play" and a.pad == "none":
@@ -1396,6 +2143,17 @@ def parse(argv, ask=input):
     return a
 
 
+def _stop_on_term():
+    """A polite stop (the launcher's Stop on Linux and macOS: SIGTERM) ends a
+    run as Ctrl+C does, so the game and builds it started are ended too."""
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+    try:
+        signal.signal(signal.SIGTERM, stop)
+    except (ValueError, OSError):     # not the main thread
+        pass
+
+
 def main(argv=None, ask=input):
     try:
         sys.stdout.reconfigure(errors="replace", line_buffering=True)
@@ -1403,6 +2161,26 @@ def main(argv=None, ask=input):
         pass
     a = parse(argv, ask)
     sdk = os.path.abspath(a.sdk)
+    _stop_on_term()
+    if a.learn:
+        # rebuilds need the SDK and a project; playing and replays do not
+        if not ensure_sdk(sdk, a.sdk_url, a.sdk_ref):
+            print("no SDK at %s: learning without rebuilds" % sdk)
+            sdk = None
+        lock = take_lock(os.path.abspath(a.package))
+        if not lock:
+            print("auto_recomp is already learning on %s" % a.package)
+            return 2
+        try:
+            return learn(a, sdk)
+        except KeyboardInterrupt:
+            print("\nstopped. What was found so far is kept.")
+            return 130
+        finally:
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
     if not ensure_sdk(sdk, a.sdk_url, a.sdk_ref):
         print("%s is not an xboxrecomp checkout with tools/first_boot.py (use --sdk, or"
               " --sdk-url to clone one there)" % sdk)

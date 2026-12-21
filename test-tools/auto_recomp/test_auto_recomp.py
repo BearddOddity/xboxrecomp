@@ -15,6 +15,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import zlib
 
 import pytest
@@ -997,3 +998,430 @@ def test_e2e_main_clones_a_missing_sdk(sdk, monkeypatch, tmp_path):
     code = ar.main(["--sdk", str(dest), "--sdk-url", sdk["root"], "--game-dir", sdk["game"],
                     "--work", str(tmp_path / "w"), "--no-package", "--no-launcher"])
     assert code == 0 and (dest / "tools" / "first_boot.py").exists()
+
+
+# ---------------------------------------------------------------- learn while you play
+
+# The package's "game" for learn tests: walks a fixed world of files, one per
+# step, and stops where the plan's rule says unless the rule's fix is on (from
+# the shell or recomp.env beside it, as the runtime reads them). A session
+# (RECOMP_PAD_RECORD) ends after its plan's files with the window closed; a
+# replay (RECOMP_PAD_MOVIE) walks on until stopped.
+FAKE_PLAYER = r'''
+import json, os, sys, time
+p = os.environ["FAKE_PLAN"]
+st = json.load(open(p))
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+env = {}
+envf = os.path.join(here, "recomp.env")
+if os.path.exists(envf):
+    print("[ENV] switches from %s" % envf)
+    for ln in open(envf):
+        ln = ln.strip()
+        if ln and not ln.startswith("#") and "=" in ln:
+            k, v = ln.split("=", 1)
+            env[k] = v
+env.update({k: v for k, v in os.environ.items() if k.startswith("RECOMP_")})
+replay = "RECOMP_PAD_MOVIE" in env
+session = "RECOMP_PAD_RECORD" in env
+i = st.get("session_calls", 0)
+if session:
+    st["session_calls"] = i + 1
+    open(env["RECOMP_PAD_RECORD"], "w").write("# xboxrecomp pad movie 1\n0 p1 -\n")
+    plan = (st.get("sessions") or [{}])[min(i, len(st.get("sessions") or [{}]) - 1)]
+else:
+    plan = {}
+st.setdefault("player_runs", []).append({"replay": replay, "session": session, "pid": os.getpid(),
+                                         "env": {k: v for k, v in os.environ.items()
+                                                 if k.startswith("RECOMP_")}})
+json.dump(st, open(p, "w"))
+if replay and "RECOMP_SAVE_DIR" in env:
+    d = os.path.join(env["RECOMP_SAVE_DIR"], "UDATA", "4d530004")
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "save.dat"), "w").write("written by a replay")
+world = st.get("world", ["d:\\intro.xmv", "d:\\menu.bin", "d:\\level1.bin", "d:\\level2.bin",
+                         "d:\\level3.bin", "d:\\level4.bin"])
+rules = st.get("rules", [])
+upto = plan.get("files", len(world))
+if replay and st.get("replay_drift"):
+    upto = 1
+flips = 0
+def gpu():
+    print("[GPU] 60.00 fps (%d flips)" % flips)
+    sys.stdout.flush()
+for n, f in enumerate(world[:upto]):
+    if f == st.get("icall_at") and session:
+        print("[ICALL] Failed to resolve VA 0x00123450 (total calls: 1)")
+    print("  [FILE] %s (disp 1 opts 0x60 from 0x00012345) -> 0x00000000" % f)
+    for r in rules:
+        broken = any(env.get(k) == v for k, v in r.get("breaks", {}).items())
+        fixed = all(env.get(k) == v for k, v in r["fix"].items()) and not broken
+        if r["at"] == f and not fixed:
+            sys.stdout.flush()
+            if r["kind"] == "crash":
+                print("[CRASH] access violation at 0x00011111")
+                sys.stdout.flush()
+                sys.exit(3)
+            if r["kind"] == "exited":
+                print("[EXIT] HalReturnToFirmware 2")
+                sys.stdout.flush()
+                time.sleep(60)
+            while True:              # froze: the same frame count from now on
+                gpu()
+                time.sleep(0.2)
+    flips += 60
+    gpu()
+    time.sleep(0.15)
+if session and not plan.get("stuck"):
+    print("  [FBWIN] window closed: exiting")
+    sys.exit(0)
+while True:
+    flips += 60
+    gpu()
+    time.sleep(0.15)
+'''
+# The switches it "reads" (learn skips one an exe has no getenv string for).
+FAKE_PLAYER += "# reads: %s\n" % " ".join(sorted({p.split("=")[0] for v in ar.LEARN_TRIES.values()
+                                                 for i in v for p in i.split("+")}))
+
+
+def xbe_bytes(tid=0x4D530004):
+    head = bytearray(0x200)
+    head[:4] = b"XBEH"
+    struct.pack_into("<I", head, 0x104, 0x10000)
+    struct.pack_into("<I", head, 0x118, 0x10000 + 0x180)
+    struct.pack_into("<I", head, 0x180 + 8, tid)
+    return bytes(head)
+
+
+@pytest.fixture
+def pkg(tmp_path, monkeypatch):
+    """A package of a game whose 'exe' is FAKE_PLAYER, a game folder with an
+    XBE, and saves in a private XDG data dir. Replays get a 1 s margin."""
+    if os.name == "nt":
+        pytest.skip("the fake game is a POSIX script; the PC run covers Windows")
+    d = tmp_path / "dist" / "some-game"
+    (d / "rebuild" / "recipe" / "auto_recomp").mkdir(parents=True)
+    (d / "rebuild" / "recipe" / "auto_recomp" / "summary.json").write_text(
+        json.dumps({"name": "Some Game", "verdict": "running"}))
+    (d / "rebuild" / "game.json").write_text(json.dumps({"exe": "game.exe"}))
+    (d / "recomp.env").write_text("RECOMP_PB_EXEC=1\n")
+    (d / "host.env").write_text("RECOMP_HID=auto\n")
+    exe = d / "game.exe"
+    exe.write_text("#!%s -u\n" % sys.executable + FAKE_PLAYER)
+    exe.chmod(0o755)
+    game = tmp_path / "My Game"
+    game.mkdir()
+    (game / "default.xbe").write_bytes(xbe_bytes())
+    (d / "play.cfg").write_text(str(game) + "\n")
+    data = tmp_path / "xdg"
+    save = data / "xboxrecomp" / "UDATA" / "4d530004"
+    save.mkdir(parents=True)
+    (save / "save.dat").write_text("the player's own save")
+    (data / "xboxrecomp" / "UDATA" / "other-game").mkdir()
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    monkeypatch.setattr(ar, "REPLAY_MARGIN", 1.5)
+    planf = tmp_path / "plan.json"
+    monkeypatch.setenv("FAKE_PLAN", str(planf))
+    return {"dir": d, "game": game, "plan": planf, "save": save, "tmp": tmp_path}
+
+
+def learn(pkg, *extra, **plan):
+    """One --learn session on the fake package (plan written first when given)."""
+    if plan:
+        old = json.loads(pkg["plan"].read_text()) if pkg["plan"].exists() else {}
+        old.update(plan)
+        pkg["plan"].write_text(json.dumps(old))
+    code = ar.main(["--learn", "--package", str(pkg["dir"]), "--sdk",
+                    str(pkg["tmp"] / "no-sdk"), "--freeze-stop", "1", "--no-wait"]
+                   + list(extra))
+    return code, json.loads(pkg["plan"].read_text()), learned(pkg)
+
+
+def learned(pkg):
+    p = pkg["dir"] / "learn" / "learn.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+FREEZE_L2 = {"at": "d:\\level2.bin", "kind": "froze", "fix": {"RECOMP_PVIDEO": "1"}}
+
+
+def test_learn_tries_are_switches_env_probe_tries_too():
+    import ast        # read the lists, not import: other tests leave a fake "tools" loaded
+    tree = ast.parse(open(os.path.join(REAL_SDK, "tools", "env_probe.py")).read())
+    lists = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body
+             if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+             and n.targets[0].id in ("CANDIDATES", "LATE", "INPUT")}
+    known = {p for c in lists["CANDIDATES"] + lists["LATE"] + lists["INPUT"]
+             for p in c.split("+")}
+    for kind, items in ar.LEARN_TRIES.items():
+        for item in items:
+            for part in item.split("+"):
+                assert part in known, (kind, part)
+
+
+def test_xbe_title_id(tmp_path):
+    x = tmp_path / "default.xbe"
+    x.write_bytes(xbe_bytes(0x4541000D))
+    assert ar.xbe_title_id(str(x)) == "4541000d"
+    x.write_bytes(b"nope")
+    assert ar.xbe_title_id(str(x)) is None
+
+
+def test_save_roots_follow_the_runtime(tmp_path):
+    game = tmp_path / "g"
+    (game / "UDATA").mkdir(parents=True)
+    r = ar.save_roots({"RECOMP_SAVE_DIR": "/s"}, str(game), "/cwd")
+    assert r == {"UDATA": "/s", "TDATA": "/s"}
+    if os.name == "nt":
+        return
+    r = ar.save_roots({"XDG_DATA_HOME": str(tmp_path / "x")}, str(game), "/cwd")
+    assert r["UDATA"] == str(game)                       # left in the game dir
+    assert r["TDATA"] == str(tmp_path / "x" / "xboxrecomp")
+    (tmp_path / "x" / "xboxrecomp" / "UDATA").mkdir(parents=True)
+    r = ar.save_roots({"XDG_DATA_HOME": str(tmp_path / "x")}, str(game), "/cwd")
+    assert r["UDATA"] == str(tmp_path / "x" / "xboxrecomp")
+    assert ar.save_roots({"HOME": "/h"}, str(tmp_path / "none"), "/c")["UDATA"] == \
+        os.path.join("/h", ".local", "share", "xboxrecomp")
+
+
+def test_snapshot_saves_copies_only_this_title(tmp_path):
+    root = tmp_path / "r"
+    for d in ("UDATA/4d530004", "UDATA/OTHER", "TDATA/4D530004"):
+        (root / d).mkdir(parents=True)
+        (root / d / "f").write_text(d)
+    n = ar.snapshot_saves({"UDATA": str(root), "TDATA": str(root)}, "4d530004",
+                          str(tmp_path / "snap"))
+    assert n == 2
+    assert pkg_files(tmp_path / "snap") == ["TDATA/4D530004/f", "UDATA/4d530004/f"]
+
+
+def test_set_switches_replaces_a_value_and_keeps_the_rest(tmp_path):
+    f = tmp_path / "recomp.env"
+    f.write_text("# note\nRECOMP_VBLANK=1\nRECOMP_PB_EXEC=1\n")
+    ar.set_switches(str(f), ["RECOMP_VBLANK=paced", "RECOMP_PB_EXEC=1+RECOMP_PVIDEO=1"], "why")
+    on = ar.env_switches(str(f))
+    assert on == {"RECOMP_VBLANK": "paced", "RECOMP_PB_EXEC": "1", "RECOMP_PVIDEO": "1"}
+    t = f.read_text()
+    assert "# RECOMP_VBLANK=1" in t and "# auto_recomp learn: why" in t and "# note" in t
+
+
+def test_together_takes_one_value_per_switch():
+    assert ar.together(["RECOMP_CS_MODE=single", "RECOMP_A=1", "RECOMP_CS_MODE=guest",
+                        "RECOMP_A=1+RECOMP_B=1", "RECOMP_C=1"]) == \
+        ["RECOMP_CS_MODE=single", "RECOMP_A=1", "RECOMP_C=1"]
+
+
+def test_learn_tries_skip_what_is_on_tried_or_unread(tmp_path):
+    exe = tmp_path / "g.exe"
+    exe.write_bytes(b"RECOMP_PVIDEO RECOMP_VBLANK RECOMP_GUEST_LOCK RECOMP_GUEST_CPUS")
+    got = ar.learn_tries("froze", {"RECOMP_VBLANK": "paced"}, str(exe),
+                         {"RECOMP_PVIDEO=1": "fails"})
+    assert got == ["RECOMP_GUEST_LOCK=1+RECOMP_GUEST_CPUS=one"]
+
+
+def test_spot_and_session_end():
+    files = [["d:\\a", 1.0], ["d:\\b", 5.0], ["d:\\c", 30.0]]
+    assert ar.spot_of("froze", 6.0, files) == ("froze after d:\\b", "d:\\b")
+    assert ar.spot_of("crash", 0.0, [])[0] == "crash after boot"
+    r = {"stopped": None, "secs": 10.0, "code": 0, "froze_at": None}
+    assert ar.session_end("  [FBWIN] window closed: exiting\n", r) == ("quit", 10.0)
+    assert ar.session_end("  [FBWIN] window closed: exiting\n", dict(r, code=3))[0] == "quit"
+    assert ar.session_end("[CRASH] x\n", dict(r, code=3))[0] == "crash"
+    assert ar.session_end("[EXIT] HalReturnToFirmware 2\n", r)[0] == "exited"
+    assert ar.session_end("", dict(r, stopped="stuck", froze_at=4.0)) == ("froze", 4.0)
+    # closed by the player 30 s after the last new frame: it had frozen
+    shut = dict(r, secs=100.0, quiet=30.0, last_frame=70.0)
+    assert ar.session_end("  [FBWIN] window closed: exiting\n", shut) == ("froze", 70.0)
+    assert ar.session_end("", dict(shut, quiet=5.0))[0] == "quit"
+
+
+def test_e2e_learn_replays_a_freeze_and_locks_the_switch_that_gets_past(pkg):
+    code, st, lr = learn(pkg, rules=[FREEZE_L2])
+    assert code == 0
+    s = lr["sessions"][0]
+    assert (s["end"], s["spot"]) == ("froze", "froze after d:\\level2.bin")
+    assert s["movie"] and s["saves"] == 1
+    f = lr["failures"]["froze after d:\\level2.bin"]
+    assert f["repro"] == {"1": True} and f["fixed_by"] == ["RECOMP_PVIDEO=1"]
+    assert f["runs"]["1"]["(as is)"] == "same"
+    assert ar.env_switches(str(pkg["dir"] / "recomp.env"))["RECOMP_PVIDEO"] == "1"
+    assert lr["trial"] is None
+    # replays play the movie from a copy of the saves taken before the session
+    replays = [r for r in st["player_runs"] if r["replay"]]
+    assert replays and all(r["env"]["RECOMP_PAD_MOVIE"].endswith("movie.txt") for r in replays)
+    assert all(r["env"]["RECOMP_SAVE_DIR"] != str(pkg["save"].parent.parent)
+               and r["env"]["RECOMP_MUTE"] == "1" for r in replays)
+    assert (pkg["save"] / "save.dat").read_text() == "the player's own save"
+    snap = pkg["dir"] / "learn" / "sessions" / "001" / "save_start" / "UDATA"
+    assert os.listdir(snap) == ["4d530004"]
+    # the player's session had host.env and the recording on, no movie
+    sess = [r for r in st["player_runs"] if r["session"]][0]["env"]
+    assert sess["RECOMP_HID"] == "auto" and "RECOMP_PAD_MOVIE" not in sess
+    rep = (pkg["dir"] / "learn" / "report.md").read_text()
+    assert "fixed by RECOMP_PVIDEO=1" in rep
+    # next session gets past it with the locked switch
+    code, st, lr = learn(pkg)
+    s2 = lr["sessions"][1]
+    assert s2["end"] == "quit" and s2["new_files"] == 2         # level3, level4
+    assert len(lr["files"]) == 6
+
+
+def test_e2e_learn_drops_switches_it_passes_without(pkg):
+    code, st, lr = learn(pkg, rules=[FREEZE_L2])
+    runs = lr["failures"]["froze after d:\\level2.bin"]["runs"]["1"]
+    assert any(k.count(",") >= 2 and v == "pass" for k, v in runs.items())   # all at once
+    assert lr["locked"][0]["switches"] == ["RECOMP_PVIDEO=1"]
+
+
+def test_e2e_learn_finds_two_switches_that_only_work_together(pkg):
+    rule = {"at": "d:\\level2.bin", "kind": "froze",
+            "fix": {"RECOMP_PVIDEO": "1", "RECOMP_TITLE_KEVENTS": "1"}}
+    code, st, lr = learn(pkg, rules=[rule])
+    assert sorted(lr["locked"][0]["switches"]) == ["RECOMP_PVIDEO=1", "RECOMP_TITLE_KEVENTS=1"]
+    on = ar.env_switches(str(pkg["dir"] / "recomp.env"))
+    assert on["RECOMP_PVIDEO"] == "1" and on["RECOMP_TITLE_KEVENTS"] == "1"
+    assert "RECOMP_D3D_CAUGHT_UP_FILL" not in on
+
+
+def test_e2e_learn_crash_one_at_a_time_when_all_at_once_breaks(pkg):
+    rule = {"at": "d:\\level1.bin", "kind": "crash", "fix": {"RECOMP_EXT_VMA": "1"},
+            "breaks": {"RECOMP_CS_MODE": "single"}}
+    code, st, lr = learn(pkg, rules=[rule])
+    f = lr["failures"]["crash after d:\\level1.bin"]
+    assert f["fixed_by"] == ["RECOMP_EXT_VMA=1"]
+    assert f["tried"]["RECOMP_HEAP_RECLAIM=1"] == "fails"
+    assert "RECOMP_CS_MODE" not in ar.env_switches(str(pkg["dir"] / "recomp.env"))
+
+
+def test_e2e_learn_replay_that_drifts_hands_over_to_a_live_trial(pkg):
+    code, st, lr = learn(pkg, rules=[FREEZE_L2], replay_drift=True)
+    f = lr["failures"]["froze after d:\\level2.bin"]
+    assert f["repro"] == {"1": False} and lr["trial"]["item"] == "RECOMP_D3D_CAUGHT_UP_FILL=1"
+    assert "RECOMP_D3D_CAUGHT_UP_FILL" not in ar.env_switches(str(pkg["dir"] / "recomp.env"))
+    # the trial does not help: it froze there again; the next one is lined up
+    code, st, lr = learn(pkg)
+    sess = [r for r in st["player_runs"] if r["session"]][-1]["env"]
+    assert sess["RECOMP_D3D_CAUGHT_UP_FILL"] == "1"
+    f = lr["failures"]["froze after d:\\level2.bin"]
+    assert f["tried"]["RECOMP_D3D_CAUGHT_UP_FILL=1"] == "fails"
+    assert lr["trial"]["item"] == "RECOMP_PVIDEO=1"
+    # this one gets past: locked
+    code, st, lr = learn(pkg)
+    assert lr["trial"] is None
+    assert lr["failures"]["froze after d:\\level2.bin"]["fixed_by"] == ["RECOMP_PVIDEO=1"]
+    assert ar.env_switches(str(pkg["dir"] / "recomp.env"))["RECOMP_PVIDEO"] == "1"
+    assert "RECOMP_D3D_CAUGHT_UP_FILL" not in ar.env_switches(str(pkg["dir"] / "recomp.env"))
+
+
+def test_e2e_learn_too_far_in_to_replay_and_a_trial_never_reached(pkg):
+    code, st, lr = learn(pkg, "--replay-max", "0", rules=[FREEZE_L2])
+    assert not [r for r in st["player_runs"] if r["replay"]]
+    assert lr["trial"]["item"] == "RECOMP_D3D_CAUGHT_UP_FILL=1"
+    for n in range(ar.TRIAL_SESSIONS):
+        code, st, lr = learn(pkg, sessions=[{}, {"files": 1}])    # quits before level2
+    assert lr["trial"] is None
+    assert lr["failures"]["froze after d:\\level2.bin"]["tried"] == {}
+
+
+def test_e2e_learn_stuck_button_counts_as_a_freeze(pkg):
+    (pkg["dir"] / "learn").mkdir()
+    (pkg["dir"] / "learn" / "stuck").write_text("")
+    code, st, lr = learn(pkg, "--no-replay", sessions=[{"stuck": True}])
+    assert lr["sessions"][0]["end"] == "froze"
+    assert not (pkg["dir"] / "learn" / "stuck").exists()
+
+
+def test_e2e_learn_done_exports_to_the_repo(pkg, tmp_path):
+    learn(pkg, rules=[FREEZE_L2])
+    repo = tmp_path / "game-repo"
+    make_repo(repo, {"README.md": "x\n"})
+    code, st, lr = learn(pkg, "--learn-done", "--repo", str(repo))
+    assert code == 0 and lr["finished"]
+    b = git(repo, "branch", "--list", "auto-recomp/*").split()[0]
+    assert "RECOMP_PVIDEO=1" in git(repo, "show", b + ":recomp.env")
+    assert "Learn while you play" in git(repo, "show", b + ":auto_recomp/learn_report.md")
+
+
+def test_e2e_learn_seeds_rebuild_and_install_the_new_exe(sdk, monkeypatch, tmp_path):
+    code, st, proj = go(sdk, monkeypatch, [{}], package=True)
+    d = proj / "dist" / "some-game"
+    player = tmp_path / "player.py"
+    player.write_text("#!%s -u\n" % sys.executable + FAKE_PLAYER)
+    player.chmod(0o755)
+    shutil.copy2(player, d / "game.exe")
+    monkeypatch.setenv("FAKE_GAME_SRC", str(player))          # what a rebuild makes
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    p = json.loads(open(os.environ["FAKE_PLAN"]).read())
+    p.update(icall_at="d:\\level1.bin", seed_adds=1, rules=[])
+    open(os.environ["FAKE_PLAN"], "w").write(json.dumps(p))
+    builds = p["builds"]
+    code = ar.main(["--learn", "--package", str(d), "--sdk", sdk["root"], "--project",
+                    str(proj), "--game-dir", sdk["game"], "--freeze-stop", "1", "--no-wait"])
+    assert code == 0
+    lr = json.loads((d / "learn" / "learn.json").read_text())
+    p = json.loads(open(os.environ["FAKE_PLAN"]).read())
+    assert lr["seeds"] == 1 and lr["sessions"][0]["seeds"] == 1
+    assert p["builds"] == builds + 1
+    assert (d / "game.exe.bak").exists()
+    assert json.loads((proj / "config" / "seed_functions.json").read_text())
+
+
+def test_e2e_learn_locking_the_guest_lock_rebuilds(sdk, monkeypatch, tmp_path):
+    code, st, proj = go(sdk, monkeypatch, [{}], package=True)
+    d = proj / "dist" / "some-game"
+    player = tmp_path / "player.py"
+    player.write_text("#!%s -u\n" % sys.executable + FAKE_PLAYER)
+    player.chmod(0o755)
+    shutil.copy2(player, d / "game.exe")
+    monkeypatch.setenv("FAKE_GAME_SRC", str(player))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(ar, "REPLAY_MARGIN", 1.5)
+    rule = {"at": "d:\\level2.bin", "kind": "froze",
+            "fix": {"RECOMP_GUEST_LOCK": "1", "RECOMP_GUEST_CPUS": "one"}}
+    p = json.loads(open(os.environ["FAKE_PLAN"]).read())
+    p.update(rules=[rule])
+    open(os.environ["FAKE_PLAN"], "w").write(json.dumps(p))
+    code = ar.main(["--learn", "--package", str(d), "--sdk", sdk["root"], "--project",
+                    str(proj), "--game-dir", sdk["game"], "--freeze-stop", "1", "--no-wait"])
+    assert code == 0
+    p = json.loads(open(os.environ["FAKE_PLAN"]).read())
+    assert ar.env_switches(str(proj / "recomp.env"))["RECOMP_GUEST_LOCK"] == "1"
+    assert "--back-edge-yield" in p["lifts"][-1]
+
+
+def test_parse_learn_finds_the_package_beside_its_rebuild_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr(ar, "HERE", str(tmp_path / "pkg" / "rebuild"))
+    (tmp_path / "pkg" / "rebuild").mkdir(parents=True)
+    (tmp_path / "pkg" / "recomp.env").write_text("")
+    assert ar.parse(["--learn"]).package == str(tmp_path / "pkg")
+    monkeypatch.setattr(ar, "HERE", str(tmp_path))
+    with pytest.raises(SystemExit):
+        ar.parse(["--learn"])
+
+
+def test_learn_sigterm_ends_the_game_too(pkg):
+    """The launcher's Stop on Linux: SIGTERM to auto_recomp, which ends the
+    game it started (in its own process group) on the way out."""
+    pkg["plan"].write_text(json.dumps({"sessions": [{"stuck": True}]}))
+    p = subprocess.Popen([sys.executable, ar.__file__, "--learn", "--package", str(pkg["dir"]),
+                          "--sdk", str(pkg["tmp"] / "no-sdk"), "--freeze-stop", "0",
+                          "--no-wait"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pid = None
+    for _ in range(100):
+        time.sleep(0.1)
+        try:
+            runs = json.loads(pkg["plan"].read_text()).get("player_runs")
+        except ValueError:
+            continue
+        if runs:
+            pid = runs[0]["pid"]
+            break
+    assert pid
+    time.sleep(0.5)
+    p.terminate()
+    assert p.wait(30) == 130
+    time.sleep(0.5)
+    with pytest.raises(OSError):
+        os.kill(pid, 0)
+    assert not (pkg["dir"] / ar.LOCK).exists()

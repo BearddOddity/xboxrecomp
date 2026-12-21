@@ -74,6 +74,9 @@ are locked: the game's name, exe, XBE hash, the SDK commit and the locked
   baked hash), then Play. Output goes to `play.log`.
 - **Settings**: controller, fullscreen, window size, movie skip, audio
   buffers. Saved to `host.env`. Can put back the locked `recomp.env`.
+- **Learn**: what learning while you play found so far, the log, *I
+  finished the game*. *Learn while I play* is on the Play tab, with *It's
+  stuck* and *Stop learning* while a session runs.
 - **Rebuild**: *Rebuild from my XBE* lifts and builds the game again from the
   player's own `default.xbe` with the locked switches (`--rebuild`, no
   probe). *Find the switches again* runs the whole probe. Both fetch the SDK
@@ -83,6 +86,47 @@ are locked: the game's name, exe, XBE hash, the SDK commit and the locked
 Needs Rust (`cargo`) where the package is made, not where it is played. To
 build it by hand: `cargo build --release --manifest-path launcher\Cargo.toml`
 (without `AR_GAME_JSON` it shows a demo game).
+
+## Learn while you play
+
+```
+py -3 rebuild\auto_recomp.py --learn --package <the package> [--project <work copy of the recipe> --sdk <SDK>]
+```
+
+Or tick **Learn while I play** on the launcher's Play tab: Play then runs
+this. You play as usual; the tool watches and learns:
+
+1. Before the session your saves for this game are copied. The game runs
+   with your `host.env`, your pad is recorded (`RECOMP_PAD_RECORD`) and the
+   log is kept.
+2. It watches the frames. No new frame for 90 s (`--freeze-stop`), or the
+   launcher's **It's stuck**, stops the game: a freeze. A crash or the game
+   quitting early ends it too. Closing the window is a normal end.
+3. Functions the game called that the lift never found (`[ICALL]` misses)
+   are seeded and the game rebuilt; the package gets the new exe. Needs
+   `--project` and an SDK (the launcher passes both).
+4. A freeze or crash is a *spot*: how it stopped and the last file the game
+   opened before it. Your session is replayed (`RECOMP_PAD_MOVIE`, from the
+   copy of your saves, muted) to see that it stops there again. Then the
+   switches for that kind of stop are tried, all at once first, then halves
+   and each left out, so only the ones needed are kept; one at a time when
+   all at once does not get past. What gets past is locked into
+   `recomp.env` (package and project). Replays get `--learn-hours` (1).
+5. When a replay drifts (the game is not deterministic: it never reaches
+   the spot), or the spot came more than `--replay-max` minutes (20) into
+   the session, the next candidate is turned on for your *next* session
+   instead. Get past the spot and it is locked; stop there again and the
+   next one is lined up. A trial you don't get back to in 3 sessions ends.
+6. `learn\report.md`: sessions, files the game opened, functions added,
+   switches locked and why, spots still open.
+
+**I finished the game** (`--learn-done`) writes the final report and, with
+`--repo`, commits `recomp.env`, the seeds and the report on an
+`auto-recomp/<date>` branch.
+
+Limits: switches are read when the game starts, so each one found applies
+from the next session. Replays use a copy of your saves and never your own.
+A crash no switch fixes stays open in the report (it needs a code fix).
 
 ## Rebuild from an XBE
 
@@ -131,6 +175,9 @@ only playing says playable.
 | `--run-env KEY=VALUE` | Pass a host-side switch to every run, never locked (e.g. `RECOMP_HID=auto`); also goes into `host.env` |
 | `--sdk DIR` | SDK checkout (default: the one this file is in) |
 | `--all` | Test aid: every game in a folder, one after another, and a table |
+| `--learn` / `--learn-done` | Learn while you play (above) / you played it through |
+| `--package DIR` | The package `--learn` plays (default: the one holding `rebuild\`) |
+| `--freeze-stop N` / `--replay-max N` / `--learn-hours N` / `--no-replay` | Learn: seconds without a frame that count as frozen (90), minutes of a session a replay covers (20), hours for replays after a session (1), trials in your sessions only |
 
 `RECOMP_*` variables set in your shell are not passed to the game: they would
 skew every probe run. Use `--run-env`.
@@ -149,4 +196,5 @@ cargo test --release --manifest-path test-tools/auto_recomp/launcher/Cargo.toml
 
 A fake SDK (the real `tools/first_boot.py`, every tool it calls faked, a fake
 game and a fake `cargo`) walks every verdict, the ladder, re-lifts, the
-package, the launcher build, a rebuild and the export.
+package, the launcher build, a rebuild, learning while you play (a fake
+game that stops at a spot unless the right switches are on) and the export.
