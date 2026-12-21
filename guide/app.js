@@ -38,7 +38,7 @@ const PAGE_ICON = {
   'Game-Repo-Workflow': 'folder', 'Getting-Started': 'rocket', 'Common-Issues': 'alert', 'Debugging': 'bug', 'Crash-Address-Cheat-Sheet': 'pin',
   'Road-to-the-Title-Screen': 'flag', 'Asking-for-Help': 'chat', 'How-It-Works': 'gear', 'Choosing-a-Game': 'target',
   'Environment-Variables': 'sliders', 'Tools': 'box', 'xboxrecomp-CLI': 'terminal', 'Glossary': 'book', 'FAQ': 'help',
-  'Contributing': 'heart', 'What-17-Games-Taught-Us': 'level', 'Burnout-3-Case-Study': 'flag',
+  'Contributing': 'heart', 'What-17-Games-Taught-Us': 'level',
 };
 const icon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.doc}</svg>`;
 const pageIcon = page => icon(PAGE_ICON[page] || 'doc');

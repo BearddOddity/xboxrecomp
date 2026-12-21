@@ -1,6 +1,6 @@
 # What 17 Games Taught Us
 
-> **Level:** Beginner to Intermediate · **Read:** 10 min · New words? See the [[Glossary]].
+> **Level:** Beginner to Intermediate · **Read:** 15 min · New words? See the [[Glossary]].
 
 **We took 17 retail Xbox games from a fresh `default.xbe` towards their title screen, using only the toolkit.** 11 reached a title screen or menu. This page is what we learned, so your first game goes faster.
 
@@ -23,7 +23,7 @@ Games are named only as examples. Every fix below is generic: it can hit any gam
 
 Two games (Wreckless, Van Helsing) were proven again from a clean SDK checkout and a brand-new project, with no hand edits.
 
-**Update, 20 Dec:** Burnout 3 now plays full races at 58–60 fps, at the game's own speed, with music and a real controller. Every fix that changes what a game does is an opt-in switch on the fork's toolkit, set in the game's `recomp.env`. The switches were picked by hand and with tools, not yet by a fresh first boot, so it stays in the "stuck" row for now. The whole story: [[Burnout 3 Case Study]].
+**Update, 20 Dec:** Burnout 3 now plays full races at 58–60 fps, at the game's own speed, with music and a real controller. Every fix that changes what a game does is an opt-in switch on the fork's toolkit, set in the game's `recomp.env`. The switches were picked by hand and with tools, not yet by a fresh first boot, so it stays in the "stuck" row for now. The whole story is in [Burnout 3, step by step](#burnout-3-step-by-step) below.
 
 ## How we ran each game
 
@@ -55,6 +55,9 @@ These combos came up again and again. Put them in your game's `recomp.env`. Each
 | Title screen stays black, game still drawing | `RECOMP_HEAP_RECLAIM=1` | [Hangs table](Common-Issues#5-hangs-and-black-screens) |
 | Game has its own D3D; `d3d_wait` finds nothing | `RECOMP_D3D_DEVICE=<va>:<put>:<get>` | [Environment Variables](Environment-Variables#graphics) |
 | Every file open fails, log shows `[FILE] ?` | update your SDK (fixed for `RECOMP_EXT_VMA` titles) | [Common Issues](Common-Issues#4-first-run-boot) |
+| LOADING screen or title card freezes after the last intro movie, 0 fps | `RECOMP_D3D_CAUGHT_UP_FILL=1` * (with the trio) | [Environment Variables](Environment-Variables#graphics) |
+| 3D scenes in single-digit fps | Windows: `RECOMP_GPU_BACKEND=d3d11` * + `RECOMP_FLIP_PACING=1` + `RECOMP_VBLANK=paced` | [Environment Variables](Environment-Variables#graphics) |
+| Music slows, garbles or repeats | `RECOMP_APU_SSL_ADVANCE=1` | [Environment Variables](Environment-Variables#sound) |
 
 How often each came up, in the 10 games that reached a title screen:
 
@@ -102,7 +105,7 @@ The movie player waits for frames the toolkit can't show yet. `RECOMP_SKIP_MOVIE
 - Van Helsing's menu shows at ~45 s.
 - True Crime sat on a copyright splash at ~2 fps, then showed Press START at ~150 s.
 
-`env_probe` now does one final 90 s run with every pick to make `best_frame.bmp`. For a game that loads for minutes, add `--final-secs 300`. For a long intro, give each test run more time with `--secs 300`.
+`env_probe` now does one final 150 s run with every pick to make `best_frame.bmp`. For a game that loads for minutes, add `--final-secs 300`. For a long intro, give each test run more time with `--secs 300`.
 
 ### 7. Score more than frames
 
@@ -120,6 +123,63 @@ Games probe for optional files in several folders. One game had about 290 misses
 
 Every gap we hit became a generic switch or tool, with a test, and no game's addresses in the SDK. The per-game part is one line in that game's `recomp.env`. Do the same when you send a fix back: see [[Contributing]].
 
+## Burnout 3, step by step
+
+Burnout 3 started in the "stuck" row: a LOADING screen that never ended. It now plays full races at **58–60 fps**, at the game's own speed, with music, a real controller and a hold-A movie skip. Here is each wall it hit, in order, so the same fixes help your game. Every number comes from a run on a real Windows PC.
+
+Every fix is generic: no switch names a game. A fix that changes what a game does is a switch, off unless the game turns it on in its own `recomp.env`. The speed fixes with no switch change no picture and no timing (each has a test that proves it).
+
+### Where it stands (20 Dec 2026)
+
+| Area | State | How we know |
+|---|---|---|
+| Boot, intro movies, loading, title | Works | Reached in run 65 and in every race run since |
+| Menus, profile save, settings | Works | Every Driver Details page opened; a profile saved to `u:\`; a setting changed, confirmed and read back |
+| Controller | Works, Steam Controller 2026 included | A physical Steam Controller drove all the menus and a race |
+| Races | **58–60 fps** | 6-minute race run: average 57.9 fps, with short dips to 31–42 at crash scenes |
+| Game speed | Native, not sped up | Lap 2 took 134–142 s on the wall clock; the game's own clock said 2:15.33 |
+| Race music | Plays; no more slowed, garbled replays | Sound counters over whole races (below) |
+| Skip a movie | Hold A for 1 s | Training movie skipped; holding A on a menu does not end its background movie |
+| Long races | **Sometimes freeze** about 5 min in | About 1 of 4 long runs. Being traced |
+| Fresh build | Not proven yet | The switches were picked by hand and with tools; a run from an empty `recomp.env` is in progress |
+
+### The walls, in order
+
+| # | What we saw | Why | Fix |
+|---|---|---|---|
+| 1 | LOADING screen after the last intro movie never ends | D3D waits for a "GPU has read up to here" word. The GPU model had finished all the work, but nothing moved the word forward | `RECOMP_D3D_CAUGHT_UP_FILL=1` *. Proof: off, the title card freezes at 0 fps (run 68); on, the game reaches menus and a race (run 65) |
+| 2 | Stops on the menu's background movie | Two game threads that never ran at the same time on the one-CPU console raced each other | `RECOMP_GUEST_LOCK=1` + `RECOMP_GUEST_CPUS=one` |
+| 3 | Steam Controller does nothing | It is not an XInput pad | `RECOMP_HID=triton` * (a profile for it), with `RECOMP_USB=1`, the pad model the game talks to |
+| 4 | Races at 6–7 fps | The CPU rasteriser (software drawing) can't keep up with a race | Three rasteriser speedups and vertex reuse, same pixels: about 8–9 fps. Not enough |
+| 5 | Still about 9 fps | Software drawing is the limit | `RECOMP_GPU_BACKEND=d3d11` *: the graphics card draws (Windows). About 41 fps |
+| 6 | With the GPU drawing, the title keeps jumping to the attract movie | The game counts frames. Unpaced, the title ran at 500–1000 fps, so its idle timer ran out in seconds; races would run fast too | `RECOMP_FLIP_PACING=1` with `RECOMP_VBLANK=paced`: each frame held to the 60 Hz screen, as on the console |
+| 7 | A 270–340 ms hitch every few seconds | The GPU thread printed its own status report, about 100 lines at once | Report written on its own thread *. Worst frame now 46–94 ms |
+| 8 | Stuck near 41 fps | The GPU thread was still busy with log lines and re-uploading vertex data | All its log lines moved off it, and Direct3D 11 buffers reused as rings *. **58–60 fps** |
+| 9 | Race music slows, garbles or drops out | A late music packet made the sound model replay the last piece | `RECOMP_APU_SSL_ADVANCE=1`. Replays per race: 15 and 41 before, 0 after |
+| 10 | Music still runs dry for moments | One game thread spun in a loop and kept the one guest CPU | Lift with `--back-edge-yield`; `tools.first_boot` * adds it when `RECOMP_GUEST_LOCK=1` is on. Empty music frames per race: 2,665 before, 792 after |
+| 11 | The training movie can't be skipped | The game ignores taps during it | `RECOMP_SKIP_MOVIES=hold` *: hold A for 1 s. A "HOLD A TO SKIP" bar shows while you hold |
+| 12 | Holding A on the main menu ended its background movie | The menu itself sits on a movie | A hold is dropped when the picture changes while A is held, so only a movie that *is* the show ends |
+
+The game's `recomp.env` ends up with: the trio (`RECOMP_PB_EXEC=1`, `RECOMP_D3D_DEVICE=<va>` from `d3d_wait`, `RECOMP_AC97_READY=1`), `RECOMP_VBLANK=paced`, `RECOMP_D3D_CAUGHT_UP_FILL=1`, `RECOMP_PVIDEO=1`, `RECOMP_FB_WINDOW=1`, `RECOMP_GPU_BACKEND=d3d11`, `RECOMP_FLIP_PACING=1`, `RECOMP_AUDIO_BUF_COUNT=8`, `RECOMP_AUDIO_BUF_SAMPLES=1024`, `RECOMP_APU_SSL_ADVANCE=1`, `RECOMP_USB=1`, `RECOMP_GUEST_LOCK=1` and `RECOMP_GUEST_CPUS=one`. `RECOMP_HID` belongs to your PC's controller, not the game, and `RECOMP_SKIP_MOVIES=hold` is the player's choice.
+
+### Still open on Burnout 3
+
+| Problem | What we know |
+|---|---|
+| A race sometimes freezes about 5 min in | About 1 of 4 long runs. The picture stops and the engine sound drones on one note. The next runs record where it is stuck |
+| Short silences in the race sound | One recorded race had a few 1–4 s silences about 1 min in. Likely short stalls of the same kind |
+| One crash at 228 s | Seen once: the game read address `0x7FFFFFFF`. Not seen again yet |
+| Grey "TV static" over the car in the garage | Seen on the CPU rasteriser. Not checked again on the GPU path |
+| A fresh build that finds every switch | `env_probe` now finds most, `RECOMP_GPU_BACKEND` and `RECOMP_FLIP_PACING` included *. It can't judge sound switches yet. A full fresh run is in progress |
+
+### What Burnout 3 added to the lessons
+
+1. **Measure first.** Each speed fix came after a new meter: fps, the longest frame, where the GPU thread spends its time, how much guest CPU is free.
+2. **A faster renderer can break a game that counts frames.** Pace the flips.
+3. **Never write logs on a hot thread.** A burst of log lines on the GPU thread looked exactly like a game stall.
+4. **Sound bugs can be CPU bugs.** Music dropped out because a game thread kept the CPU, not because the sound code was wrong.
+5. **Prove a fix by turning it off.** The loading fix was believed only after a run with it off froze again.
+
 ## Still unsolved (good first puzzles)
 
 Want to help? These are open. Each is a symptom any game might show.
@@ -130,7 +190,7 @@ Want to help? These are open. Each is a symptom any game might show.
 | Black after the intro movie, game still running | The renderer skips many GPU command kinds this game uses |
 | Spins on a GPU flush with a zeroed device pointer | D3D's device pointer is 0 when the wait starts |
 | Loader waits on an event nothing sets | No switch moves it yet |
-| LOADING animation for ever after the last movie | A candidate fix gets one game to its menus: once the GPU model has read everything, set D3D's GPU-read word to its write sequence and keep PGRAPH's fence latch in step. It is being made opt-in and tested on the other games |
+| Game freezes minutes into play: picture stops, sound loops drone, the GPU gets no new work | Seen in about 1 of 4 long races in one game. The main thread loops on a lock and a short sleep. Being traced with `RECOMP_WATCHDOG_SECS`, `RECOMP_WAIT_LOG` and `RECOMP_GUEST_CPU_TRACE` |
 | Crash at start: a worker calls through a queue slot holding -1 | Either memory that should start as zero, or a missed function that fills the queue |
 | Loading bar stops | A music stream is opened but never serviced |
 
@@ -138,7 +198,7 @@ Found a fix? See [[Contributing]], or say so on [Discord](https://discord.gg/CRp
 
 ## Where these tools live
 
-`first_boot`, `env_probe`, `build_watch`, `d3d_wait`, `recomp.env` and the switches marked * on [[Environment Variables]] are not in upstream `main` yet. Each is on its way upstream as its own pull request (`first_boot` follows once `env_probe` and `build_watch` are in). Until they merge, get them from the fork's [`contribution` branch](https://github.com/BearddOddity/xboxrecomp/tree/contribution).
+`first_boot`, `env_probe`, `build_watch`, `d3d_wait`, `recomp.env` and the switches marked * on this page and on [[Environment Variables]] are not in upstream `main` yet. Each is on its way upstream as its own pull request (`first_boot` follows once `env_probe` and `build_watch` are in). Until they merge, get them from the fork's [`contribution` branch](https://github.com/BearddOddity/xboxrecomp/tree/contribution).
 
 ## Read next
 
