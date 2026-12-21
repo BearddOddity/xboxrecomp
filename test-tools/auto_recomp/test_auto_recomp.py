@@ -1,0 +1,646 @@
+"""Tests for auto_recomp.py. Run: python3 -m pytest -q test-tools/auto_recomp
+
+The end-to-end tests build a fake SDK: the real tools/first_boot.py, with every
+tool it calls (and cmake) replaced by a stand-in that does what the real one
+leaves behind. The fake env_probe plays a plan of runs, one per call, from
+FAKE_PLAN, so each verdict path and the ladder can be walked without a game.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import zlib
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REAL_SDK = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import auto_recomp as ar  # noqa: E402
+
+
+# ---------------------------------------------------------------- units
+
+FINAL = "final run, 150s: alive 150 files 40 lit 62 flips 900 threads 12, 30.0 fps"
+
+
+def test_last_metrics_reads_the_final_run():
+    m = ar.last_metrics("plain run: x\n" + FINAL + "\n")
+    assert m == {"alive": 150, "files": 40, "lit": 62, "flips": 900, "threads": 12,
+                 "crashed": False, "froze": False, "exit": "", "secs": 150.0, "fps": 30.0,
+                 "log": "final.log"}
+
+
+def test_last_metrics_takes_the_kept_sets_run_after_the_final_one():
+    text = ("final run, 300s: alive 300 files 40 lit 62 flips 900 threads 12 FROZE, 3.0 fps\n"
+            "Helped past the stall: RECOMP_PVIDEO=1\n"
+            "The kept set's own run: late_1.log, alive 300 files 55 lit 70 flips 9000 threads 14\n")
+    m = ar.last_metrics(text)
+    assert (m["files"], m["froze"], m["secs"], m["fps"]) == (55, False, 300.0, None)
+    assert m["log"] == "late_1.log"
+    assert ar.verdict(m) == "running"
+
+
+def test_last_metrics_none_without_a_whole_set_run():
+    assert ar.last_metrics("plain run:     alive 30 files 3 lit 0 flips 0 threads 1\n") is None
+
+
+@pytest.mark.parametrize("line,want", [
+    (FINAL, "running"),
+    ("final run, 150s: alive 150 files 40 lit 62 flips 900 threads 12 FROZE, 1.0 fps", "froze"),
+    ("final run, 150s: alive 150 files 40 lit 2 flips 900 threads 12, 30.0 fps", "black"),
+    ("final run, 150s: alive 150 files 40 lit 62 flips 0 threads 12, 0.0 fps", "black"),
+    ("final run, 150s: alive 20 files 4 lit 0 flips 0 threads 2 CRASH (exit: 0xC0000005), 0.0 fps",
+     "crash"),
+    ("final run, 150s: alive 20 files 4 lit 50 flips 90 threads 2 (exit: HalReturnToFirmware 2),"
+     " 1.0 fps", "exited"),
+    ("final run, 150s: alive 60 files 4 lit 50 flips 90 threads 2, 1.0 fps", "exited"),
+])
+def test_verdict(line, want):
+    assert ar.verdict(ar.last_metrics(line)) == want
+
+
+def ok(name):
+    return "  [FILE] %s (disp 1 opts 0x60 from 0x00012345) -> 0x00000000\n" % name
+
+
+PAD = "  PAD: t=%d ms step %d (digital 0x10 analog 0x00)\n"
+
+
+def test_input_response_counts_files_first_opened_after_the_first_press():
+    log = (ok("d:\\a.bin") + ok("d:\\b.bin") + PAD % (45000, 0) + ok("d:\\a.bin")
+           + ok("d:\\menu.bin") + PAD % (49000, 1) + ok("d:\\car.bin") + ok("d:\\car.bin")
+           + "  [FILE] d:\\x.bin (disp 1) -> 0xC0000034 FAILED (win32 err=2)\n")
+    assert ar.input_response(log) == (2, 2)
+    assert ar.input_response(ok("d:\\a.bin")) == (0, 0)
+
+
+def test_verdict_responds_only_when_running_with_enough_new_files():
+    m = ar.last_metrics(FINAL)
+    assert ar.verdict(m, (5, 3)) == "responds"
+    assert ar.verdict(m, (5, 2)) == "running"
+    froze = ar.last_metrics(FINAL.replace("threads 12", "threads 12 FROZE"))
+    assert ar.verdict(froze, (5, 9)) == "froze"
+
+
+def test_read_log_text_reads_utf16(tmp_path):
+    p = tmp_path / "a.log"
+    p.write_bytes((PAD % (1, 0)).encode("utf-16"))
+    assert ar.input_response(ar.read_log_text(str(p))) == (1, 0)
+    p.write_bytes((PAD % (1, 0)).encode("utf-16-le"))   # no BOM
+    assert "PAD: t=1 ms" in ar.read_log_text(str(p))
+    assert ar.read_log_text(str(tmp_path / "missing.log")) == ""
+
+
+def test_parse_goal_play_needs_the_pad():
+    with pytest.raises(SystemExit):
+        ar.parse(["--game-dir", "x", "--goal", "play", "--pad", "none"])
+
+
+def test_verdict_without_a_run():
+    assert ar.verdict(None) == "no-run"
+
+
+def test_pad_seed_is_late_alternating_and_fits_the_runtime():
+    lines = ar.pad_seed(420).split()
+    assert lines[:3] == ["45000:start", "49000:a", "53000:start"]
+    assert int(lines[-1].split(":")[0]) <= 420000
+    assert len(ar.pad_seed(100000).split()) == 250
+
+
+def test_env_switches_skips_commented_lines(tmp_path):
+    p = tmp_path / "recomp.env"
+    p.write_text("# RECOMP_PB_EXEC=1\nRECOMP_FB_WINDOW=1\n  RECOMP_VBLANK = paced \nFOO=1\n")
+    assert ar.env_switches(str(p)) == {"RECOMP_FB_WINDOW": "1", "RECOMP_VBLANK": "paced"}
+
+
+def test_run_env_drops_shell_recomp_vars_and_adds_run_env():
+    env = ar.run_env({"PATH": "x", "RECOMP_PB_EXEC": "1", "recomp_usb": "1"}, "/sdk",
+                     ["RECOMP_HID=auto"])
+    assert "RECOMP_PB_EXEC" not in env and "recomp_usb" not in env
+    assert env["RECOMP_HID"] == "auto" and env["PYTHONPATH"] == "/sdk" and env["PATH"] == "x"
+
+
+def bmp(path, w, h, bpp=24, top_down=False, color=(10, 20, 30)):
+    bpx = bpp // 8
+    row = (w * bpx + 3) & ~3
+    rows = []                       # image order, top first; row y is color + y
+    for y in range(h):
+        c = (color[0] + y, color[1], color[2])
+        px = bytes((c[2], c[1], c[0]) + ((0,) if bpx == 4 else ())) * w
+        rows.append(px + b"\0" * (row - len(px)))
+    data = b"".join(rows if top_down else rows[::-1])
+    hdr = struct.pack("<2sIHHI", b"BM", 54 + len(data), 0, 0, 54)
+    info = struct.pack("<IiiHHIIiiII", 40, w, -h if top_down else h, 1, bpp, 0, len(data),
+                       0, 0, 0, 0)
+    with open(path, "wb") as f:
+        f.write(hdr + info + data)
+
+
+def png_pixels(path):
+    d = open(path, "rb").read()
+    assert d[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h = struct.unpack(">II", d[16:24])
+    idat = d[d.index(b"IDAT") + 4:d.index(b"IEND") - 8]
+    raw = zlib.decompress(idat)
+    return w, h, raw
+
+
+@pytest.mark.parametrize("bpp,top_down,w", [(24, False, 5), (32, True, 3), (24, True, 640)])
+def test_bmp_to_png(tmp_path, bpp, top_down, w):
+    b, p = str(tmp_path / "a.bmp"), str(tmp_path / "a.png")
+    bmp(b, w, 4, bpp, top_down)
+    assert ar.bmp_to_png(b, p)
+    pw, ph, raw = png_pixels(p)
+    assert (pw, ph) == (w, 4)
+    assert len(raw) == 4 * (1 + 3 * w)
+    line = 1 + 3 * w
+    assert [raw[y * line + 1] for y in range(4)] == [10, 11, 12, 13]   # top row first
+    assert raw[1:4] == bytes((10, 20, 30)) and raw[-3:] == bytes((13, 20, 30))
+
+
+def test_bmp_to_png_rejects_junk(tmp_path):
+    j = tmp_path / "j.bmp"
+    j.write_bytes(b"not a bmp at all" * 10)
+    assert not ar.bmp_to_png(str(j), str(tmp_path / "j.png"))
+    assert not ar.bmp_to_png(str(tmp_path / "missing.bmp"), str(tmp_path / "m.png"))
+    b = str(tmp_path / "t.bmp")
+    bmp(b, 8, 8)
+    with open(b, "r+b") as f:
+        f.truncate(80)                       # cut short: no crash, no PNG
+    assert not ar.bmp_to_png(b, str(tmp_path / "t.png"))
+
+
+def test_games_in_lists_only_folders_with_an_xbe(tmp_path):
+    for n in ("B game", "a game", "empty"):
+        (tmp_path / n).mkdir()
+    (tmp_path / "B game" / "default.xbe").write_bytes(b"x")
+    (tmp_path / "a game" / "default.xbe").write_bytes(b"x")
+    assert [os.path.basename(g) for g in ar.games_in(str(tmp_path))] == ["a game", "B game"]
+    assert ar.games_in(str(tmp_path / "nope")) == []
+
+
+def test_parse_picks_from_a_folder_of_games(tmp_path):
+    for n in ("one", "two"):
+        (tmp_path / n).mkdir()
+        (tmp_path / n / "default.xbe").write_bytes(b"x")
+    answers = iter([str(tmp_path), "", "2"])
+    a = ar.parse([], ask=lambda _: next(answers))
+    assert a.game_dir.endswith("two") and a.repo is None
+    a = ar.parse(["--game-dir", str(tmp_path), "--random"])
+    assert os.path.basename(a.game_dir) in ("one", "two")
+    with pytest.raises(SystemExit):
+        ar.parse(["--game-dir", str(tmp_path)], ask=lambda _: "9")
+
+
+def test_parse_rejects_bad_run_env():
+    with pytest.raises(SystemExit):
+        ar.parse(["--game-dir", "x", "--run-env", "RECOMP_HID"])
+
+
+# ---------------------------------------------------------------- fake SDK
+
+FAKE_TOOL = r'''
+import json, os, sys
+def plan():
+    p = os.environ["FAKE_PLAN"]
+    with open(p) as f:
+        st = json.load(f)
+    return p, st
+'''
+
+FAKE_ENV_PROBE = FAKE_TOOL + r'''
+import struct
+args = sys.argv[1:]
+def opt(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+p, st = plan()
+i = st.get("probe_calls", 0)
+st["probe_calls"] = i + 1
+st.setdefault("probe_env", []).append({k: v for k, v in os.environ.items() if k.startswith("RECOMP_")})
+st.setdefault("probe_args", []).append(args)
+run = st["runs"][min(i, len(st["runs"]) - 1)]
+with open(p, "w") as f:
+    json.dump(st, f)
+logs = opt("--logs", "env_probe")
+os.makedirs(logs, exist_ok=True)
+fs = float(opt("--final-secs", "150"))
+print("recomp.env: %s (0 switch(es) already on)" % opt("--env"))
+print("plain run:     alive 30 files 3 lit 0 flips 0 threads 1")
+alive = run.get("alive", fs)
+print("final run, %gs: alive %d files %d lit %d flips %d threads 9%s%s%s, 1.0 fps" % (
+    fs, alive, run.get("files", 10), run.get("lit", 50), run.get("flips", 100),
+    " CRASH" if run.get("crash") else "", " FROZE" if run.get("froze") else "",
+    " (exit: %s)" % run["exit"] if run.get("exit") else ""))
+logname = run.get("kept_log", "final.log")
+if run.get("kept_log"):
+    print("Helped past the stall: RECOMP_USB=1")
+    print("The kept set's own run: %s, alive %d files 99 lit 60 flips 500 threads 9" % (logname, alive))
+with open(os.path.join(logs, logname), "w") as f:
+    if run.get("icall"):
+        f.write("[ICALL] Failed to resolve VA 0x00123450 (total calls: 1)\n")
+    f.write("  [FILE] d:\\boot.bin (disp 1 opts 0x60 from 0x00012345) -> 0x00000000\n")
+    if run.get("presses"):
+        f.write("  PAD: t=45000 ms step 0 (digital 0x10 analog 0x00)\n")
+        for n in range(run.get("new_files", 0)):
+            f.write("  [FILE] d:\\level%d.bin (disp 1 opts 0x60 from 0x00012345) -> 0x00000000\n" % n)
+if run.get("frame", True):
+    w, h = 4, 2
+    data = (b"\x40\x80\xc0" * w + b"\0" * 0) * h
+    data = b"".join(b"\x40\x80\xc0" * w for _ in range(h))
+    with open(os.path.join(logs, "best_frame.bmp"), "wb") as f:
+        f.write(struct.pack("<2sIHHI", b"BM", 54 + len(data), 0, 0, 54)
+                + struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(data), 0, 0, 0, 0) + data)
+lock = run.get("lock", [])
+if lock and "--lock" in args:
+    with open(opt("--env"), "a") as f:
+        for kv in lock:
+            f.write("# env_probe: fake\n%s\n" % kv)
+    print("Helped: %s" % ", ".join(lock))
+sys.exit(run.get("code", 0))
+'''
+
+FAKE_NEW_GAME = r'''
+import os, sys
+d = sys.argv[1]
+if os.path.exists(d) and not os.path.isfile(os.path.join(d, "CMakeLists.txt")):
+    print("%s exists but is not a templates/new-game project" % d); sys.exit(1)
+os.makedirs(os.path.join(d, "src"), exist_ok=True)
+open(os.path.join(d, "CMakeLists.txt"), "w").write("# fake\n")
+open(os.path.join(d, "src", "main.c"), "w").write("/* fake */\n")
+if not os.path.exists(os.path.join(d, "recomp.env")):
+    open(os.path.join(d, "recomp.env"), "w").write("# RECOMP_PB_EXEC=1\nRECOMP_FB_WINDOW=1\n")
+print("copied templates/new-game to %s" % d)
+'''
+
+FAKE_BUILD_WATCH = FAKE_TOOL + r'''
+p, st = plan()
+if not st.get("no_exe"):
+    d = os.path.join(sys.argv[1], "build", "Release")
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "game.exe"), "w").close()
+st["builds"] = st.get("builds", 0) + 1
+json.dump(st, open(p, "w"))
+'''
+
+FAKE_RECOMP = FAKE_TOOL + r'''
+p, st = plan()
+st.setdefault("lifts", []).append(sys.argv[1:])
+json.dump(st, open(p, "w"))
+'''
+
+FAKE_SEED = FAKE_TOOL + r'''
+args = sys.argv[1:]
+seeds = args[args.index("--seeds") + 1]
+p, st = plan()
+n = st.get("seed_calls", 0)
+st["seed_calls"] = n + 1
+json.dump(st, open(p, "w"))
+added = 1 if n < st.get("seed_adds", 0) else 0
+old = json.load(open(seeds)) if os.path.exists(seeds) else []
+new = old + ["0x%08X" % (0x123450 + n)] * added
+json.dump(new, open(seeds, "w"))
+print("seeds: %d (+%d) -> %s" % (len(new), added, seeds))
+'''
+
+FAKE_ANALYSIS = r'''
+import json, sys
+a = sys.argv[1:]
+if "--json" in a:
+    json.dump({}, open(a[a.index("--json") + 1], "w"))
+'''
+
+FAKE_SETUP = r'''
+import os, sys
+print("FAIL  fake check" if os.environ.get("FAKE_SETUP_FAIL") else "PASS  fake check")
+sys.exit(1 if os.environ.get("FAKE_SETUP_FAIL") else 0)
+'''
+
+
+def module(root, name, body):
+    d = os.path.join(root, "tools", name)
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "__init__.py"), "w").close()
+    with open(os.path.join(d, "__main__.py"), "w") as f:
+        f.write(body)
+
+
+@pytest.fixture
+def sdk(tmp_path, monkeypatch):
+    root = tmp_path / "sdk"
+    (root / "tools").mkdir(parents=True)
+    (root / "tools" / "__init__.py").write_text("")
+    shutil.copy(os.path.join(REAL_SDK, "tools", "first_boot.py"), root / "tools" / "first_boot.py")
+    (root / "tools" / "env_probe.py").write_text(FAKE_ENV_PROBE)
+    (root / "tools" / "new_game.py").write_text(FAKE_NEW_GAME)
+    (root / "tools" / "setup_check.py").write_text(FAKE_SETUP)
+    module(str(root), "build_watch", FAKE_BUILD_WATCH)
+    module(str(root), "recomp", FAKE_RECOMP)
+    module(str(root), "seed_from_log", FAKE_SEED)
+    for n in ("xbe_parser", "disasm", "func_id", "abi_analysis"):
+        module(str(root), n, FAKE_ANALYSIS)
+    os.makedirs(root / "tools" / "disasm" / "output")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    cm = bindir / "cmake"
+    cm.write_text("#!/bin/sh\nexit 0\n")
+    cm.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    game = tmp_path / "games" / "Some Game"
+    game.mkdir(parents=True)
+    (game / "default.xbe").write_bytes(b"XBEH")
+    return {"root": str(root), "game": str(game), "tmp": tmp_path}
+
+
+def go(sdk, monkeypatch, runs, *extra, **plan):
+    planf = sdk["tmp"] / "plan.json"
+    planf.write_text(json.dumps(dict(plan, runs=runs)))
+    monkeypatch.setenv("FAKE_PLAN", str(planf))
+    code = ar.main(["--sdk", sdk["root"], "--game-dir", sdk["game"], "--work",
+                    str(sdk["tmp"] / "work")] + list(extra))
+    return code, json.loads(planf.read_text()), sdk["tmp"] / "work" / "some-game"
+
+
+def summary(proj):
+    return json.loads((proj / "auto_recomp" / "summary.json").read_text())
+
+
+def test_e2e_running_on_first_boot_stops_there(sdk, monkeypatch):
+    code, st, proj = go(sdk, monkeypatch, [{"lock": ["RECOMP_PB_EXEC=1"]}])
+    assert code == 0
+    assert st["probe_calls"] == 1                    # no ladder
+    s = summary(proj)
+    assert s["verdict"] == "running" and s["best_rung"] == "first_boot"
+    assert s["switches"] == {"RECOMP_FB_WINDOW": "1", "RECOMP_PB_EXEC": "1"}
+    assert (proj / "auto_recomp" / "best_frame.png").exists()
+    assert (proj / "auto_recomp" / MARK).exists()
+    assert not os.path.exists(os.path.join(sdk["root"], ar.LOCK))
+    # the test pad reached the probe, with the game dir
+    env = st["probe_env"][0]
+    assert env["RECOMP_PAD_SCRIPT"].startswith("@") and env["RECOMP_GAME_DIR"] == sdk["game"]
+    assert "RESULT: running" in (proj / "auto_recomp" / "auto_recomp.log").read_text()
+
+
+MARK = ar.MARKER
+
+
+def test_e2e_shell_recomp_vars_do_not_reach_the_game(sdk, monkeypatch):
+    monkeypatch.setenv("RECOMP_PB_EXEC", "1")
+    code, st, proj = go(sdk, monkeypatch, [{}], "--pad", "none", "--run-env", "RECOMP_HID=auto")
+    env = st["probe_env"][0]
+    assert "RECOMP_PB_EXEC" not in env and "RECOMP_PAD_SCRIPT" not in env
+    assert env["RECOMP_HID"] == "auto"
+    assert "RECOMP_HID" not in summary(proj)["switches"]
+
+
+def test_e2e_froze_climbs_the_ladder_until_running(sdk, monkeypatch):
+    runs = [{"froze": True}, {"froze": True, "lock": ["RECOMP_PVIDEO=1"]},
+            {"lock": ["RECOMP_D3D_CAUGHT_UP_FILL=1"]}]
+    code, st, proj = go(sdk, monkeypatch, runs)
+    assert code == 0 and st["probe_calls"] == 3
+    s = summary(proj)
+    assert [r["rung"] for r in s["rungs"]] == ["first_boot", "long", "slow-loader"]
+    assert s["best_rung"] == "slow-loader"
+    assert s["switches"]["RECOMP_PVIDEO"] == "1"
+    assert "--final-secs" in st["probe_args"][2] and "420" in st["probe_args"][2]
+
+
+def test_e2e_ladder_runs_out_keeps_the_best_rung(sdk, monkeypatch):
+    runs = [{"crash": True, "alive": 10}, {"froze": True}, {"lit": 0}]
+    code, st, proj = go(sdk, monkeypatch, runs)
+    assert code == 3
+    s = summary(proj)
+    assert (s["verdict"], s["best_rung"]) == ("froze", "long")
+    assert s["best_frame"].endswith(os.path.join("frames", "long.bmp"))
+
+
+def test_e2e_no_spin(sdk, monkeypatch):
+    code, st, proj = go(sdk, monkeypatch, [{"froze": True}], "--no-spin")
+    assert code == 3 and st["probe_calls"] == 1
+
+
+def test_e2e_no_exe(sdk, monkeypatch):
+    code, st, proj = go(sdk, monkeypatch, [{}], no_exe=True)
+    assert code == 3
+    assert summary(proj)["verdict"] == "no-build"
+    assert st.get("probe_calls", 0) == 0
+
+
+def test_e2e_seeds_from_a_spin_rung_send_it_back_to_first_boot(sdk, monkeypatch):
+    runs = [{"froze": True}, {"froze": True, "icall": True}, {}, {}]
+    code, st, proj = go(sdk, monkeypatch, runs, seed_adds=1)
+    s = summary(proj)
+    assert [r["rung"] for r in s["rungs"]][:3] == ["first_boot", "long", "relift-long"]
+    assert s["verdict"] == "running" and s["best_rung"] == "relift-long"
+    assert code == 0
+    seeds = json.loads((proj / "config" / "seed_functions.json").read_text())
+    assert seeds
+
+
+def test_e2e_guest_lock_locked_by_a_rung_relifts_with_back_edge_yield(sdk, monkeypatch):
+    runs = [{"froze": True}, {"froze": True, "lock": ["RECOMP_GUEST_LOCK=1"]}, {}]
+    code, st, proj = go(sdk, monkeypatch, runs)
+    assert code == 0
+    assert "--back-edge-yield" not in st["lifts"][0]
+    assert "--back-edge-yield" in st["lifts"][-1]
+    assert summary(proj)["best_rung"] == "relift-long"
+
+
+def test_e2e_rerun_reuses_the_project_and_fresh_rebuilds_it(sdk, monkeypatch):
+    go(sdk, monkeypatch, [{"lock": ["RECOMP_PB_EXEC=1"]}])
+    code, st, proj = go(sdk, monkeypatch, [{}])
+    assert summary(proj)["switches"]["RECOMP_PB_EXEC"] == "1"     # carried on
+    code, st, proj = go(sdk, monkeypatch, [{}], "--fresh")
+    assert "RECOMP_PB_EXEC" not in summary(proj)["switches"]
+
+
+def test_e2e_fresh_refuses_a_project_it_did_not_make(sdk, monkeypatch, tmp_path):
+    mine = tmp_path / "hand-made"
+    (mine / "src").mkdir(parents=True)
+    (mine / "CMakeLists.txt").write_text("x")
+    (mine / "src" / "main.c").write_text("x")
+    code, st, proj = go(sdk, monkeypatch, [{}], "--project", str(mine), "--fresh")
+    assert code == 2 and mine.exists()
+    # reused without --fresh, but never marked as auto_recomp's own
+    code, st, proj = go(sdk, monkeypatch, [{}], "--project", str(mine))
+    assert code == 0 and not (mine / "auto_recomp" / MARK).exists()
+
+
+def test_e2e_setup_check_fail_stops_before_anything(sdk, monkeypatch):
+    monkeypatch.setenv("FAKE_SETUP_FAIL", "1")
+    code, st, proj = go(sdk, monkeypatch, [{}])
+    assert code == 2 and not proj.exists()
+    assert not os.path.exists(os.path.join(sdk["root"], ar.LOCK))
+
+
+def test_e2e_lock_stops_a_second_run(sdk, monkeypatch):
+    open(os.path.join(sdk["root"], ar.LOCK), "w").close()
+    code, st, proj = go(sdk, monkeypatch, [{}])
+    assert code == 2 and st.get("probe_calls", 0) == 0
+
+
+def git(repo, *a):
+    return subprocess.run(["git", "-C", str(repo)] + list(a), check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def make_repo(path, files):
+    path.mkdir(parents=True)
+    git(path, "init", "-q", "-b", "main")
+    git(path, "config", "user.email", "t@t")
+    git(path, "config", "user.name", "t")
+    for k, v in files.items():
+        (path / k).write_text(v)
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "init")
+
+
+def test_e2e_export_commits_on_a_branch_and_leaves_the_checkout_alone(sdk, monkeypatch, tmp_path):
+    repo = tmp_path / "game-repo"
+    make_repo(repo, {"recomp.env": "RECOMP_HAND=1\n", "README.md": "x\n"})
+    (repo / "recomp.env").write_text("RECOMP_HAND=2  # uncommitted work\n")
+    code, st, proj = go(sdk, monkeypatch, [{"lock": ["RECOMP_PB_EXEC=1"]}], "--repo", str(repo))
+    assert code == 0
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert (repo / "recomp.env").read_text() == "RECOMP_HAND=2  # uncommitted work\n"
+    branches = git(repo, "branch", "--list", "auto-recomp/*").split()
+    assert len(branches) == 1
+    b = branches[0]
+    names = git(repo, "show", "--name-only", "--format=", b).split()
+    assert sorted(names) == ["auto_recomp/best_frame.png", "auto_recomp/report.md",
+                             "auto_recomp/summary.json", "recomp.env"]
+    assert "RECOMP_PB_EXEC=1" in git(repo, "show", b + ":recomp.env")
+    assert git(repo, "log", "-1", "--format=%s", b).startswith("auto_recomp: Some Game")
+    assert git(repo, "worktree", "list").count("\n") == 0       # worktree gone
+    # a second export the same minute gets its own branch
+    go(sdk, monkeypatch, [{}], "--repo", str(repo))
+    assert len(git(repo, "branch", "--list", "auto-recomp/*").split()) == 2
+
+
+def test_e2e_export_into_a_plain_folder_backs_up(sdk, monkeypatch, tmp_path):
+    repo = tmp_path / "plain"
+    repo.mkdir()
+    (repo / "recomp.env").write_text("RECOMP_HAND=1\n")
+    code, st, proj = go(sdk, monkeypatch, [{}], "--repo", str(repo))
+    assert code == 0
+    baks = [p for p in os.listdir(repo) if p.startswith("recomp.env.bak-")]
+    assert len(baks) == 1 and (repo / baks[0]).read_text() == "RECOMP_HAND=1\n"
+    assert (repo / "auto_recomp" / "report.md").exists()
+
+
+def test_e2e_export_into_the_project_when_it_is_a_git_repo(sdk, monkeypatch, tmp_path):
+    # first run makes the project; make it a repo (as new_game --fork does), rerun
+    code, st, proj = go(sdk, monkeypatch, [{}])
+    git(proj, "init", "-q", "-b", "main")
+    git(proj, "config", "user.email", "t@t")
+    git(proj, "config", "user.name", "t")
+    git(proj, "add", "CMakeLists.txt")
+    git(proj, "commit", "-q", "-m", "init")
+    code, st, proj = go(sdk, monkeypatch, [{"lock": ["RECOMP_VBLANK=1"]}])
+    b = git(proj, "branch", "--list", "auto-recomp/*").split()[0]
+    assert "RECOMP_VBLANK=1" in git(proj, "show", b + ":recomp.env")
+    assert git(proj, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+def test_e2e_export_push(sdk, monkeypatch, tmp_path):
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    repo = tmp_path / "game-repo"
+    make_repo(repo, {"README.md": "x\n"})
+    git(repo, "remote", "add", "origin", str(origin))
+    code, st, proj = go(sdk, monkeypatch, [{}], "--repo", str(repo), "--push")
+    assert git(origin, "branch", "--list", "auto-recomp/*")
+
+
+def test_e2e_export_needs_no_git_identity(sdk, monkeypatch, tmp_path):
+    repo = tmp_path / "anon"
+    make_repo(repo, {"README.md": "x\n"})
+    git(repo, "config", "--unset", "user.email")
+    git(repo, "config", "--unset", "user.name")
+    monkeypatch.setenv("HOME", str(tmp_path))          # no global identity either
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    code, st, proj = go(sdk, monkeypatch, [{}], "--repo", str(repo))
+    b = git(repo, "branch", "--list", "auto-recomp/*").split()[0]
+    assert git(repo, "log", "-1", "--format=%an", b) == "auto_recomp"
+
+
+def test_e2e_failed_commit_leaves_no_branch(sdk, monkeypatch, tmp_path):
+    repo = tmp_path / "hooked"
+    make_repo(repo, {"README.md": "x\n"})
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    code, st, proj = go(sdk, monkeypatch, [{}], "--repo", str(repo))
+    assert git(repo, "branch", "--list", "auto-recomp/*") == ""
+    assert "export: commit failed" in (proj / "auto_recomp" / "auto_recomp.log").read_text()
+
+
+def test_e2e_goal_play_climbs_past_running_until_the_presses_load_files(sdk, monkeypatch):
+    runs = [{"presses": True, "new_files": 1}, {"presses": True, "new_files": 0},
+            {"presses": True, "new_files": 6, "kept_log": "late_3.log"}]
+    code, st, proj = go(sdk, monkeypatch, runs, "--goal", "play")
+    assert code == 0
+    s = summary(proj)
+    assert [r["verdict"] for r in s["rungs"]] == ["running", "running", "responds"]
+    assert (s["verdict"], s["best_rung"], s["input"]) == ("responds", "slow-loader", [1, 6])
+    rep = (proj / "auto_recomp" / "report.md").read_text()
+    assert "| slow-loader | responds | 0 | 1 | 6 |" in rep
+
+
+def test_e2e_goal_title_stops_at_running_and_still_reports_presses(sdk, monkeypatch):
+    code, st, proj = go(sdk, monkeypatch, [{"presses": True, "new_files": 1}])
+    assert code == 0 and st["probe_calls"] == 1
+    assert summary(proj)["input"] == [1, 1]
+
+
+def test_e2e_goal_play_not_reached_exits_3(sdk, monkeypatch):
+    code, st, proj = go(sdk, monkeypatch, [{"presses": True}], "--goal", "play")
+    assert code == 3 and st["probe_calls"] == 3
+    assert summary(proj)["verdict"] == "running"
+
+
+def test_e2e_relift_reads_its_own_rounds_not_ones_left_from_before(sdk, monkeypatch):
+    # first_boot goes 3 rounds (two of them find a seed); the ladder locks
+    # the guest lock, so a re-lift runs rounds 1-2 again and stops at round 1:
+    # round 2 and 3 on disk are the old ones and must not be read.
+    runs = [{"froze": True, "icall": True}, {"froze": True, "icall": True},
+            {"crash": True, "alive": 5},
+            {"froze": True, "lock": ["RECOMP_GUEST_LOCK=1"]}, {}]
+    code, st, proj = go(sdk, monkeypatch, runs, seed_adds=2)
+    s = summary(proj)
+    assert [r["rung"] for r in s["rungs"]][:3] == ["first_boot", "long", "relift-long"]
+    assert s["rungs"][0]["verdict"] == "crash"
+    assert (s["verdict"], s["best_rung"]) == ("running", "relift-long")
+    assert (proj / "first_boot" / "round3").exists()       # the stale round is there
+
+
+def test_e2e_best_frame_survives_a_relift_that_overwrites_its_round(sdk, monkeypatch):
+    runs = [{"froze": True}, {"lit": 0, "lock": ["RECOMP_GUEST_LOCK=1"]},
+            {"crash": True, "alive": 3, "frame": False}, {"lit": 0}]
+    code, st, proj = go(sdk, monkeypatch, runs)
+    s = summary(proj)
+    assert (s["verdict"], s["best_rung"]) == ("froze", "first_boot")
+    assert s["best_frame"].endswith(os.path.join("frames", "first_boot.bmp"))
+    assert os.path.isfile(s["best_frame"])
+    assert (proj / "auto_recomp" / "best_frame.png").exists()
+
+
+def test_e2e_max_hours_stops_the_ladder(sdk, monkeypatch):
+    code, st, proj = go(sdk, monkeypatch, [{"froze": True}], "--max-hours", "0.0000001")
+    assert code == 3 and st["probe_calls"] == 1
+
+
+def test_e2e_exports_slow_chunks(sdk, monkeypatch, tmp_path):
+    repo = tmp_path / "r"
+    make_repo(repo, {"README.md": "x\n"})
+    go(sdk, monkeypatch, [{}])                                 # make the project
+    (sdk["tmp"] / "work" / "some-game" / "slow_chunks.txt").write_text("recomp_0012.c\n")
+    code, st, proj = go(sdk, monkeypatch, [{}], "--repo", str(repo))
+    b = git(repo, "branch", "--list", "auto-recomp/*").split()[0]
+    assert "recomp_0012.c" in git(repo, "show", b + ":slow_chunks.txt")
