@@ -279,11 +279,13 @@ print("copied templates/new-game to %s" % d)
 '''
 
 FAKE_BUILD_WATCH = FAKE_TOOL + r'''
+import shutil
 p, st = plan()
 if not st.get("no_exe"):
     d = os.path.join(sys.argv[1], "build", "Release")
     os.makedirs(d, exist_ok=True)
-    open(os.path.join(d, "game.exe"), "w").close()
+    shutil.copy2(os.environ["FAKE_GAME_SRC"], os.path.join(d, "game.exe"))
+    open(os.path.join(d, "game.pdb"), "w").write("pdb")
 st["builds"] = st.get("builds", 0) + 1
 json.dump(st, open(p, "w"))
 '''
@@ -308,6 +310,65 @@ json.dump(new, open(seeds, "w"))
 print("seeds: %d (+%d) -> %s" % (len(new), added, seeds))
 '''
 
+# The "exe" first_boot builds: a script that acts like a game run for the look
+# run, from the plan's "looks" (one per run): [ENV], [GPU] reports with a frame
+# each (RECOMP_FB_DUMP), the test pad's first press and the files it opens.
+FAKE_GAME = r'''
+import json, os, struct, sys, time
+p = os.environ["FAKE_PLAN"]
+st = json.load(open(p))
+i = st.get("look_calls", 0)
+st["look_calls"] = i + 1
+looks = st.get("looks") or [{}]
+L = looks[min(i, len(looks) - 1)]
+st.setdefault("look_env", []).append({k: v for k, v in os.environ.items() if k.startswith("RECOMP_")})
+st.setdefault("look_cwd", []).append(os.getcwd())
+json.dump(st, open(p, "w"))
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+envf = os.path.join(here, "recomp.env")
+if not L.get("no_env") and os.path.exists(envf):
+    print("[ENV] switches from %s" % envf)
+prefix = os.environ.get("RECOMP_FB_DUMP")
+pad = os.environ.get("RECOMP_PAD_SCRIPT", "")
+frames, press_at = L.get("frames", 5), L.get("press_at", 2)
+answer = L.get("answers")          # the pad file names that get an answer (None: any)
+presses = L.get("presses") and pad and (answer is None or any(a in pad for a in answer))
+
+def frame(n, grey):
+    w, h = 8, 8
+    data = bytes([grey, grey, grey]) * w * h
+    with open("%s%05d.bmp" % (prefix, n), "wb") as f:
+        f.write(struct.pack("<2sIHHI", b"BM", 54 + len(data), 0, 0, 54)
+                + struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(data), 0, 0, 0, 0) + data)
+
+flips, pressed = 0, False
+for n in range(frames):
+    if pad and n == press_at:
+        print("  PAD: t=45000 ms step 0 (digital 0x10 analog 0x00)")
+        pressed = True
+        if presses:
+            for k in range(L.get("new_files", 4)):
+                print("  [FILE] d:\\menu%d.bin (disp 1 opts 0x60 from 0x00012345) -> 0x00000000" % k)
+    if not (L.get("froze") and n >= frames - 2):
+        flips += 100
+    print("[GPU] 60.00 fps (%d flips); longest frame 20 ms" % flips)
+    if L.get("black"):
+        grey = 0
+    elif L.get("still"):
+        grey = 200 if (pressed and presses and L.get("change", True)) else 100
+    else:
+        grey = 40 + 40 * n % 200
+    if prefix:
+        frame(n, grey)
+sys.stdout.flush()
+if L.get("crash"):
+    sys.exit(3)
+if L.get("exit"):
+    print("[EXIT] HalReturnToFirmware 2")
+    sys.stdout.flush()
+time.sleep(60)
+'''
+
 FAKE_ANALYSIS = r'''
 import json, sys
 a = sys.argv[1:]
@@ -330,8 +391,17 @@ def module(root, name, body):
         f.write(body)
 
 
+@pytest.fixture(autouse=True)
+def quiet_pc(monkeypatch):
+    """No other builds or games on the test machine, and no real waits."""
+    monkeypatch.setattr(ar, "PROCESS_LIST", lambda: [])
+    monkeypatch.setattr(ar, "SLEEP", lambda s: None)
+
+
 @pytest.fixture
 def sdk(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("the fake SDK's cmake and game are POSIX scripts; the PC run covers Windows")
     root = tmp_path / "sdk"
     (root / "tools").mkdir(parents=True)
     (root / "tools" / "__init__.py").write_text("")
@@ -351,7 +421,14 @@ def sdk(tmp_path, monkeypatch):
     cm.write_text("#!/bin/sh\nexit 0\n")
     cm.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    gsrc = tmp_path / "fake_game.py"
+    gsrc.write_text("#!%s -u\n" % sys.executable + FAKE_GAME)
+    gsrc.chmod(0o755)
+    monkeypatch.setenv("FAKE_GAME_SRC", str(gsrc))
     subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for a in (("config", "user.email", "t@t"), ("config", "user.name", "t"), ("add", "-A"),
+              ("commit", "-q", "-m", "sdk")):
+        subprocess.run(["git", "-C", str(root)] + list(a), check=True)
     game = tmp_path / "games" / "Some Game"
     game.mkdir(parents=True)
     (game / "default.xbe").write_bytes(b"XBEH")
@@ -359,11 +436,17 @@ def sdk(tmp_path, monkeypatch):
 
 
 def go(sdk, monkeypatch, runs, *extra, **plan):
+    """main() on the fake SDK. The package and look run are off unless
+    package=True; --look-secs is short."""
+    package = plan.pop("package", False)
     planf = sdk["tmp"] / "plan.json"
     planf.write_text(json.dumps(dict(plan, runs=runs)))
     monkeypatch.setenv("FAKE_PLAN", str(planf))
-    code = ar.main(["--sdk", sdk["root"], "--game-dir", sdk["game"], "--work",
-                    str(sdk["tmp"] / "work")] + list(extra))
+    args = ["--sdk", sdk["root"], "--game-dir", sdk["game"], "--work",
+            str(sdk["tmp"] / "work"), "--look-secs", "1.5"]
+    if not package:
+        args.append("--no-package")
+    code = ar.main(args + list(extra))
     return code, json.loads(planf.read_text()), sdk["tmp"] / "work" / "some-game"
 
 
@@ -480,7 +563,8 @@ def test_e2e_setup_check_fail_stops_before_anything(sdk, monkeypatch):
 
 
 def test_e2e_lock_stops_a_second_run(sdk, monkeypatch):
-    open(os.path.join(sdk["root"], ar.LOCK), "w").close()
+    with open(os.path.join(sdk["root"], ar.LOCK), "w") as f:
+        f.write("%d 2026-12-20T18:00\n" % os.getppid())       # a live process
     code, st, proj = go(sdk, monkeypatch, [{}])
     assert code == 2 and st.get("probe_calls", 0) == 0
 
@@ -542,7 +626,7 @@ def test_e2e_export_into_the_project_when_it_is_a_git_repo(sdk, monkeypatch, tmp
     git(proj, "config", "user.name", "t")
     git(proj, "add", "CMakeLists.txt")
     git(proj, "commit", "-q", "-m", "init")
-    code, st, proj = go(sdk, monkeypatch, [{"lock": ["RECOMP_VBLANK=1"]}])
+    code, st, proj = go(sdk, monkeypatch, [{"lock": ["RECOMP_VBLANK=1"]}], "--restart")
     b = git(proj, "branch", "--list", "auto-recomp/*").split()[0]
     assert "RECOMP_VBLANK=1" in git(proj, "show", b + ":recomp.env")
     assert git(proj, "rev-parse", "--abbrev-ref", "HEAD") == "main"
@@ -631,9 +715,11 @@ def test_e2e_best_frame_survives_a_relift_that_overwrites_its_round(sdk, monkeyp
     assert (proj / "auto_recomp" / "best_frame.png").exists()
 
 
-def test_e2e_max_hours_stops_the_ladder(sdk, monkeypatch):
+def test_e2e_max_hours_stops_a_running_rung_and_the_ladder(sdk, monkeypatch):
     code, st, proj = go(sdk, monkeypatch, [{"froze": True}], "--max-hours", "0.0000001")
-    assert code == 3 and st["probe_calls"] == 1
+    s = summary(proj)
+    assert code == 3 and st.get("probe_calls", 0) == 0
+    assert [(r["rung"], r["exit"]) for r in s["rungs"]] == [("first_boot", ar.TIMED_OUT)]
 
 
 def test_e2e_exports_slow_chunks(sdk, monkeypatch, tmp_path):

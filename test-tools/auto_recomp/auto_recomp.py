@@ -1,4 +1,4 @@
-"""auto_recomp: one game folder in, a locked recomp.env and a report out. No AI.
+"""auto_recomp: one game folder in, a playable build and a report out. No AI.
 
 TEST TOOL. Not part of the SDK and not for upstream.
 
@@ -7,58 +7,76 @@ It only drives the SDK's own tools, in the order a person would:
   0. tools.setup_check  is this PC ready (cmake, compiler, Python modules,
                         the XBE readable)? Stops here if not.
   1. tools.new_game     fresh project from templates/new-game (every switch
-                        off but the window). An existing project is reused,
-                        so a second run picks up where the first stopped.
-  2. seed               a generic test pad (Start, then A, every 4 s from 45 s
-                        on), so the probe's long runs can get past a "press
-                        Start" screen and its late pass tries RECOMP_USB
+                        off but the window). An existing project is reused.
+  2. test pad           a generic pad script (Start, then A, every 4 s from
+                        45 s on), so the probe's long runs can get past a
+                        "press Start" screen and its late pass tries RECOMP_USB
   3. tools.first_boot   lift, build, tools.env_probe --lock, seed_from_log,
                         round after round
-  4. spin               when the last run did not end on a lit, moving screen:
-                        tools.env_probe again on the built exe, up a ladder of
-                        longer runs, more passes and more branches. After a
-                        rung, functions its runs found missing are seeded, and
-                        a seed or a newly locked RECOMP_GUEST_LOCK (the lift
-                        changes with it) sends it back to first_boot to
-                        re-lift before the next rung.
-  5. export             recomp.env, config/seed_functions.json, slow_chunks.txt
-                        (chunks build_watch builds at /Od), the best frame
-                        and a report, committed on a new auto-recomp/<date>
-                        branch of the game repo (never main; the repo's own
-                        checkout is not touched: a git worktree does it).
-                        --push pushes that branch.
+  4. spin               when the goal is not reached: tools.env_probe again on
+                        the built exe, up a ladder of longer runs, more passes
+                        and more branches. After a rung, functions its runs
+                        found missing are seeded, and a seed or a newly locked
+                        RECOMP_GUEST_LOCK (the lift changes with it) sends it
+                        back to first_boot to re-lift before the next rung.
+  5. package            dist/<game>/: the exe (and its .pdb and any .dll),
+                        recomp.env, host.env (this PC's own settings: the
+                        controller profile, audio buffers), play.bat and a
+                        README, zipped. Never any of the game's own files:
+                        play.bat asks the player for their own copy.
+  6. look               the packaged exe runs once from dist/, as a player
+                        would start it, with a frame saved at every [GPU]
+                        report (10 s). The frames say black, still or moving,
+                        and whether the picture changed after the first press
+                        (a menu answering). It also proves the package starts
+                        and reads its own recomp.env.
+  7. pad ladder         --goal play only: when the presses got no response,
+                        other generic pads (A alone, Start held, B then A,
+                        down then A) get a look run each.
+  8. export             recomp.env, config/seed_functions.json, slow_chunks.txt
+                        (chunks build_watch builds at /Od), the pad that worked
+                        (config/test_pad.txt), the best frame and a report,
+                        committed on a new auto-recomp/<date> branch of the
+                        game repo (never main; the repo's own checkout is not
+                        touched: a git worktree does it). --push pushes it.
 
-The verdict comes from the probe's numbers, not from a look at the picture:
-  running   the last full run lived to its end, did not crash or freeze,
-            and its last frame is lit
-  froze     it drew, then its frames stopped
-  black     it lived, but its last frame is black or nothing was drawn
-  exited    the title quit or rebooted early ([EXIT] line)
-  crash     the last run crashed
-  no-run    the probe never ran the game
-  no-build  no exe came out of the build
+Verdicts, from the runs' numbers (best first):
   responds  running, and after the test pad's first press the title opened
             files it had not opened before (at least RESPONDS_FILES): the
             presses took it somewhere, a menu, a garage, a level
-"running" means a screen that keeps drawing: a title screen, an attract loop
-or a menu. Only a look at best_frame.png says which, and only playing says
-"playable". --goal title (default) stops at running; --goal play climbs the
-ladder until the presses get a response.
+  running   the run lived to its end, did not crash or freeze, and its last
+            frame is lit
+  froze     it drew, then its frames stopped
+  black     it lived, but its last frame is black or nothing was drawn
+  exited    the title quit or rebooted early ([EXIT] line)
+  crash     the run crashed
+  no-run    the game never ran
+  no-build  no exe came out of the build
+"running" is a screen that keeps drawing: a title screen, an attract loop or a
+menu. The look run's frames and best_frame.png say which; only playing says
+"playable". --goal title (default) stops climbing at running; --goal play
+climbs until the presses get a response.
+
+A run that stops (Ctrl+C, a crash, a reboot) resumes at the next run from the
+last finished rung (--restart starts the rungs over; a new SDK commit or XBE
+starts over by itself). Before every step that builds or runs a game it waits
+while another probe, build or game runs anywhere on the PC (--no-wait to skip):
+two at once skew both sets of numbers.
 
 Run it from anywhere (Windows: py -3, Linux: python3):
 
     py -3 auto_recomp.py --game-dir "D:/games/My Game"
     py -3 auto_recomp.py --game-dir "D:/games/My Game" --repo "D:/repos/my-game-recomp"
     py -3 auto_recomp.py --game-dir "D:/games"      (a folder of games: pick one)
+    py -3 auto_recomp.py --game-dir "D:/games" --all   (test aid: each in turn)
     py -3 auto_recomp.py                            (asks)
 
-One game per run, one run at a time per SDK checkout: the SDK's analysis tools
-write into its own tools/*/output folders, so a lock file there stops a second
-run. RECOMP_* variables in the shell are not passed to the game (they would
-skew every probe run without showing in recomp.env); --run-env KEY=VALUE
-passes one on purpose (a host-side switch such as RECOMP_HID), never locked.
+RECOMP_* variables in the shell are not passed to the game (they would skew
+every probe run without showing in recomp.env); --run-env KEY=VALUE passes one
+on purpose (a host-side switch), never locked, and it goes into host.env.
 
-Exit code: 0 goal reached, 3 not reached, 2 bad input or PC not ready.
+Exit code: 0 goal reached (and the package checked out, when made), 3 not,
+2 bad input or PC not ready, 130 stopped with Ctrl+C.
 """
 
 from __future__ import annotations
@@ -66,15 +84,18 @@ from __future__ import annotations
 import argparse
 import datetime
 import glob
+import hashlib
 import json
 import os
 import random
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -88,22 +109,50 @@ LADDER = [
 ]
 RELIFTS = 2           # most trips back to first_boot from the ladder
 
+# Generic test pads: (name, what it does, [(button, hold ms)] pressed in turn).
+# Times count from the title's first pad read; nothing here names a game.
+PADS = [
+    ("start-a", "Start, then A", [("start", 150), ("a", 150)]),
+    ("a", "A alone", [("a", 150)]),
+    ("start-hold", "Start held 1 s, then A", [("start", 1000), ("a", 150)]),
+    ("b-a", "B, then A (backs out of a movie or a disclaimer)", [("b", 150), ("a", 150)]),
+    ("down-a", "Down, then A (the next menu item)", [("down", 150), ("a", 150)]),
+]
+PAD_START, PAD_EVERY = 45, 4      # first press at 45 s, one every 4 s
+
 EXPORT_DIR = "auto_recomp"
 MARKER = ".made_by_auto_recomp"
 LOCK = ".auto_recomp.lock"
+TIMED_OUT = 124
 
 _METRICS = re.compile(r"alive (\d+) files (\d+) lit (\d+) flips (\d+) threads (\d+)"
                       r"( CRASH)?( FROZE)?( \(exit: [^)]*\))?")
 _ENV_LINE = re.compile(r"^\s*(RECOMP_[A-Za-z0-9_]+)\s*=\s*(\S.*?)\s*$")
 _FINAL = re.compile(r"^final run, ([0-9.]+)s:")
+_PAD_STEP = re.compile(r"PAD: t=\d+ ms step \d+")
+_FILE_OK = re.compile(r"\[FILE\] (.+?) \(disp \d+ opts .*?-> 0x00000000\s*$", re.M)
+_KEPT_LOG = re.compile(r"^The kept set's own run: ([^,]+),")
+_FLIPS = re.compile(r"\[GPU\] [\d.]+ fps \((\d+) flips\)")
+_FPS = re.compile(r"\[GPU\] ([\d.]+) fps \(\d+ flips\)")
+_THREAD = re.compile(r"PsCreateSystemThreadEx #(\d+)")
+_EXIT = re.compile(r"\[EXIT\] (.+?)\s*$|\*\*\* (KeBugCheck(?:Ex)?: code=0x[0-9A-Fa-f]+)", re.M)
+_ENV_FROM = re.compile(r"\[ENV\] switches from (.+?)\s*$", re.M)
+_STOP_HINT = re.compile(r"\[(WAIT|D3D|CRASH|EXIT|ICALL|UNIMPL|WATCHDOG)\]|KeBugCheck|"
+                        r"FAILED|unimplemented", re.I)
+_END = (b"[EXIT]", b"KeBugCheck")
 
 VERDICTS = ("no-build", "no-run", "crash", "exited", "black", "froze", "running", "responds")
 GOALS = {"title": "running", "play": "responds"}
 RESPONDS_FILES = 3    # new files after the first press for "responds" (noise: 1-2)
-_PAD_STEP = re.compile(r"PAD: t=\d+ ms step \d+")
-_FILE_OK = re.compile(r"\[FILE\] (.+?) \(disp \d+ opts .*?-> 0x00000000\s*$", re.M)
-_KEPT_LOG = re.compile(r"^The kept set's own run: ([^,]+),")
 RANK = {v: i for i, v in enumerate(VERDICTS)}
+
+STILL = 3.0           # mean change of a 32x18 grey grid (0-255) under this: still
+CHANGED = 12.0        # over this between the frames around a press: it changed
+
+# Busy check: another first boot, probe, build or game on this PC.
+_BUSY = re.compile(r"tools[.\\/]+(first_boot|env_probe|build_watch)\b|auto_recomp\.py|"
+                   r"[\\/]cl\.exe\b|[\\/]build(?:_dev)?[\\/](?:Release[\\/])?[^\\/\"]+\.exe\b",
+                   re.I)
 
 
 # ---------------------------------------------------------------- reading
@@ -116,7 +165,7 @@ def slug_of(name):
 def last_metrics(probe_text):
     """The numbers of the last run env_probe reported for a whole set of
     switches (the final run, or the kept set's own run after the late or the
-    speed pass), with the run's length: a dict, or None when there is none."""
+    speed pass), with the run's length and log: a dict, or None."""
     found, length = None, None
     for line in probe_text.splitlines():
         k = _KEPT_LOG.match(line)
@@ -164,9 +213,29 @@ def input_response(log_text):
     return steps, len(after - before)
 
 
+def measure_log(log_text, alive, secs, code, lit):
+    """last_metrics()'s numbers for a run this tool ran itself (the look run),
+    the way env_probe reads its own runs."""
+    flips = [int(n) for n in _FLIPS.findall(log_text)]
+    rates = [float(f) for f in _FPS.findall(log_text)]
+    ex = (_EXIT.findall(log_text) or [("", "")])[-1]
+    return {
+        "alive": int(alive), "secs": float(secs), "lit": int(lit),
+        "files": len(set(_FILE_OK.findall(log_text))),
+        "flips": max(flips, default=0),
+        "threads": max((int(n) for n in _THREAD.findall(log_text)), default=0),
+        "crashed": ((code not in (None, 0) and not ex[0]) or "[CRASH]" in log_text
+                    or "KeBugCheck" in log_text),
+        "froze": len(flips) >= 2 and flips[-1] == flips[-2] > 2,
+        "exit": "".join(ex),
+        "fps": rates[len(rates) * 3 // 4] if rates else None,
+        "log": "look.log",
+    }
+
+
 def verdict(m, response=None):
-    """One word for how far the run in last_metrics() got (see the top);
-    response is input_response() of its log."""
+    """One word for how far a run got (see the top); response is
+    input_response() of its log."""
     if not m:
         return "no-run"
     if m["crashed"]:
@@ -180,6 +249,12 @@ def verdict(m, response=None):
     if response and response[1] >= RESPONDS_FILES:
         return "responds"
     return "running"
+
+
+def stop_hints(log_text, n=20):
+    """The last lines of a log that say where a title waits or fails."""
+    lines = [ln.rstrip() for ln in log_text.splitlines() if _STOP_HINT.search(ln)]
+    return lines[-n:]
 
 
 def env_switches(path):
@@ -199,22 +274,28 @@ def guest_lock_on(switches):
     return switches.get("RECOMP_GUEST_LOCK", "").startswith("1")
 
 
-def pad_seed(final_secs, start=45, every=4):
-    """A generic test pad: Start, then A, in turn, every `every` seconds from
-    `start` s after the title's first pad read until the end of the longest
-    run. Gets past a "press Start" screen and on through the first menu
-    picks; it names no game. One entry per line (RECOMP_PAD_SCRIPT=@file);
-    the runtime holds 256 entries."""
+def pad_script(name, until, start=PAD_START, every=PAD_EVERY):
+    """A generic test pad (PADS) as RECOMP_PAD_SCRIPT lines: its presses in
+    turn, every `every` s from `start` s after the title's first pad read,
+    until `until` s. The runtime holds 256 entries."""
+    steps = next(p[2] for p in PADS if p[0] == name)
     out, t, i = [], start, 0
-    while t <= final_secs and len(out) < 250:
-        out.append("%d:%s" % (t * 1000, "start" if i % 2 == 0 else "a"))
+    while t <= until and len(out) < 250:
+        button, hold = steps[i % len(steps)]
+        out.append("%d:%s" % (t * 1000, button) + (":%d" % hold if hold != 150 else ""))
         t += every
         i += 1
     return "\n".join(out) + "\n"
 
 
-def longest_run(first_final):
-    return max([first_final] + [float(r[1][r[1].index("--final-secs") + 1]) for r in LADDER])
+def pad_seed(final_secs, start=PAD_START, every=PAD_EVERY):
+    """The default test pad: Start, then A (PADS[0])."""
+    return pad_script("start-a", final_secs, start, every)
+
+
+def longest_run(first_final, look_secs=0):
+    return max([first_final, look_secs]
+               + [float(r[1][r[1].index("--final-secs") + 1]) for r in LADDER])
 
 
 def run_env(base, sdk, extra):
@@ -245,31 +326,53 @@ def games_in(folder):
     return out
 
 
-def bmp_to_png(bmp, png):
-    """An uncompressed 24/32-bit BMP as a PNG, standard library only. False
-    when it can't read it."""
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- pictures
+
+def read_bmp(path):
+    """(width, height, rows top first as bytes of B,G,R[,X], bytes a pixel)
+    of an uncompressed 24/32-bit BMP, or None."""
     try:
-        with open(bmp, "rb") as f:
+        with open(path, "rb") as f:
             d = f.read()
         if d[:2] != b"BM":
-            return False
+            return None
         off = struct.unpack_from("<I", d, 10)[0]
         w = struct.unpack_from("<i", d, 18)[0]
         hh = struct.unpack_from("<i", d, 22)[0]
         bpp = struct.unpack_from("<H", d, 28)[0]
         comp = struct.unpack_from("<I", d, 30)[0]
-    except (OSError, struct.error):
-        return False
+    except (OSError, TypeError, struct.error):
+        return None
     h = abs(hh)
     if bpp not in (24, 32) or comp not in (0, 3) or w <= 0 or h <= 0:
-        return False
+        return None
     bpx, row = bpp // 8, (w * (bpp // 8) + 3) & ~3
     if off + row * (h - 1) + w * bpx > len(d):
-        return False
-    raw = bytearray()
+        return None
+    rows = []
     for y in range(h):
         src = (h - 1 - y) if hh > 0 else y          # positive height: bottom-up
-        line = d[off + src * row: off + src * row + w * bpx]
+        rows.append(d[off + src * row: off + src * row + w * bpx])
+    return w, h, rows, bpx
+
+
+def bmp_to_png(bmp, png):
+    """An uncompressed 24/32-bit BMP as a PNG, standard library only. False
+    when it can't read it."""
+    b = read_bmp(bmp)
+    if not b:
+        return False
+    w, h, rows, bpx = b
+    raw = bytearray()
+    for line in rows:
         raw.append(0)
         rgb = bytearray(w * 3)
         rgb[0::3] = line[2::bpx]
@@ -289,7 +392,62 @@ def bmp_to_png(bmp, png):
     return True
 
 
-# ---------------------------------------------------------------- running
+def signature(path, gw=32, gh=18):
+    """(percent lit, gw x gh grey grid) of a BMP, or None."""
+    b = read_bmp(path)
+    if not b:
+        return None
+    w, h, rows, bpx = b
+    grid, lit, seen = [], 0, 0
+    for gy in range(gh):
+        line = rows[min(h - 1, (2 * gy + 1) * h // (2 * gh))]
+        for gx in range(gw):
+            i = min(w - 1, (2 * gx + 1) * w // (2 * gw)) * bpx
+            bl, g, r = line[i], line[i + 1], line[i + 2]
+            grid.append((r * 299 + g * 587 + bl * 114) // 1000)
+            seen += 1
+            lit += r > 16 or g > 16 or bl > 16
+    return 100 * lit // seen, grid
+
+
+def sig_diff(a, b):
+    """Mean change between two signature() grids, 0-255."""
+    if not a or not b or len(a[1]) != len(b[1]):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(a[1], b[1])) / len(a[1])
+
+
+def picture(frames, log_text):
+    """What a run's frames (one per [GPU] report, in order) show:
+    {"frames", "kind": none/black/still/moving, "lit", "press_frame",
+     "press_change": True/False/None}. press_change is True when the picture
+    was still before the test pad's first press and changed after it (a
+    menu answering), False when it did not change, None when there is no
+    telling (no press, too few frames, or it was moving anyway)."""
+    sigs = [s for s in (signature(f) for f in frames) if s]
+    out = {"frames": len(sigs), "kind": "none", "lit": 0, "press_frame": None,
+           "press_change": None}
+    if not sigs:
+        return out
+    out["lit"] = sigs[-1][0]
+    tail = [sig_diff(a, b) for a, b in zip(sigs[-4:], sigs[-3:])]
+    if sigs[-1][0] <= 5:
+        out["kind"] = "black"
+    elif tail and max(tail) >= STILL:
+        out["kind"] = "moving"
+    else:
+        out["kind"] = "still"
+    first = _PAD_STEP.search(log_text)
+    if first:
+        k = len(_FLIPS.findall(log_text[:first.start()]))   # frames before it
+        out["press_frame"] = k
+        if 2 <= k and k + 1 < len(sigs):
+            if sig_diff(sigs[k - 2], sigs[k - 1]) < STILL:
+                out["press_change"] = sig_diff(sigs[k - 1], sigs[k + 1]) > CHANGED
+    return out
+
+
+# ---------------------------------------------------------------- processes
 
 class Log:
     def __init__(self):
@@ -311,24 +469,220 @@ class Log:
             self.held.append(msg)
 
 
-def run(cmd, cwd, env, out_path, say):
-    """Run cmd, its output shown and appended to out_path. Exit code (127
-    when it could not start)."""
+def _popen_group():
+    """Popen arguments that put a child in its own group, so a time limit can
+    end it with everything it started."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def kill_tree(p):
+    if p.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+    else:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+    try:
+        p.wait(30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run(cmd, cwd, env, out_path, say, timeout=None):
+    """Run cmd, its output shown and appended to out_path. Exit code: 127
+    when it could not start, TIMED_OUT when timeout (s) ran out first (it
+    and everything it started are ended)."""
     say("$ " + " ".join('"%s"' % c if " " in c else c for c in cmd))
     with open(out_path, "a", encoding="utf-8") as fh:
         fh.write("\n$ %s\n" % " ".join(cmd))
         try:
             p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True,
-                                 encoding="utf-8", errors="replace")
+                                 encoding="utf-8", errors="replace", **_popen_group())
         except OSError as exc:
             say("could not start: %s" % exc)
             return 127
-        for line in p.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            fh.write(line)
-        return p.wait()
+
+        def pump():
+            for line in p.stdout:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                fh.write(line)
+
+        t = threading.Thread(target=pump, daemon=True)
+        t.start()
+        try:
+            code = p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(p)
+            t.join(30)
+            say("time limit reached after %d min: stopped" % (timeout // 60))
+            return TIMED_OUT
+        except BaseException:
+            kill_tree(p)            # Ctrl+C: take the game and the tools down too
+            raise
+        t.join(30)
+        return code
+
+
+def run_game(cmd, cwd, env, secs, log_path):
+    """Run a game exe up to secs, its output to log_path; stop at its first
+    [EXIT] or bug check line, as env_probe does. (seconds alive, exit code or
+    None when it was still running)."""
+    start = time.monotonic()
+    code = None
+    with open(log_path, "wb") as log, open(log_path, "rb") as tail:
+        try:
+            p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log,
+                                 stderr=subprocess.STDOUT, **_popen_group())
+        except OSError as exc:
+            log.write(("could not start: %s\n" % exc).encode())
+            return 0.0, 127
+        seen = b""
+        try:
+            while time.monotonic() - start < secs:
+                code = p.poll()
+                seen = seen[-16:] + tail.read()
+                if code is not None or any(m in seen for m in _END):
+                    break
+                time.sleep(0.1)
+        finally:
+            alive = time.monotonic() - start
+            if code is None:
+                kill_tree(p)
+    return min(alive, secs), code
+
+
+def pid_alive(pid):
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)     # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.GetLastError() == 5     # access denied: it exists
+        code = ctypes.c_ulong()
+        k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return code.value == 259                  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def take_lock(sdk, say=print):
+    """The SDK checkout's lock (its tools write into their own output
+    folders): the path, or None while a live run holds it. A lock whose run
+    is gone (killed, crashed, rebooted) is taken over."""
+    path = os.path.join(sdk, LOCK)
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                with open(path) as fh:
+                    pid = int(fh.read().split()[0])
+            except (OSError, ValueError, IndexError):
+                pid = -1
+            if pid != os.getpid() and pid_alive(pid):
+                return None
+            say("taking over a stale lock (its run, %d, is gone)" % pid)
+            try:
+                os.remove(path)
+            except OSError:
+                return None
+            continue
+        with os.fdopen(fd, "w") as fh:
+            fh.write("%d %s\n" % (os.getpid(), datetime.datetime.now().isoformat()))
+        return path
+    return None
+
+
+def processes():
+    """[(pid, parent pid, command line)] of every process; [] when it can't
+    tell."""
+    try:
+        if os.name == "nt":
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                 "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,"
+                 "CommandLine | ConvertTo-Json -Compress"],
+                capture_output=True, text=True, timeout=120).stdout
+            data = json.loads(out) if out.strip() else []
+            if isinstance(data, dict):
+                data = [data]
+            return [(int(d["ProcessId"]), int(d["ParentProcessId"] or 0),
+                     d.get("CommandLine") or "") for d in data]
+        out = subprocess.run(["ps", "-eo", "pid=,ppid=,args="], capture_output=True,
+                             text=True, timeout=60).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    procs = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            procs.append((int(parts[0]), int(parts[1]), parts[2] if len(parts) > 2 else ""))
+    return procs
+
+
+PROCESS_LIST = processes      # tests replace these two
+SLEEP = time.sleep
+
+
+def busy_others(procs, me):
+    """Command lines of processes building, probing or running a game that
+    are not this run, its launchers above it or anything it started."""
+    parent = {pid: ppid for pid, ppid, _ in procs}
+    mine = {me}
+    p = parent.get(me)
+    while p and p not in mine:            # the launcher (py.exe, a .bat) above us
+        mine.add(p)
+        p = parent.get(p)
+
+    def ours(pid):
+        seen = set()
+        while pid and pid not in seen:
+            if pid == me:
+                return True
+            seen.add(pid)
+            pid = parent.get(pid)
+        return False
+
+    return [cmd for pid, _, cmd in procs
+            if pid not in mine and not ours(pid) and _BUSY.search(cmd)]
+
+
+def wait_idle(say, what, poll=60, report_every=600):
+    """Wait while another build, probe or game runs on this PC. Seconds waited."""
+    waited, told = 0, -report_every
+    while True:
+        busy = busy_others(PROCESS_LIST(), os.getpid())
+        if not busy:
+            if waited:
+                say("the PC is free after %d min: %s" % (waited // 60, what))
+            return waited
+        if waited - told >= report_every:
+            told = waited
+            say("waiting before %s: %d other build/probe/game process(es) running, e.g. %s"
+                " (--no-wait to skip)" % (what, len(busy), busy[0][:160]))
+        SLEEP(poll)
+        waited += poll
+
+
+def find_exe(proj):
+    exe = (glob.glob(os.path.join(proj, "build", "Release", "*.exe"))
+           or glob.glob(os.path.join(proj, "build", "*.exe")))
+    return exe[0] if exe else None
 
 
 def read(path):
@@ -337,12 +691,6 @@ def read(path):
             return fh.read()
     except (OSError, TypeError):
         return ""
-
-
-def find_exe(proj):
-    exe = (glob.glob(os.path.join(proj, "build", "Release", "*.exe"))
-           or glob.glob(os.path.join(proj, "build", "*.exe")))
-    return exe[0] if exe else None
 
 
 def git(repo, *args, check=False):
@@ -362,26 +710,16 @@ def is_git_root(path):
             == os.path.normcase(os.path.realpath(path)))
 
 
-def take_lock(sdk):
-    path = os.path.join(sdk, LOCK)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        return None
-    with os.fdopen(fd, "w") as fh:
-        fh.write("%d %s\n" % (os.getpid(), datetime.datetime.now().isoformat()))
-    return path
+# ---------------------------------------------------------------- rungs
 
-
-# ---------------------------------------------------------------- one rung
-
-def first_boot_rung(py, sdk, proj, game_dir, xbe, rounds, final_secs, env, out, say):
-    """tools.first_boot; returns (exit code, metrics, frame, input response)
-    of its last round."""
+def first_boot_rung(py, sdk, proj, game_dir, xbe, rounds, final_secs, env, out, say,
+                    timeout=None):
+    """tools.first_boot; (exit code, metrics, frame, input response) of the
+    last round it ran."""
     before = len(read(out))
     code = run(py + ["tools.first_boot", proj, "--game-dir", game_dir, "--xbe", xbe,
                      "--rounds", str(rounds), "--final-secs", "%g" % final_secs],
-               sdk, env, out, say)
+               sdk, env, out, say, timeout)
     # The last round this call ran, from its own "round N" lines: an earlier
     # call may have left higher rounds on disk.
     ran = re.findall(r"^round (\d+)\s*$", read(out)[before:], re.M)
@@ -425,12 +763,157 @@ def seed_from_rung(py, sdk, proj, xbe, logs, env, out, say):
     return first_boot.new_seeds(read(out)[before:])
 
 
-# ---------------------------------------------------------------- export
+# ---------------------------------------------------------------- package
+
+PLAY_BAT = r"""@echo off
+rem Starts {exe} with your own copy of the game. Made by auto_recomp.
+setlocal EnableDelayedExpansion
+cd /d "%~dp0"
+if exist "game\default.xbe" goto run
+if exist "play.cfg" set /p RECOMP_GAME_DIR=<play.cfg
+if defined RECOMP_GAME_DIR if exist "!RECOMP_GAME_DIR!\default.xbe" goto run
+set "RECOMP_GAME_DIR="
+:ask
+set /p "RECOMP_GAME_DIR=Folder with your own copy of the game (holds default.xbe): "
+if not defined RECOMP_GAME_DIR goto ask
+set "RECOMP_GAME_DIR=!RECOMP_GAME_DIR:"=!"
+if not exist "!RECOMP_GAME_DIR!\default.xbe" (
+    echo No default.xbe in "!RECOMP_GAME_DIR!".
+    set "RECOMP_GAME_DIR="
+    goto ask
+)
+>play.cfg echo !RECOMP_GAME_DIR!
+:run
+rem This PC's own settings: host.env lines win over recomp.env.
+if exist "host.env" for /f "usebackq eol=# tokens=1,* delims==" %%A in ("host.env") do (
+    if not "%%B"=="" set "%%A=%%B"
+)
+"%~dp0{exe}" > play.log 2>&1
+if errorlevel 1 (
+    echo {exe} stopped with an error. play.log has what it printed.
+    pause
+)
+"""
+
+HOST_ENV = """# host.env: this PC's own settings, not the game's. play.bat sets them before
+# the game starts, and a line here wins over the same switch in recomp.env.
+# Full list: xboxrecomp docs/runtime/environment-variables.md
+
+# Controller: XInput pads work as they are. auto also finds other pads (the
+# Steam Controller 2026, ...) when XInput has none. Add generic for any USB
+# gamepad: RECOMP_HID=auto,generic. Empty = off.
+RECOMP_HID=auto
+
+# Audio crackles or drops out: more or larger device buffers (2-8, 128-4096).
+# RECOMP_AUDIO_BUF_COUNT=8
+# RECOMP_AUDIO_BUF_SAMPLES=1024
+"""
+
+README_TXT = """{name}: a static recompilation, made by auto_recomp on {when}.
+
+This folder has no game files. You need your own copy of the original game.
+
+1. Start play.bat.
+2. The first time, it asks for the folder that holds your game's
+   default.xbe (your own extracted copy). It remembers it in play.cfg.
+   Or put the game's files in a folder named "game" beside the .exe.
+3. Controller and audio settings for this PC: host.env.
+
+Files
+  {exe}   the game, recompiled
+  recomp.env  the switches this game needs (found by the probe; leave as is)
+  host.env    this PC's own settings
+  play.bat    starts the game with your copy and host.env
+  play.log    what the last run printed (made by play.bat)
+
+Probe result: {verdict}. SDK {sdk}.
+Never share the game's own files. Share this folder only without them.
+"""
+
+_GAME_FILES = re.compile(r"\.(xbe|iso|xiso|xmv|bik|sfd|wmv|xwb|xsb|xpr)$", re.I)
+
+
+def make_package(proj, exe, name, info, run_env_pairs, zip_it, say):
+    """dist/<slug>/ with the exe, its .pdb and .dll files, recomp.env,
+    host.env, play.bat and README.txt, and a zip of it. Never a game file.
+    {"dir", "zip", "files", "bytes"}."""
+    slug = slug_of(name)
+    dist = os.path.join(proj, "dist")
+    root = os.path.join(dist, slug)
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(root)
+    exe_name = os.path.basename(exe)
+    picks = [exe] + sorted(glob.glob(os.path.join(os.path.dirname(exe), "*.dll")))
+    pdb = os.path.splitext(exe)[0] + ".pdb"
+    if os.path.isfile(pdb):
+        picks.append(pdb)            # the fault handler names the function that crashed
+    for f in picks:
+        shutil.copy2(f, os.path.join(root, os.path.basename(f)))
+    shutil.copyfile(os.path.join(proj, "recomp.env"), os.path.join(root, "recomp.env"))
+    host = HOST_ENV
+    if run_env_pairs:
+        host += "\n# Passed to every probe run (--run-env):\n" + "\n".join(run_env_pairs) + "\n"
+    for fname, text in (("host.env", host), ("play.bat", PLAY_BAT.format(exe=exe_name)),
+                        ("README.txt", README_TXT.format(
+                            name=name, when=info["when"], exe=exe_name,
+                            verdict=info["verdict"], sdk=info["sdk_commit"]))):
+        with open(os.path.join(root, fname), "w", encoding="utf-8", newline="\r\n") as fh:
+            fh.write(text)
+    files = sorted(os.listdir(root))
+    bad = [f for f in files if _GAME_FILES.search(f) or f.lower() == "game"]
+    if bad:                                    # never: the copies above name none
+        shutil.rmtree(root)
+        raise RuntimeError("package would hold game files: %s" % ", ".join(bad))
+    size = sum(os.path.getsize(os.path.join(root, f)) for f in files)
+    zpath = None
+    if zip_it:
+        base = os.path.join(dist, "%s-recomp-%s" % (slug, info["stamp"]))
+        zpath = shutil.make_archive(base, "zip", root_dir=dist, base_dir=slug)
+    say("package: %s (%d files, %.1f MB)%s" % (root, len(files), size / 1e6,
+                                               "; zip " + zpath if zpath else ""))
+    return {"dir": root, "zip": zpath, "files": files, "bytes": size}
+
+
+def look(exe, game_dir, env, secs, out_dir, pad_file=None):
+    """Run exe (the packaged one) as a player would, for secs, with a frame
+    at every [GPU] report. {"verdict", "metrics", "input", "picture",
+    "env_file", "frames", "log", "hints"}."""
+    shutil.rmtree(out_dir, ignore_errors=True)
+    os.makedirs(out_dir)
+    e = dict(env)
+    e["RECOMP_GAME_DIR"] = game_dir
+    e["RECOMP_FB_DUMP"] = os.path.join(out_dir, "frame")
+    e.pop("RECOMP_PAD_SCRIPT", None)
+    if pad_file:
+        e["RECOMP_PAD_SCRIPT"] = "@" + pad_file
+    log = os.path.join(out_dir, "look.log")
+    alive, code = run_game([exe], os.path.dirname(exe), e, secs, log)
+    text = read_log_text(log)
+    frames = sorted(glob.glob(os.path.join(out_dir, "frame*.bmp")))
+    pic = picture(frames, text)
+    m = measure_log(text, alive, secs, code, pic["lit"])
+    resp = input_response(text)
+    used = _ENV_FROM.findall(text)
+    return {"verdict": verdict(m, resp), "metrics": m, "input": resp, "picture": pic,
+            "env_file": used[0] if used else None, "frames": frames, "log": log,
+            "hints": stop_hints(text)}
+
+
+# ---------------------------------------------------------------- report and export
 
 def input_note(resp):
     if not resp or not resp[0]:
         return ""
-    return " (test pad: %d press(es), %d new file(s) after the first)" % resp
+    return " (test pad: %d press(es), %d new file(s) after the first)" % tuple(resp)
+
+
+def _metrics_line(m):
+    return ("alive %d of %s s, files %d, lit %d%%, flips %d, threads %d%s%s%s%s"
+            % (m["alive"], "%g" % m["secs"] if m.get("secs") else "?", m["files"],
+               m["lit"], m["flips"], m["threads"],
+               ", %.1f fps" % m["fps"] if m.get("fps") else "",
+               " CRASH" if m["crashed"] else "", " FROZE" if m["froze"] else "",
+               " exit %s" % m["exit"] if m.get("exit") else ""))
 
 
 def report_text(info):
@@ -440,22 +923,17 @@ def report_text(info):
         "",
         "Made by auto_recomp (test tool, no AI) on %s." % info["when"],
         "",
-        "- **Verdict: %s**" % info["verdict"],
-        "- Best rung: %s" % info["best_rung"],
+        "- **Verdict: %s** (goal %s: %s)" % (info["verdict"], info["goal"],
+                                           "reached" if info.get("reached") else "not reached"),
+        "- Best: %s" % info["best_rung"],
         "- SDK: %s" % info["sdk_commit"],
         "- Test pad: %s" % info["pad"],
-        "- Goal: %s" % info["goal"],
     ]
-    if info.get("input") and info["input"][0]:
-        lines.append("- Test pad in the best run: %d press(es) fired, %d file(s) first"
-                     " opened after the first press" % tuple(info["input"]))
     if m:
-        lines.append("- Best run: alive %d of %s s, files %d, lit %d%%, flips %d, threads %d%s%s%s%s"
-                     % (m["alive"], "%g" % m["secs"] if m.get("secs") else "?", m["files"],
-                        m["lit"], m["flips"], m["threads"],
-                        ", %.1f fps" % m["fps"] if m.get("fps") else "",
-                        " CRASH" if m["crashed"] else "", " FROZE" if m["froze"] else "",
-                        " exit %s" % m["exit"] if m.get("exit") else ""))
+        lines.append("- Best probe run: " + _metrics_line(m))
+    if info.get("input") and info["input"][0]:
+        lines.append("- Test pad in that run: %d press(es) fired, %d file(s) first"
+                     " opened after the first press" % tuple(info["input"]))
     if info.get("run_env"):
         lines.append("- Passed to the game, not locked: %s" % ", ".join(info["run_env"]))
     lines += ["", "## Switches locked into recomp.env", ""]
@@ -465,17 +943,48 @@ def report_text(info):
     lines += ["| %s | %s | %s | %d | %d |" % ((r["rung"], r["verdict"], r["exit"])
                                              + tuple(r.get("input") or (0, 0)))
               for r in info["rungs"]]
+    pk = info.get("package")
+    if pk:
+        lines += ["", "## Playable build", "",
+                  "- Folder: `%s` (%d files, %.1f MB)" % (pk["dir"], len(pk["files"]),
+                                                          pk["bytes"] / 1e6),
+                  ("- Zip: `%s`" % pk["zip"]) if pk.get("zip") else "- Zip: not made",
+                  "- Files: %s" % ", ".join(pk["files"]),
+                  "- No game files. `play.bat` asks the player for their own copy."]
+    lk = info.get("look")
+    if lk:
+        p = lk["picture"]
+        lines += ["", "## Look run (the packaged exe, started as a player would)", "",
+                  "- Verdict: %s%s" % (lk["verdict"], input_note(lk["input"])),
+                  "- Run: " + _metrics_line(lk["metrics"]),
+                  "- recomp.env read: %s" % (lk["env_file"] or "none (the package's was not read)"),
+                  "- Picture: %s over %d frame(s), last %d%% lit" % (p["kind"], p["frames"],
+                                                                     p["lit"]),
+                  "- After the first press: %s" % {
+                      True: "the picture changed (a menu answered)",
+                      False: "the picture did not change",
+                      None: "no telling"}[p["press_change"]]]
+    pads = info.get("pads")
+    if pads:
+        lines += ["", "## Pad ladder", "",
+                  "| Pad | Verdict | Presses | New files after | Picture changed |",
+                  "|---|---|---|---|---|"]
+        lines += ["| %s | %s | %d | %d | %s |" % (r["pad"], r["verdict"], r["input"][0],
+                                                  r["input"][1], r["press_change"])
+                  for r in pads]
+    if info.get("hints") and not info.get("reached"):
+        lines += ["", "## Where it stopped (last log lines about waits and failures)", "",
+                  "```"] + info["hints"] + ["```"]
     lines += ["", "## What it means", "",
-              "- running: the best run kept drawing a lit screen to its end. Look at "
+              "- responds: the test pad's presses got the title to load new files "
+              "(a menu, garage or level). The best hint of playable.",
+              "- running: a lit screen kept drawing to the end. Look at "
               "`best_frame.png`: title screen, attract loop or menu.",
-              "- responds: as running, and the test pad's presses got the title to "
-              "load new files (a menu, garage or level). The best hint of playable.",
               "- froze / black / exited / crash: the switches did not get there. "
-              "Probe logs stay in the project folder (`first_boot/round*/`, "
-              "`auto_recomp/spin_*/`).",
+              "Probe logs stay in the project (`first_boot/round*/`, `auto_recomp/spin_*/`).",
               "- Playable is only known by playing it.",
-              "- Host-side switches (controller profile, audio buffers) are not "
-              "found by the probe and are not in this recomp.env.", ""]
+              "- Host-side settings (controller, audio buffers) are not in recomp.env: "
+              "they are in the package's host.env.", ""]
     return "\n".join(lines)
 
 
@@ -484,7 +993,8 @@ def write_results(info, proj, say):
     of project-relative paths to export."""
     out = os.path.join(proj, EXPORT_DIR)
     files = []
-    for rel in ("recomp.env", os.path.join("config", "seed_functions.json"), "slow_chunks.txt"):
+    for rel in ("recomp.env", os.path.join("config", "seed_functions.json"),
+                "slow_chunks.txt", os.path.join("config", "test_pad.txt")):
         if os.path.isfile(os.path.join(proj, rel)):
             files.append(rel)
     if info.get("best_frame") and bmp_to_png(info["best_frame"], os.path.join(out, "best_frame.png")):
@@ -551,7 +1061,7 @@ def export(info, proj, files, repo, push, say):
         ident = []
         if not git(wt, "config", "user.email").stdout.strip():
             ident = ["-c", "user.name=auto_recomp", "-c", "user.email=auto_recomp@localhost"]
-        msg = ("auto_recomp: %s reaches '%s'\n\nSwitches locked: %s\nBest rung: %s\nSDK: %s\n"
+        msg = ("auto_recomp: %s reaches '%s'\n\nSwitches locked: %s\nBest: %s\nSDK: %s\n"
                % (info["name"], info["verdict"],
                   ", ".join("%s=%s" % kv for kv in sorted(info["switches"].items())) or "none",
                   info["best_rung"], info["sdk_commit"]))
@@ -574,6 +1084,35 @@ def export(info, proj, files, repo, push, say):
             git(dest, "branch", "-D", branch)     # no empty branch left behind
 
 
+# ---------------------------------------------------------------- state
+
+def new_state(key):
+    return {"key": key, "rungs": [], "best": None, "relifts": 0, "done": []}
+
+
+def load_state(path, key, say):
+    """The finished rungs of an earlier run of the same XBE on the same SDK
+    commit and goal, or a fresh state."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            st = json.load(fh)
+    except (OSError, ValueError):
+        return new_state(key)
+    if st.get("key") != key:
+        say("the earlier run was of another XBE, SDK commit or goal: the rungs start over")
+        return new_state(key)
+    if st.get("done"):
+        say("resuming: done already: %s (--restart runs them again)" % ", ".join(st["done"]))
+    return st
+
+
+def save_state(path, st):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(st, fh, indent=1, default=str)
+    os.replace(tmp, path)
+
+
 # ---------------------------------------------------------------- main
 
 def parse(argv, ask=input):
@@ -583,6 +1122,9 @@ def parse(argv, ask=input):
                     " folder of such folders to pick one from")
     ap.add_argument("--random", action="store_true",
                     help="with a folder of games: pick one at random instead of asking")
+    ap.add_argument("--all", action="store_true",
+                    help="test aid: with a folder of games, run each in turn and write a"
+                         " table (never the default)")
     ap.add_argument("--xbe", help="the XBE (default: <game-dir>/default.xbe)")
     ap.add_argument("--sdk", default=os.path.dirname(os.path.dirname(HERE)),
                     help="xboxrecomp checkout (default: the one holding this file)")
@@ -597,30 +1139,44 @@ def parse(argv, ask=input):
     ap.add_argument("--pad", choices=("seed", "none"), default="seed",
                     help="seed = generic Start/A test pad (default); none = no input")
     ap.add_argument("--run-env", action="append", default=[], metavar="KEY=VALUE",
-                    help="pass this to every game run, never locked (repeatable)")
+                    help="pass this to every game run, never locked (repeatable);"
+                         " it goes into the package's host.env too")
     ap.add_argument("--goal", choices=sorted(GOALS), default="title",
                     help="title: stop once a lit screen keeps drawing (default);"
                          " play: go on until the test pad's presses load something")
     ap.add_argument("--no-spin", action="store_true", help="first_boot only, no ladder")
+    ap.add_argument("--no-package", action="store_true", help="no dist folder, no look run")
+    ap.add_argument("--no-zip", action="store_true", help="dist folder without the zip")
+    ap.add_argument("--look-secs", type=float, default=150,
+                    help="length of the look run and each pad ladder run (150)")
     ap.add_argument("--max-hours", type=float, default=0,
-                    help="start no ladder rung after this many hours (0 = no limit)")
+                    help="time limit per game: a rung still running then is stopped (0 = none)")
+    ap.add_argument("--restart", action="store_true",
+                    help="run every rung again (default: resume after the last finished one)")
     ap.add_argument("--fresh", action="store_true",
                     help="delete the project folder first (only one auto_recomp made)")
+    ap.add_argument("--no-wait", action="store_true",
+                    help="don't wait for other builds, probes or games on this PC")
     ap.add_argument("--skip-check", action="store_true", help="skip tools.setup_check")
     a = ap.parse_args(argv)
     if a.goal == "play" and a.pad == "none":
         ap.error("--goal play needs the test pad (--pad seed)")
+    if a.all and (a.repo or a.project or a.xbe):
+        ap.error("--all makes one project per game: no --repo, --project or --xbe")
     for kv in a.run_env:
         if "=" not in kv:
             ap.error("--run-env wants KEY=VALUE, got %r" % kv)
     if not a.game_dir:
         a.game_dir = ask("Game folder (holds default.xbe) or a folder of games: ").strip().strip('"')
-        if a.repo is None:
+        if a.repo is None and not a.all:
             r = ask("Game repo to commit the results to (Enter = the new project): ")
             a.repo = r.strip().strip('"') or None
+    a.games = None
     if a.game_dir and not a.xbe and not os.path.isfile(os.path.join(a.game_dir, "default.xbe")):
         games = games_in(a.game_dir)
-        if games:
+        if games and a.all:
+            a.games = games
+        elif games:
             if a.random:
                 a.game_dir = random.choice(games)
             else:
@@ -630,6 +1186,8 @@ def parse(argv, ask=input):
                 if not pick.isdigit() or not 1 <= int(pick) <= len(games):
                     ap.error("no game picked")
                 a.game_dir = games[int(pick) - 1]
+    if a.all and not a.games:
+        ap.error("--all wants a folder of game folders (each holding default.xbe)")
     return a
 
 
@@ -639,41 +1197,78 @@ def main(argv=None, ask=input):
     except (AttributeError, ValueError):
         pass
     a = parse(argv, ask)
-    say = Log()
     sdk = os.path.abspath(a.sdk)
-    game_dir = os.path.abspath(a.game_dir)
-    xbe = os.path.abspath(a.xbe or os.path.join(game_dir, "default.xbe"))
-    if not os.path.isfile(xbe):
-        print("no XBE at %s" % xbe)
-        return 2
     if not os.path.isfile(os.path.join(sdk, "tools", "first_boot.py")):
         print("%s is not an xboxrecomp checkout with tools/first_boot.py (use --sdk)" % sdk)
         return 2
     if a.repo and not os.path.isdir(a.repo):
         print("--repo %s is not a folder" % a.repo)
         return 2
-    name = os.path.basename(game_dir.rstrip("\\/"))
     work = os.path.abspath(a.work or os.path.join(os.path.dirname(sdk), "auto_recomp_work"))
+    lock = take_lock(sdk)
+    if not lock:
+        print("another auto_recomp is running on %s (lock file %s)." % (sdk, os.path.join(sdk, LOCK)))
+        return 2
+    try:
+        if a.games:
+            return run_all(a, sdk, work)
+        return one_game(a, sdk, work, a.game_dir)[0]
+    except KeyboardInterrupt:
+        print("\nstopped. Run the same command again to resume after the last finished rung.")
+        return 130
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+def run_all(a, sdk, work):
+    """--all: every game in the folder in turn, one project each, and a table."""
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
+    os.makedirs(work, exist_ok=True)
+    table = os.path.join(work, "all-%s.md" % stamp)
+    rows = []
+    for g in a.games:
+        print("\n=== %s ===" % os.path.basename(g))
+        try:
+            code, info = one_game(a, sdk, work, g)
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:          # one game's failure must not end the rest
+            code, info = 1, {"verdict": "error: %s" % exc}
+        rows.append((os.path.basename(g), info or {}, code))
+        with open(table, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("# auto_recomp --all, %s\n\n| Game | Verdict | Goal | Look | Picture |"
+                     " Switches |\n|---|---|---|---|---|---|\n" % stamp)
+            for name, inf, c in rows:
+                lk = inf.get("look") or {}
+                fh.write("| %s | %s | %s | %s | %s | %s |\n" % (
+                    name, inf.get("verdict", "?"), "reached" if inf.get("reached") else "no",
+                    lk.get("verdict", "-"), (lk.get("picture") or {}).get("kind", "-"),
+                    ", ".join("%s=%s" % kv for kv in sorted((inf.get("switches") or {}).items()))
+                    or "-"))
+    print("\ntable: %s" % table)
+    return 0 if rows and all(c == 0 for _, _, c in rows) else 3
+
+
+def one_game(a, sdk, work, game_dir):
+    """The whole flow for one game: (exit code, info or None)."""
+    say = Log()
+    game_dir = os.path.abspath(game_dir)
+    xbe = os.path.abspath(a.xbe or os.path.join(game_dir, "default.xbe"))
+    if not os.path.isfile(xbe):
+        print("no XBE at %s" % xbe)
+        return 2, None
+    name = os.path.basename(game_dir.rstrip("\\/"))
     proj = os.path.abspath(a.project or os.path.join(work, slug_of(name)))
     marker = os.path.join(proj, EXPORT_DIR, MARKER)
     if a.fresh and os.path.isdir(proj):
         if not os.path.isfile(marker):
             print("--fresh: %s was not made by auto_recomp; not deleting it" % proj)
-            return 2
+            return 2, None
         shutil.rmtree(proj)
 
-    lock = take_lock(sdk)
-    if not lock:
-        print("another auto_recomp is using %s (lock file %s). If none is running,"
-              " delete that file." % (sdk, os.path.join(sdk, LOCK)))
-        return 2
-    try:
-        return _main(a, say, sdk, game_dir, xbe, name, work, proj, marker)
-    finally:
-        os.remove(lock)
-
-
-def _main(a, say, sdk, game_dir, xbe, name, work, proj, marker):
     t0 = time.time()
     py = [sys.executable, "-m"]
     env = run_env(os.environ, sdk, a.run_env)
@@ -682,12 +1277,22 @@ def _main(a, say, sdk, game_dir, xbe, name, work, proj, marker):
     pre = os.path.join(work, "%s.auto_recomp_start.log" % slug_of(name))
     say("auto_recomp %s: %s -> %s" % (stamp, xbe, proj))
 
+    def left():
+        """Seconds left of --max-hours (None: no limit)."""
+        if not a.max_hours:
+            return None
+        return max(0, int(a.max_hours * 3600 - (time.time() - t0)))
+
+    def idle(what):
+        if not a.no_wait:
+            wait_idle(say, what)
+
     # 0. is this PC ready?
     if not a.skip_check:
         code = run(py + ["tools.setup_check", "--xbe", xbe, "--log", ""], sdk, env, pre, say)
         if code:
             say("setup_check found a FAIL (above, also in %s). Fix it, or --skip-check." % pre)
-            return 2
+            return 2, None
 
     # 1. fresh project (an existing one is reused)
     made = not os.path.exists(proj)
@@ -695,7 +1300,7 @@ def _main(a, say, sdk, game_dir, xbe, name, work, proj, marker):
         code = run(py + ["tools.new_game", proj, "--xbe", xbe], sdk, env, pre, say)
         if code:
             say("new_game failed (exit %d): see %s" % (code, pre))
-            return 1
+            return 1, None
     os.makedirs(os.path.join(proj, EXPORT_DIR), exist_ok=True)
     if made:
         open(marker, "a").close()
@@ -703,18 +1308,28 @@ def _main(a, say, sdk, game_dir, xbe, name, work, proj, marker):
     if not made:
         say("reusing %s (its recomp.env and seeds carry on)" % proj)
 
-    # 2. seed a test pad
-    pad_note = "none"
+    # resume
+    head = git(sdk, "rev-parse", "--short", "HEAD").stdout.strip() or "?"
+    br = git(sdk, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "?"
+    state_path = os.path.join(proj, EXPORT_DIR, "state.json")
+    key = "%s %s %s" % (file_sha256(xbe), head, a.goal)
+    st = new_state(key) if a.restart else load_state(state_path, key, say)
+
+    # 2. test pad
+    pad_note, seed_pad = "none", None
     if a.pad == "seed":
-        pad = os.path.join(proj, EXPORT_DIR, "pad_seed.txt")
-        with open(pad, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(pad_seed(longest_run(a.final_secs)))
-        env["RECOMP_PAD_SCRIPT"] = "@" + pad
-        pad_note = "Start/A every 4 s from 45 s (%s)" % os.path.basename(pad)
-        say("test pad: %s" % pad)
+        seed_pad = os.path.join(proj, EXPORT_DIR, "pad_start-a.txt")
+        with open(seed_pad, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(pad_seed(longest_run(a.final_secs, a.look_secs)))
+        env["RECOMP_PAD_SCRIPT"] = "@" + seed_pad
+        pad_note = "Start, then A, every %d s from %d s (%s)" % (PAD_EVERY, PAD_START,
+                                                               os.path.basename(seed_pad))
+        say("test pad: %s" % seed_pad)
     env["RECOMP_GAME_DIR"] = game_dir
 
-    rungs = []
+    rungs = st["rungs"]
+    goal = GOALS[a.goal]
+    best = st["best"]
 
     def keep_frame(src, label):
         """A rung's best frame, copied out of the logs a later rung may
@@ -726,33 +1341,43 @@ def _main(a, say, sdk, game_dir, xbe, name, work, proj, marker):
         shutil.copyfile(src, dst)
         return dst
 
-    fb_out = os.path.join(proj, EXPORT_DIR, "first_boot.txt")
-    lift_lock = guest_lock_on(env_switches(os.path.join(proj, "recomp.env")))
-
-    def boot(label, final_secs, rounds):
-        nonlocal lift_lock
-        lift_lock = guest_lock_on(env_switches(os.path.join(proj, "recomp.env")))
-        code, m, frame, resp = first_boot_rung(py, sdk, proj, game_dir, xbe, rounds,
-                                               final_secs, env, fb_out, say)
-        v = verdict(m, resp) if find_exe(proj) else "no-build"
-        frame = keep_frame(frame, label)
-        rungs.append({"rung": label, "verdict": v, "exit": code, "input": resp})
-        say("%s: %s%s" % (label, v, input_note(resp)))
-        return {"rung": label, "verdict": v, "metrics": m, "frame": frame, "input": resp}
-
-    goal = GOALS[a.goal]
+    def finish(label, this):
+        """Record a finished rung; keep it as the best when it got as far."""
+        nonlocal best
+        rungs.append({"rung": label, "verdict": this["verdict"], "exit": this["exit"],
+                      "input": this["input"]})
+        if best is None or RANK[this["verdict"]] >= RANK[best["verdict"]]:
+            best = this
+        st["best"] = best
+        st["done"].append(label)
+        save_state(state_path, st)
 
     def done():
-        return RANK[best["verdict"]] >= RANK[goal]
+        return best is not None and RANK[best["verdict"]] >= RANK[goal]
+
+    fb_out = os.path.join(proj, EXPORT_DIR, "first_boot.txt")
+
+    def boot(label, final_secs, rounds):
+        idle(label)
+        code, m, frame, resp = first_boot_rung(py, sdk, proj, game_dir, xbe, rounds,
+                                               final_secs, env, fb_out, say, left())
+        v = verdict(m, resp) if find_exe(proj) else "no-build"
+        say("%s: %s%s" % (label, v, input_note(resp)))
+        finish(label, {"rung": label, "verdict": v, "metrics": m, "exit": code,
+                       "frame": keep_frame(frame, label), "input": resp})
+        return code
 
     # 3. first_boot
-    best = boot("first_boot", a.final_secs, a.rounds)
+    if "first_boot" not in st["done"]:
+        st["lift_lock"] = guest_lock_on(env_switches(os.path.join(proj, "recomp.env")))
+        boot("first_boot", a.final_secs, a.rounds)
 
     # 4. spin the ladder
-    relifts = 0
     if not done() and best["verdict"] != "no-build" and not a.no_spin:
         for label, extra in LADDER:
-            if a.max_hours and time.time() - t0 > a.max_hours * 3600:
+            if label in st["done"]:
+                continue
+            if left() == 0:
                 say("--max-hours %g reached: no more rungs" % a.max_hours)
                 break
             exe = find_exe(proj)
@@ -762,40 +1387,36 @@ def _main(a, say, sdk, game_dir, xbe, name, work, proj, marker):
             shutil.rmtree(out, ignore_errors=True)
             os.makedirs(out)
             txt = os.path.join(out, "probe.txt")
+            idle("spin " + label)
             code = run(py + ["tools.env_probe", exe, "--lock", "--env",
                              os.path.join(proj, "recomp.env"), "--logs",
                              os.path.join(out, "logs"), "--xbe", xbe] + extra,
-                       proj, env, txt, say)
+                       proj, env, txt, say, left())
             m2 = last_metrics(read(txt))
             r2 = rung_response(m2, os.path.join(out, "logs"))
             v2 = verdict(m2, r2)
-            rungs.append({"rung": label, "verdict": v2, "exit": code, "input": r2})
             say("spin %s: %s%s" % (label, v2, input_note(r2)))
             f2 = os.path.join(out, "logs", "best_frame.bmp")
-            this = {"rung": label, "verdict": v2, "metrics": m2,
-                    "frame": keep_frame(f2, label), "input": r2}
-            if RANK[v2] >= RANK[best["verdict"]]:
-                best = this
+            finish(label, {"rung": label, "verdict": v2, "metrics": m2, "exit": code,
+                           "frame": keep_frame(f2, label), "input": r2})
+            if code == TIMED_OUT:
+                break
             # Re-lift when the lift must change: new functions found, or the
             # guest lock turned on (its loops need --back-edge-yield).
             seeds = seed_from_rung(py, sdk, proj, xbe, os.path.join(out, "logs"), env,
                                    os.path.join(out, "seed.txt"), say)
             now_lock = guest_lock_on(env_switches(os.path.join(proj, "recomp.env")))
-            if (seeds or now_lock != lift_lock) and relifts < RELIFTS:
-                relifts += 1
+            if (seeds or now_lock != st.get("lift_lock", False)) and st["relifts"] < RELIFTS:
+                st["relifts"] += 1
                 why = ("%d new seed(s)" % seeds if seeds else
                        "RECOMP_GUEST_LOCK now %s" % ("on" if now_lock else "off"))
                 say("re-lift after %s: %s" % (label, why))
+                st["lift_lock"] = now_lock
                 fs = float(extra[extra.index("--final-secs") + 1])
-                again = boot("relift-" + label, fs, 2)
-                if RANK[again["verdict"]] >= RANK[best["verdict"]]:
-                    best = again
+                boot("relift-" + label, fs, 2)
             if done():
                 break
 
-    # 5. export
-    head = git(sdk, "rev-parse", "--short", "HEAD").stdout.strip() or "?"
-    br = git(sdk, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "?"
     info = {
         "name": name, "when": datetime.datetime.now().isoformat(timespec="minutes"),
         "stamp": stamp, "verdict": best["verdict"], "best_rung": best["rung"],
@@ -805,15 +1426,90 @@ def _main(a, say, sdk, game_dir, xbe, name, work, proj, marker):
         "sdk_commit": "%s (%s)" % (head, br), "pad": pad_note,
         "run_env": list(a.run_env), "project": proj, "xbe": os.path.basename(xbe),
     }
+
+    # 5-7. package, look, pad ladder
+    package_ok = True
+    exe = find_exe(proj)
+    if not a.no_package:
+        if not exe:
+            package_ok = False
+        else:
+            try:
+                info["package"] = make_package(proj, exe, name, info, a.run_env,
+                                               not a.no_zip, say)
+            except (OSError, RuntimeError) as exc:
+                say("package failed: %s" % exc)
+                package_ok = False
+    if info.get("package"):
+        dexe = os.path.join(info["package"]["dir"], os.path.basename(exe))
+        idle("the look run")
+        lk = look(dexe, game_dir, env, a.look_secs, os.path.join(proj, EXPORT_DIR, "look"),
+                  seed_pad)
+        info["look"] = {k: v for k, v in lk.items() if k != "frames"}
+        say("look run: %s, picture %s%s" % (lk["verdict"], lk["picture"]["kind"],
+                                            input_note(lk["input"])))
+        want = os.path.normcase(os.path.abspath(os.path.join(info["package"]["dir"],
+                                                             "recomp.env")))
+        if not lk["env_file"] or os.path.normcase(os.path.abspath(lk["env_file"])) != want:
+            say("look run: the package's own recomp.env was not read (read: %s)"
+                % lk["env_file"])
+            package_ok = False
+        if RANK[lk["verdict"]] < RANK["exited"]:
+            say("look run: the packaged exe crashed or never ran")
+            package_ok = False
+        if lk["frames"] and RANK[lk["verdict"]] >= RANK[info["verdict"]]:
+            info["best_frame"] = keep_frame(lk["frames"][-1], "look")
+        if RANK[lk["verdict"]] > RANK[info["verdict"]]:
+            info["verdict"], info["best_rung"] = lk["verdict"], "look run"
+        info["hints"] = lk["hints"]
+        responded = lk["verdict"] == "responds"
+        # the pad ladder: other generic pads, when the presses got no answer
+        if a.goal == "play" and seed_pad and not responded:
+            info["pads"] = []
+            for pname, what, _ in PADS[1:]:
+                if left() == 0:
+                    say("--max-hours %g reached: no more pads" % a.max_hours)
+                    break
+                pf = os.path.join(proj, EXPORT_DIR, "pad_%s.txt" % pname)
+                with open(pf, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(pad_script(pname, a.look_secs))
+                idle("pad " + pname)
+                r = look(dexe, game_dir, env, a.look_secs,
+                         os.path.join(proj, EXPORT_DIR, "look_" + pname), pf)
+                info["pads"].append({"pad": pname, "verdict": r["verdict"],
+                                     "input": r["input"],
+                                     "press_change": r["picture"]["press_change"]})
+                say("pad %s (%s): %s%s" % (pname, what, r["verdict"], input_note(r["input"])))
+                if r["verdict"] == "responds":
+                    seed_pad, responded = pf, True
+                    info["verdict"], info["best_rung"] = "responds", "pad " + pname
+                    info["pad"] = "%s (%s)" % (what, os.path.basename(pf))
+                    if r["frames"]:
+                        info["best_frame"] = keep_frame(r["frames"][-1], "pad_" + pname)
+                    break
+        if responded:
+            os.makedirs(os.path.join(proj, "config"), exist_ok=True)
+            shutil.copyfile(seed_pad, os.path.join(proj, "config", "test_pad.txt"))
+
+    # 8. export
+    info["reached"] = RANK[info["verdict"]] >= RANK[goal]
+    info["package_ok"] = package_ok if not a.no_package else None
     files = write_results(info, proj, say)
     branch = export(info, proj, files, a.repo, a.push, say)
+    info["branch"] = branch
     say("")
-    say("RESULT: %s (best rung: %s)%s" % (info["verdict"], info["best_rung"],
-                                          "; branch " + branch if branch else ""))
+    say("RESULT: %s (best: %s), goal %s %s%s" % (
+        info["verdict"], info["best_rung"], a.goal,
+        "reached" if info["reached"] else "not reached",
+        "; branch " + branch if branch else ""))
+    if info.get("package"):
+        say("playable build: %s%s" % (info["package"]["dir"],
+                                      "" if package_ok else " (its check failed: see the report)"))
     say("switches: %s" % (", ".join("%s=%s" % kv for kv in sorted(info["switches"].items()))
                           or "none"))
     say("report: %s" % os.path.join(proj, EXPORT_DIR, "report.md"))
-    return 0 if RANK[info["verdict"]] >= RANK[GOALS[a.goal]] else 3
+    ok = info["reached"] and (package_ok or a.no_package)
+    return (0 if ok else 3), info
 
 
 if __name__ == "__main__":
