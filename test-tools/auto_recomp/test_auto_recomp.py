@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import shutil
 import struct
 import subprocess
@@ -439,6 +440,7 @@ def go(sdk, monkeypatch, runs, *extra, **plan):
     """main() on the fake SDK. The package and look run are off unless
     package=True; --look-secs is short."""
     package = plan.pop("package", False)
+    launcher = plan.pop("launcher", False)
     planf = sdk["tmp"] / "plan.json"
     planf.write_text(json.dumps(dict(plan, runs=runs)))
     monkeypatch.setenv("FAKE_PLAN", str(planf))
@@ -446,6 +448,8 @@ def go(sdk, monkeypatch, runs, *extra, **plan):
             str(sdk["tmp"] / "work"), "--look-secs", "1.5"]
     if not package:
         args.append("--no-package")
+    if not launcher:
+        args.append("--no-launcher")
     code = ar.main(args + list(extra))
     return code, json.loads(planf.read_text()), sdk["tmp"] / "work" / "some-game"
 
@@ -730,3 +734,266 @@ def test_e2e_exports_slow_chunks(sdk, monkeypatch, tmp_path):
     code, st, proj = go(sdk, monkeypatch, [{}], "--repo", str(repo))
     b = git(repo, "branch", "--list", "auto-recomp/*").split()[0]
     assert "recomp_0012.c" in git(repo, "show", b + ":slow_chunks.txt")
+
+
+# ---------------------------------------------------------------- package, launcher, rebuild
+
+FAKE_CARGO = r"""
+import json, os, sys
+calls = os.environ["FAKE_CARGO_CALLS"]
+with open(calls, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+if os.environ.get("FAKE_CARGO_FAIL"):
+    print("error: could not compile"); sys.exit(101)
+gj = json.load(open(os.environ["AR_GAME_JSON"]))
+out = os.path.join(os.environ["CARGO_TARGET_DIR"], "release")
+os.makedirs(out, exist_ok=True)
+with open(os.path.join(out, "recomp-launcher"), "w") as f:
+    json.dump(gj, f)
+"""
+
+
+@pytest.fixture
+def cargo(sdk, monkeypatch):
+    """A fake cargo first on PATH: its 'launcher' is the game JSON it was given."""
+    c = sdk["tmp"] / "bin" / "cargo"
+    c.write_text("#!%s\n" % sys.executable + FAKE_CARGO)
+    c.chmod(0o755)
+    calls = sdk["tmp"] / "cargo_calls.txt"
+    monkeypatch.setenv("FAKE_CARGO_CALLS", str(calls))
+    return calls
+
+
+def pkg_files(d):
+    return sorted(os.path.relpath(os.path.join(r, f), d).replace(os.sep, "/")
+                  for r, _, fs in os.walk(d) for f in fs)
+
+
+def test_copy_recipe_skips_lifted_code_builds_and_game_files(tmp_path):
+    proj = tmp_path / "p"
+    for rel in ("CMakeLists.txt", "recomp.env", "src/main.c", "src/game_hooks.h",
+                "config/seed_functions.json", "config/test_pad.txt", "slow_chunks.txt",
+                ".gitignore", "src/recomp/gen/recomp_0001.c", "src/recomp/recomp_funcs.h",
+                "build/Release/game.exe", "build/x.c", "first_boot/round1/probe.txt",
+                "game/default.xbe", "auto_recomp/report.md", "dist/x/recomp.env",
+                "assets/intro.xmv", "assets/notes.txt", "src/blob.bin", ".git/config"):
+        f = proj / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+    got = ar.copy_recipe(str(proj), str(tmp_path / "r"))
+    assert sorted(got) == pkg_files(tmp_path / "r")
+    assert sorted(got) == [".gitignore", "CMakeLists.txt", "assets/notes.txt",
+                           "config/seed_functions.json", "config/test_pad.txt", "recomp.env",
+                           "slow_chunks.txt", "src/game_hooks.h", "src/main.c"]
+
+
+def test_check_package_refuses_game_files(tmp_path):
+    d = tmp_path / "pkg"
+    (d / "rebuild").mkdir(parents=True)
+    (d / "game.exe").write_text("x")
+    pk = ar.check_package({"dir": str(d)})
+    assert pk["files"] == ["game.exe"] and pk["bytes"] == 1
+    (d / "rebuild" / "Default.XBE").write_text("x")
+    with pytest.raises(RuntimeError):
+        ar.check_package({"dir": str(d)})
+    assert not d.exists()
+
+
+def test_launcher_name_drops_characters_windows_refuses():
+    assert ar.launcher_name('Some: "Game"?').startswith("Some Game Launcher")
+
+
+def test_e2e_package_has_the_build_the_recipe_and_no_game(sdk, monkeypatch):
+    code, st, proj = go(sdk, monkeypatch, [{"lock": ["RECOMP_PB_EXEC=1"]}], package=True)
+    assert code == 0
+    d = proj / "dist" / "some-game"
+    files = pkg_files(d)
+    for want in ("game.exe", "game.pdb", "recomp.env", "host.env", "play.bat", "README.txt",
+                 "rebuild/auto_recomp.py", "rebuild/recipe/CMakeLists.txt",
+                 "rebuild/recipe/src/main.c", "rebuild/recipe/recomp.env",
+                 "rebuild/recipe/auto_recomp/report.md",
+                 "rebuild/recipe/auto_recomp/summary.json"):
+        assert want in files, want
+    assert not [f for f in files if f.startswith(("rebuild/recipe/build/",
+                                                   "rebuild/recipe/first_boot/",
+                                                   "rebuild/recipe/src/recomp/"))]
+    assert not [f for f in files if f.lower().endswith(".xbe")]
+    assert "RECOMP_PB_EXEC=1" in (d / "recomp.env").read_text()
+    assert (d / "rebuild" / "auto_recomp.py").read_bytes() == open(ar.__file__, "rb").read()
+    assert b"\r\n" in (d / "play.bat").read_bytes() and b"\r\n" in (d / "host.env").read_bytes()
+    assert "game.exe" in (d / "play.bat").read_text()
+    assert "Start play.bat." in (d / "README.txt").read_text()
+    rs = json.loads((d / "rebuild" / "recipe" / "auto_recomp" / "summary.json").read_text())
+    assert rs["name"] == "Some Game" and rs["verdict"] == "running"
+    assert rs["xbe_sha256"] == ar.file_sha256(os.path.join(sdk["game"], "default.xbe"))
+    s = summary(proj)
+    assert s["package_ok"] is True and s["look"]["verdict"] == "running"
+    assert os.path.samefile(s["look"]["env_file"], d / "recomp.env")
+    z = s["package"]["zip"]
+    import zipfile
+    names = zipfile.ZipFile(z).namelist()
+    assert "some-game/game.exe" in names
+    assert "some-game/rebuild/recipe/auto_recomp/summary.json" in names
+    # the look run started the packaged exe from its own folder
+    assert st["look_cwd"] == [str(d)]
+
+
+def test_e2e_package_that_does_not_read_its_recomp_env_fails(sdk, monkeypatch):
+    code, st, proj = go(sdk, monkeypatch, [{}], package=True, looks=[{"no_env": True}])
+    assert code == 3
+    s = summary(proj)
+    assert s["package_ok"] is False and s["verdict"] == "running"
+    assert not list((proj / "dist").glob("*.zip"))           # not sealed
+
+
+def test_e2e_launcher_is_compiled_with_the_game_baked_in(sdk, monkeypatch, cargo):
+    code, st, proj = go(sdk, monkeypatch, [{"lock": ["RECOMP_PB_EXEC=1"]}], package=True,
+                        launcher=True)
+    assert code == 0
+    d = proj / "dist" / "some-game"
+    exe = d / ar.launcher_name("Some Game")
+    gj = json.loads(exe.read_text())
+    assert gj["name"] == "Some Game" and gj["slug"] == "some-game" and gj["exe"] == "game.exe"
+    assert gj["verdict"] == "running"
+    assert "RECOMP_PB_EXEC=1" in gj["recomp_env"]
+    assert gj["sdk_commit"] == git(sdk["root"], "rev-parse", "HEAD")
+    assert gj["xbe_sha256"] == ar.file_sha256(os.path.join(sdk["game"], "default.xbe"))
+    assert json.loads((d / "rebuild" / "game.json").read_text()) == gj
+    assert ar.launcher_name("Some Game") in (d / "README.txt").read_text()
+    assert "--release" in cargo.read_text()
+    assert summary(proj)["package"]["launcher"] == ar.launcher_name("Some Game")
+
+
+def test_e2e_no_cargo_or_a_failed_build_still_packages(sdk, monkeypatch, cargo):
+    monkeypatch.setenv("FAKE_CARGO_FAIL", "1")
+    code, st, proj = go(sdk, monkeypatch, [{}], package=True, launcher=True)
+    assert code == 0
+    d = proj / "dist" / "some-game"
+    assert not (d / ar.launcher_name("Some Game")).exists()
+    assert (d / "play.bat").exists() and "Start play.bat." in (d / "README.txt").read_text()
+    monkeypatch.setattr(ar.shutil, "which", lambda n: None)
+    code, st, proj = go(sdk, monkeypatch, [{}], "--restart", package=True, launcher=True)
+    assert code == 0 and cargo.read_text().count("\n") == 1   # not called again
+
+
+def player_copy(sdk, proj, tmp_path, folder="My Copy"):
+    """What the launcher does before a rebuild: the recipe into a work
+    folder, the package's recomp.env over it; the player's own game folder."""
+    d = proj / "dist" / "some-game"
+    work = tmp_path / "player" / "work" / "some-game"
+    shutil.copytree(d / "rebuild" / "recipe", work)
+    shutil.copyfile(d / "recomp.env", work / "recomp.env")
+    mine = tmp_path / "player" / folder
+    shutil.copytree(sdk["game"], mine)
+    return work, mine
+
+
+def rebuild(sdk, work, mine, *extra):
+    return ar.main(["--sdk", sdk["root"], "--project", str(work), "--game-dir", str(mine),
+                    "--rebuild", "--no-zip", "--look-secs", "1.5"] + list(extra))
+
+
+def test_e2e_rebuild_lifts_and_builds_from_the_recipe_without_probing(sdk, monkeypatch,
+                                                                     tmp_path, cargo):
+    runs = [{"froze": True}, {"froze": True, "lock": ["RECOMP_GUEST_LOCK=1"]}, {}]
+    code, st, proj = go(sdk, monkeypatch, runs, package=True, launcher=True)
+    assert code == 0
+    work, mine = player_copy(sdk, proj, tmp_path)
+    before = json.loads(os.environ and open(os.environ["FAKE_PLAN"]).read())
+    code = rebuild(sdk, work, mine)
+    after = json.loads(open(os.environ["FAKE_PLAN"]).read())
+    assert code == 0
+    assert after["probe_calls"] == before["probe_calls"]           # no probe
+    assert after["builds"] == before["builds"] + 1
+    assert "--back-edge-yield" in after["lifts"][-1]               # the recipe's lock
+    d = work / "dist" / "some-game"                                # the recipe's name
+    assert (d / "game.exe").exists() and (d / "recomp.env").exists()
+    assert not (d / ar.launcher_name("Some Game")).exists()        # the player has one
+    assert cargo.read_text().count("\n") == 1
+    s = summary(work)
+    assert s["rebuild"] and s["name"] == "Some Game" and s["recipe_verdict"] == "running"
+    assert s["verdict"] == "running" and s["reached"]
+    assert after["look_env"][-1]["RECOMP_GAME_DIR"] == str(mine)
+    assert not list(work.glob("*.bak*")) and not (work / ".git").exists()   # no export
+    assert "export:" not in (work / "auto_recomp" / "auto_recomp.log").read_text()
+    # a second rebuild still knows the recipe's verdict
+    assert rebuild(sdk, work, mine) == 0
+    assert summary(work)["recipe_verdict"] == "running"
+
+
+def test_e2e_rebuild_falls_short_of_the_recipe(sdk, monkeypatch, tmp_path):
+    code, st, proj = go(sdk, monkeypatch, [{}], package=True)
+    work, mine = player_copy(sdk, proj, tmp_path)
+    p = json.loads(open(os.environ["FAKE_PLAN"]).read())
+    p["looks"] = [{"black": True}]
+    open(os.environ["FAKE_PLAN"], "w").write(json.dumps(p))
+    assert rebuild(sdk, work, mine) == 3
+    assert summary(work)["verdict"] == "black"
+    # the next rebuild is still held to the recipe's verdict, not the last one's
+    assert rebuild(sdk, work, mine) == 3
+
+
+def test_e2e_rebuild_looks_with_the_pad_that_worked(sdk, monkeypatch, tmp_path):
+    code, st, proj = go(sdk, monkeypatch, [{}], package=True)
+    work, mine = player_copy(sdk, proj, tmp_path)
+    (work / "config").mkdir(exist_ok=True)
+    (work / "config" / "test_pad.txt").write_text("45000:b\n")
+    assert rebuild(sdk, work, mine) == 0
+    env = json.loads(open(os.environ["FAKE_PLAN"]).read())["look_env"][-1]
+    assert env["RECOMP_PAD_SCRIPT"] == "@" + str(work / "config" / "test_pad.txt")
+
+
+def test_e2e_rebuild_tells_another_xbe(sdk, monkeypatch, tmp_path):
+    code, st, proj = go(sdk, monkeypatch, [{}], package=True)
+    work, mine = player_copy(sdk, proj, tmp_path)
+    (mine / "default.xbe").write_bytes(b"XBEH other region")
+    assert rebuild(sdk, work, mine) == 0
+    assert "not the one the recipe was made from" in (
+        work / "auto_recomp" / "auto_recomp.log").read_text()
+
+
+def test_e2e_rebuild_needs_a_project(sdk, monkeypatch, tmp_path):
+    monkeypatch.setenv("FAKE_PLAN", str(tmp_path / "none.json"))
+    assert rebuild(sdk, tmp_path / "nothing", sdk["game"]) == 2
+
+
+def test_parse_rebuild_refuses_all_and_no_package():
+    for bad in (["--all"], ["--no-package"]):
+        with pytest.raises(SystemExit):
+            ar.parse(["--game-dir", "x", "--rebuild"] + bad)
+
+
+def test_ensure_sdk_clones_and_checks_out_the_ref(sdk, tmp_path):
+    head = git(sdk["root"], "rev-parse", "HEAD")
+    (pathlib.Path(sdk["root"]) / "later.txt").write_text("x")
+    git(sdk["root"], "add", "-A")
+    git(sdk["root"], "commit", "-q", "-m", "later")
+    dest = tmp_path / "clone" / "sdk"
+    said = []
+    assert ar.ensure_sdk(str(dest), sdk["root"], head, said.append)
+    assert git(dest, "rev-parse", "HEAD") == head and not (dest / "later.txt").exists()
+    # there already: no clone, a note when it is at another commit
+    said.clear()
+    git(dest, "checkout", "-q", "-")
+    assert ar.ensure_sdk(str(dest), sdk["root"], head, said.append)
+    assert git(dest, "rev-parse", "HEAD") != head and "recipe was made with" in said[0]
+
+
+def test_ensure_sdk_will_not_clone_into_a_full_folder_or_without_a_url(tmp_path):
+    full = tmp_path / "full"
+    full.mkdir()
+    (full / "mine.txt").write_text("x")
+    said = []
+    assert not ar.ensure_sdk(str(full), "https://example.invalid/x.git", None, said.append)
+    assert "not empty" in said[0] and (full / "mine.txt").exists()
+    assert not ar.ensure_sdk(str(tmp_path / "none"), None, None, said.append)
+
+
+def test_e2e_main_clones_a_missing_sdk(sdk, monkeypatch, tmp_path):
+    dest = tmp_path / "fresh-sdk"
+    planf = sdk["tmp"] / "plan.json"
+    planf.write_text(json.dumps({"runs": [{}]}))
+    monkeypatch.setenv("FAKE_PLAN", str(planf))
+    code = ar.main(["--sdk", str(dest), "--sdk-url", sdk["root"], "--game-dir", sdk["game"],
+                    "--work", str(tmp_path / "w"), "--no-package", "--no-launcher"])
+    assert code == 0 and (dest / "tools" / "first_boot.py").exists()

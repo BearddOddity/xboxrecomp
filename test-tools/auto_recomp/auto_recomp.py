@@ -220,7 +220,7 @@ def measure_log(log_text, alive, secs, code, lit):
     rates = [float(f) for f in _FPS.findall(log_text)]
     ex = (_EXIT.findall(log_text) or [("", "")])[-1]
     return {
-        "alive": int(alive), "secs": float(secs), "lit": int(lit),
+        "alive": round(alive, 1), "secs": float(secs), "lit": int(lit),
         "files": len(set(_FILE_OK.findall(log_text))),
         "flips": max(flips, default=0),
         "threads": max((int(n) for n in _THREAD.findall(log_text)), default=0),
@@ -763,6 +763,73 @@ def seed_from_rung(py, sdk, proj, xbe, logs, env, out, say):
     return first_boot.new_seeds(read(out)[before:])
 
 
+def lift_and_build(py, sdk, proj, xbe, env, out, say, deadline=None):
+    """The lift and build steps of tools.first_boot, without its probe: for a
+    rebuild with switches already locked. Exit code of the first step that
+    failed, or 0."""
+    sys.path.insert(0, sdk)
+    try:
+        from tools import first_boot
+    finally:
+        sys.path.pop(0)
+    analysis = os.path.join(proj, "first_boot", "default_analysis.json")
+    seeds = os.path.join(proj, "config", "seed_functions.json")
+    gen = os.path.join(proj, "src", "recomp", "gen")
+    os.makedirs(os.path.dirname(analysis), exist_ok=True)
+    os.makedirs(gen, exist_ok=True)
+
+    def step(cmd, cwd):
+        left = None if deadline is None else max(0, int(deadline - time.time()))
+        return run(cmd, cwd, env, out, say, left)
+
+    seed_arg = ["--seed-functions", seeds] if os.path.isfile(seeds) else []
+    for cmd in (py + ["tools.xbe_parser", xbe, "--json", analysis],
+                py + ["tools.disasm", xbe, "--analysis-json", analysis] + seed_arg,
+                py + ["tools.func_id", xbe], py + ["tools.abi_analysis", xbe]):
+        code = step(cmd, sdk)
+        if code:
+            return code
+    for c in glob.glob(os.path.join(gen, "*.c")):
+        os.remove(c)          # a function that moved chunk must not stay in two
+    extra = first_boot.lift_args(os.path.join(proj, "recomp.env"))
+    code = step(py + ["tools.recomp", xbe, "--all", "--split", "250", "--split-functions", "1000",
+                      "--gen-dir", gen] + extra, sdk)
+    if code:
+        return code
+    code = step(["cmake", "-S", proj, "-B", os.path.join(proj, "build"),
+                 "-DXBOXRECOMP_DIR=" + sdk.replace("\\", "/")], proj)
+    if code:
+        return code
+    return step(py + ["tools.build_watch", proj, "--stall", "10"], sdk)
+
+
+def ensure_sdk(sdk, url, ref, say=print):
+    """An SDK checkout at sdk: cloned from url (and ref checked out) when it
+    is not there. True when tools/first_boot.py is there after."""
+    if os.path.isfile(os.path.join(sdk, "tools", "first_boot.py")):
+        head = git(sdk, "rev-parse", "HEAD").stdout.strip()
+        if ref and head and not head.startswith(ref) and not ref.startswith(head):
+            say("note: the SDK at %s is at %s, the recipe was made with %s" % (sdk, head[:12], ref[:12]))
+        return True
+    if not url:
+        return False
+    if os.path.isdir(sdk) and os.listdir(sdk):
+        say("%s is not empty and is not an SDK checkout: not cloning into it" % sdk)
+        return False
+    say("getting the SDK: git clone %s %s" % (url, sdk))
+    os.makedirs(os.path.dirname(os.path.abspath(sdk)), exist_ok=True)
+    r = subprocess.run(["git", "clone", "-q", url, sdk], capture_output=True, text=True)
+    if r.returncode:
+        say("git clone failed: %s" % (r.stderr or r.stdout).strip())
+        return False
+    if ref:
+        r = git(sdk, "checkout", "-q", ref)
+        if r.returncode:
+            say("git checkout %s failed: %s" % (ref, (r.stderr or r.stdout).strip()))
+            return False
+    return os.path.isfile(os.path.join(sdk, "tools", "first_boot.py"))
+
+
 # ---------------------------------------------------------------- package
 
 PLAY_BAT = r"""@echo off
@@ -809,22 +876,24 @@ RECOMP_HID=auto
 # RECOMP_AUDIO_BUF_SAMPLES=1024
 """
 
-README_TXT = """{name}: a static recompilation, made by auto_recomp on {when}.
+README_TXT = r"""{name}: a static recompilation, made by auto_recomp on {when}.
 
 This folder has no game files. You need your own copy of the original game.
 
-1. Start play.bat.
-2. The first time, it asks for the folder that holds your game's
-   default.xbe (your own extracted copy). It remembers it in play.cfg.
-   Or put the game's files in a folder named "game" beside the .exe.
-3. Controller and audio settings for this PC: host.env.
+Play
+  {launcher_line}
+  play.bat works without it: the first time it asks for the folder that
+  holds your game's default.xbe (your own extracted copy) and remembers it
+  in play.cfg. Or put the game's files in a folder named "game" here.
 
 Files
   {exe}   the game, recompiled
   recomp.env  the switches this game needs (found by the probe; leave as is)
-  host.env    this PC's own settings
+  host.env    this PC's own settings (controller, screen, audio)
   play.bat    starts the game with your copy and host.env
-  play.log    what the last run printed (made by play.bat)
+  rebuild\    the recomp files: the project recipe (no game code) and the
+              tool that rebuilds the exe from your own default.xbe. Needs
+              Python 3, Git, CMake and Visual Studio 2022.
 
 Probe result: {verdict}. SDK {sdk}.
 Never share the game's own files. Share this folder only without them.
@@ -833,13 +902,40 @@ Never share the game's own files. Share this folder only without them.
 _GAME_FILES = re.compile(r"\.(xbe|iso|xiso|xmv|bik|sfd|wmv|xwb|xsb|xpr)$", re.I)
 
 
-def make_package(proj, exe, name, info, run_env_pairs, zip_it, say):
-    """dist/<slug>/ with the exe, its .pdb and .dll files, recomp.env,
-    host.env, play.bat and README.txt, and a zip of it. Never a game file.
-    {"dir", "zip", "files", "bytes"}."""
+RECIPE_SKIP = {"build", "dist", "first_boot", "game", ".git", "auto_recomp", "xboxrecomp",
+               ".launcher-target", "out", ".vs", "x64", "Release", "Debug"}
+RECIPE_EXT = {".c", ".h", ".txt", ".json", ".env", ".toml", ".md", ".cmake", ".in", ".rc"}
+
+
+def copy_recipe(proj, dest):
+    """The project as a recipe: its CMake project, hand-written sources,
+    recomp.env, seeds, slow_chunks.txt and test pad. Not src/recomp (the
+    lifted code, made again from the player's own XBE), not builds, logs or
+    any game file. The relative paths copied."""
+    out = []
+    for root, dirs, files in os.walk(proj):
+        rel = os.path.relpath(root, proj)
+        parts = [] if rel == "." else rel.replace("\\", "/").split("/")
+        dirs[:] = sorted(d for d in dirs if d not in RECIPE_SKIP
+                         and not (parts == ["src"] and d == "recomp"))
+        for f in sorted(files):
+            if _GAME_FILES.search(f) or os.path.splitext(f)[1].lower() not in RECIPE_EXT \
+                    and f != "CMakeLists.txt" and f != ".gitignore":
+                continue
+            r = os.path.normpath(os.path.join(rel, f))
+            os.makedirs(os.path.dirname(os.path.join(dest, r)) or dest, exist_ok=True)
+            shutil.copyfile(os.path.join(root, f), os.path.join(dest, r))
+            out.append(r.replace("\\", "/"))
+    return out
+
+
+def make_package(proj, exe, name, info, run_env_pairs, say):
+    """dist/<slug>/: the exe with its .pdb and .dll files, recomp.env,
+    host.env, play.bat, README.txt and rebuild/ (this tool and the project's
+    recipe). Never a game file. finish_package() adds the launcher and zip.
+    {"dir", "files", "bytes", "recipe"}."""
     slug = slug_of(name)
-    dist = os.path.join(proj, "dist")
-    root = os.path.join(dist, slug)
+    root = os.path.join(proj, "dist", slug)
     shutil.rmtree(root, ignore_errors=True)
     os.makedirs(root)
     exe_name = os.path.basename(exe)
@@ -853,25 +949,123 @@ def make_package(proj, exe, name, info, run_env_pairs, zip_it, say):
     host = HOST_ENV
     if run_env_pairs:
         host += "\n# Passed to every probe run (--run-env):\n" + "\n".join(run_env_pairs) + "\n"
-    for fname, text in (("host.env", host), ("play.bat", PLAY_BAT.format(exe=exe_name)),
-                        ("README.txt", README_TXT.format(
-                            name=name, when=info["when"], exe=exe_name,
-                            verdict=info["verdict"], sdk=info["sdk_commit"]))):
+    for fname, text in (("host.env", host), ("play.bat", PLAY_BAT.format(exe=exe_name))):
         with open(os.path.join(root, fname), "w", encoding="utf-8", newline="\r\n") as fh:
             fh.write(text)
-    files = sorted(os.listdir(root))
-    bad = [f for f in files if _GAME_FILES.search(f) or f.lower() == "game"]
-    if bad:                                    # never: the copies above name none
-        shutil.rmtree(root)
+    rb = os.path.join(root, "rebuild")
+    os.makedirs(rb)
+    shutil.copyfile(os.path.abspath(__file__), os.path.join(rb, "auto_recomp.py"))
+    recipe = copy_recipe(proj, os.path.join(rb, "recipe"))
+    pk = {"dir": root, "recipe": recipe, "exe": exe_name, "launcher": None, "zip": None}
+    check_package(pk)
+    say("package: %s (exe, recomp.env, host.env, play.bat, rebuild\\ with %d recipe files)"
+        % (root, len(recipe)))
+    return pk
+
+
+def check_package(pk):
+    """Every file in the package, its size; RuntimeError (and no package)
+    when one looks like a game file."""
+    files, size = [], 0
+    for r, _, fs in os.walk(pk["dir"]):
+        for f in fs:
+            files.append(os.path.relpath(os.path.join(r, f), pk["dir"]).replace("\\", "/"))
+            size += os.path.getsize(os.path.join(r, f))
+    bad = [f for f in files if _GAME_FILES.search(f) or f.lower().split("/")[0] == "game"]
+    if bad:
+        shutil.rmtree(pk["dir"])
         raise RuntimeError("package would hold game files: %s" % ", ".join(bad))
-    size = sum(os.path.getsize(os.path.join(root, f)) for f in files)
-    zpath = None
+    pk["files"], pk["bytes"] = sorted(files), size
+    return pk
+
+
+def game_json(info, sdk, proj, exe_name):
+    """What the launcher is compiled with for this game."""
+    url = git(sdk, "remote", "get-url", "origin").stdout.strip()
+    return {
+        "name": info["name"], "slug": slug_of(info["name"]), "exe": exe_name,
+        "xbe_sha256": info.get("xbe_sha256", ""), "sdk_url": url,
+        "sdk_commit": git(sdk, "rev-parse", "HEAD").stdout.strip(),
+        "verdict": info["verdict"], "goal": info["goal"], "made": info["when"],
+        "recomp_env": read(os.path.join(proj, "recomp.env")),
+        "switches": info["switches"],
+    }
+
+
+def launcher_name(name):
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "", name).strip(" .") or "Game"
+    return clean + " Launcher" + (".exe" if os.name == "nt" else "")
+
+
+def build_launcher(pk, gj, cache, env, say):
+    """Compile the Rust launcher with this game baked in (build.rs reads
+    AR_GAME_JSON) into the package. The exe's name, or None (no cargo, no
+    launcher source beside this tool, or the build failed: play.bat still
+    works)."""
+    src = os.path.join(HERE, "launcher", "Cargo.toml")
+    if not os.path.isfile(src):
+        say("launcher: no launcher source beside this tool: skipped")
+        return None
+    if not shutil.which("cargo"):
+        say("launcher: cargo (Rust) not found: skipped. play.bat still starts the game.")
+        return None
+    os.makedirs(cache, exist_ok=True)
+    gpath = os.path.join(cache, "game-%s.json" % gj["slug"])
+    with open(gpath, "w", encoding="utf-8") as fh:
+        json.dump(gj, fh, indent=1)
+    e = dict(env, AR_GAME_JSON=gpath, CARGO_TARGET_DIR=os.path.join(cache, "target"))
+    code = run(["cargo", "build", "--release", "--manifest-path", src], HERE, e,
+               os.path.join(cache, "cargo.log"), say)
+    built = os.path.join(cache, "target", "release",
+                         "recomp-launcher" + (".exe" if os.name == "nt" else ""))
+    if code or not os.path.isfile(built):
+        say("launcher: cargo build failed (exit %d, %s): skipped"
+            % (code, os.path.join(cache, "cargo.log")))
+        return None
+    name = launcher_name(gj["name"])
+    shutil.copy2(built, os.path.join(pk["dir"], name))
+    with open(os.path.join(pk["dir"], "rebuild", "game.json"), "w", encoding="utf-8") as fh:
+        json.dump(gj, fh, indent=1)
+    say("launcher: %s" % name)
+    return name
+
+
+def finish_package(pk, proj, info, sdk, env, launcher, say):
+    """After the look run, with the verdict known: the launcher (compiled for
+    this game) and README.txt. seal_package() comes after the report."""
+    exe_name = pk["exe"]
+    if launcher:
+        gj = game_json(info, sdk, proj, exe_name)
+        pk["launcher"] = build_launcher(pk, gj, os.path.join(os.path.dirname(proj),
+                                                             ".launcher-target"), env, say)
+    line = ("Start \"%s\": play, settings, and a rebuild from your own XBE." % pk["launcher"]
+            if pk["launcher"] else "Start play.bat.")
+    with open(os.path.join(pk["dir"], "README.txt"), "w", encoding="utf-8", newline="\r\n") as fh:
+        fh.write(README_TXT.format(name=info["name"], when=info["when"], exe=exe_name,
+                                   verdict=info["verdict"], sdk=info["sdk_commit"],
+                                   launcher_line=line))
+    check_package(pk)
+    return pk
+
+
+def seal_package(pk, proj, info, zip_it, say):
+    """Last: the report and summary into rebuild/recipe (a rebuild reads the
+    name and verdict there), the game-file check again, the zip."""
+    rdir = os.path.join(pk["dir"], "rebuild", "recipe", EXPORT_DIR)
+    os.makedirs(rdir, exist_ok=True)
+    for f in ("report.md", "summary.json"):
+        src = os.path.join(proj, EXPORT_DIR, f)
+        if os.path.isfile(src):
+            shutil.copyfile(src, os.path.join(rdir, f))
+    check_package(pk)
     if zip_it:
-        base = os.path.join(dist, "%s-recomp-%s" % (slug, info["stamp"]))
-        zpath = shutil.make_archive(base, "zip", root_dir=dist, base_dir=slug)
-    say("package: %s (%d files, %.1f MB)%s" % (root, len(files), size / 1e6,
-                                               "; zip " + zpath if zpath else ""))
-    return {"dir": root, "zip": zpath, "files": files, "bytes": size}
+        dist = os.path.dirname(pk["dir"])
+        base = os.path.join(dist, "%s-recomp-%s" % (os.path.basename(pk["dir"]), info["stamp"]))
+        pk["zip"] = shutil.make_archive(base, "zip", root_dir=dist,
+                                        base_dir=os.path.basename(pk["dir"]))
+    say("package: %s (%d files, %.1f MB)%s" % (pk["dir"], len(pk["files"]), pk["bytes"] / 1e6,
+                                               "; zip " + pk["zip"] if pk.get("zip") else ""))
+    return pk
 
 
 def look(exe, game_dir, env, secs, out_dir, pad_file=None):
@@ -1158,7 +1352,18 @@ def parse(argv, ask=input):
     ap.add_argument("--no-wait", action="store_true",
                     help="don't wait for other builds, probes or games on this PC")
     ap.add_argument("--skip-check", action="store_true", help="skip tools.setup_check")
+    ap.add_argument("--no-launcher", action="store_true",
+                    help="no launcher exe in the package (it needs Rust's cargo; play.bat"
+                         " is always there)")
+    ap.add_argument("--rebuild", action="store_true",
+                    help="lift and build an existing project (a package's rebuild\\recipe)"
+                         " from this XBE with its recomp.env as it is: no probe, then the"
+                         " package and a look run")
+    ap.add_argument("--sdk-url", help="git URL to clone the SDK from when --sdk has none")
+    ap.add_argument("--sdk-ref", help="commit to check out after that clone")
     a = ap.parse_args(argv)
+    if a.rebuild and (a.all or a.no_package):
+        ap.error("--rebuild is for one project and makes its package: no --all or --no-package")
     if a.goal == "play" and a.pad == "none":
         ap.error("--goal play needs the test pad (--pad seed)")
     if a.all and (a.repo or a.project or a.xbe):
@@ -1198,8 +1403,9 @@ def main(argv=None, ask=input):
         pass
     a = parse(argv, ask)
     sdk = os.path.abspath(a.sdk)
-    if not os.path.isfile(os.path.join(sdk, "tools", "first_boot.py")):
-        print("%s is not an xboxrecomp checkout with tools/first_boot.py (use --sdk)" % sdk)
+    if not ensure_sdk(sdk, a.sdk_url, a.sdk_ref):
+        print("%s is not an xboxrecomp checkout with tools/first_boot.py (use --sdk, or"
+              " --sdk-url to clone one there)" % sdk)
         return 2
     if a.repo and not os.path.isdir(a.repo):
         print("--repo %s is not a folder" % a.repo)
@@ -1252,6 +1458,17 @@ def run_all(a, sdk, work):
     return 0 if rows and all(c == 0 for _, _, c in rows) else 3
 
 
+def recorded(proj):
+    """The summary.json an earlier auto_recomp left in the project (a
+    package's recipe carries it): {} when there is none."""
+    try:
+        with open(os.path.join(proj, EXPORT_DIR, "summary.json"), encoding="utf-8") as fh:
+            got = json.load(fh)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def one_game(a, sdk, work, game_dir):
     """The whole flow for one game: (exit code, info or None)."""
     say = Log()
@@ -1263,7 +1480,15 @@ def one_game(a, sdk, work, game_dir):
     name = os.path.basename(game_dir.rstrip("\\/"))
     proj = os.path.abspath(a.project or os.path.join(work, slug_of(name)))
     marker = os.path.join(proj, EXPORT_DIR, MARKER)
-    if a.fresh and os.path.isdir(proj):
+    rec = {}
+    if a.rebuild:
+        if not os.path.isfile(os.path.join(proj, "CMakeLists.txt")):
+            print("--rebuild: %s is not a project (copy a package's rebuild\\recipe there,"
+                  " or give --project)" % proj)
+            return 2, None
+        rec = recorded(proj)
+        name = rec.get("name") or name     # the player's folder may be named otherwise
+    elif a.fresh and os.path.isdir(proj):
         if not os.path.isfile(marker):
             print("--fresh: %s was not made by auto_recomp; not deleting it" % proj)
             return 2, None
@@ -1275,7 +1500,8 @@ def one_game(a, sdk, work, game_dir):
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
     os.makedirs(work, exist_ok=True)
     pre = os.path.join(work, "%s.auto_recomp_start.log" % slug_of(name))
-    say("auto_recomp %s: %s -> %s" % (stamp, xbe, proj))
+    say("auto_recomp %s%s: %s -> %s" % (stamp, " --rebuild" if a.rebuild else "", xbe, proj))
+    xbe_sha = file_sha256(xbe)
 
     def left():
         """Seconds left of --max-hours (None: no limit)."""
@@ -1296,7 +1522,7 @@ def one_game(a, sdk, work, game_dir):
 
     # 1. fresh project (an existing one is reused)
     made = not os.path.exists(proj)
-    if made or not os.path.isfile(os.path.join(proj, "CMakeLists.txt")):
+    if not a.rebuild and (made or not os.path.isfile(os.path.join(proj, "CMakeLists.txt"))):
         code = run(py + ["tools.new_game", proj, "--xbe", xbe], sdk, env, pre, say)
         if code:
             say("new_game failed (exit %d): see %s" % (code, pre))
@@ -1305,25 +1531,34 @@ def one_game(a, sdk, work, game_dir):
     if made:
         open(marker, "a").close()
     say.to(os.path.join(proj, EXPORT_DIR, "auto_recomp.log"))
-    if not made:
+    if a.rebuild:
+        if rec.get("xbe_sha256") and rec["xbe_sha256"] != xbe_sha:
+            say("note: this XBE is not the one the recipe was made from (another region or"
+                " version?): its seeds and switches may not fit")
+    elif not made:
         say("reusing %s (its recomp.env and seeds carry on)" % proj)
 
     # resume
     head = git(sdk, "rev-parse", "--short", "HEAD").stdout.strip() or "?"
     br = git(sdk, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "?"
     state_path = os.path.join(proj, EXPORT_DIR, "state.json")
-    key = "%s %s %s" % (file_sha256(xbe), head, a.goal)
-    st = new_state(key) if a.restart else load_state(state_path, key, say)
+    key = "%s %s %s" % (xbe_sha, head, a.goal)
+    st = new_state(key) if a.restart or a.rebuild else load_state(state_path, key, say)
 
-    # 2. test pad
+    # 2. test pad (a rebuild uses the one that worked, when there is one)
     pad_note, seed_pad = "none", None
-    if a.pad == "seed":
+    kept_pad = os.path.join(proj, "config", "test_pad.txt")
+    if a.pad == "seed" and a.rebuild and os.path.isfile(kept_pad):
+        seed_pad = kept_pad
+        pad_note = "the recipe's own (config/test_pad.txt)"
+    elif a.pad == "seed":
         seed_pad = os.path.join(proj, EXPORT_DIR, "pad_start-a.txt")
         with open(seed_pad, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(pad_seed(longest_run(a.final_secs, a.look_secs)))
-        env["RECOMP_PAD_SCRIPT"] = "@" + seed_pad
         pad_note = "Start, then A, every %d s from %d s (%s)" % (PAD_EVERY, PAD_START,
                                                                os.path.basename(seed_pad))
+    if seed_pad:
+        env["RECOMP_PAD_SCRIPT"] = "@" + seed_pad
         say("test pad: %s" % seed_pad)
     env["RECOMP_GAME_DIR"] = game_dir
 
@@ -1350,7 +1585,8 @@ def one_game(a, sdk, work, game_dir):
             best = this
         st["best"] = best
         st["done"].append(label)
-        save_state(state_path, st)
+        if not a.rebuild:
+            save_state(state_path, st)
 
     def done():
         return best is not None and RANK[best["verdict"]] >= RANK[goal]
@@ -1367,13 +1603,30 @@ def one_game(a, sdk, work, game_dir):
                        "frame": keep_frame(frame, label), "input": resp})
         return code
 
+    if a.rebuild:
+        # 3r. lift and build with the recipe's switches as they are: no probe.
+        # The look run below is the test.
+        idle("the rebuild")
+        lim = left()
+        code = lift_and_build(py, sdk, proj, xbe, env, os.path.join(proj, EXPORT_DIR,
+                                                                    "rebuild.txt"),
+                              say, None if lim is None else time.time() + lim)
+        v = "no-run" if find_exe(proj) else "no-build"
+        say("rebuild: %s" % ("built" if v == "no-run" else "no exe (exit %d): see %s"
+                             % (code, os.path.join(proj, EXPORT_DIR, "rebuild.txt"))))
+        finish("rebuild", {"rung": "rebuild", "verdict": v, "metrics": None, "exit": code,
+                           "frame": None, "input": None})
+        # a rebuild has done its job when it gets as far as the recipe's own run did
+        was = str(rec.get("recipe_verdict") or rec.get("verdict") or "running")
+        goal = VERDICTS[min(RANK.get(was, RANK["running"]), RANK["running"])]
+
     # 3. first_boot
-    if "first_boot" not in st["done"]:
+    if not a.rebuild and "first_boot" not in st["done"]:
         st["lift_lock"] = guest_lock_on(env_switches(os.path.join(proj, "recomp.env")))
         boot("first_boot", a.final_secs, a.rounds)
 
     # 4. spin the ladder
-    if not done() and best["verdict"] != "no-build" and not a.no_spin:
+    if not a.rebuild and not done() and best["verdict"] != "no-build" and not a.no_spin:
         for label, extra in LADDER:
             if label in st["done"]:
                 continue
@@ -1425,31 +1678,34 @@ def one_game(a, sdk, work, game_dir):
         "switches": env_switches(os.path.join(proj, "recomp.env")),
         "sdk_commit": "%s (%s)" % (head, br), "pad": pad_note,
         "run_env": list(a.run_env), "project": proj, "xbe": os.path.basename(xbe),
+        "xbe_sha256": xbe_sha, "rebuild": bool(a.rebuild),
     }
+    if a.rebuild:
+        info["goal"] = "as the recipe (%s)" % goal
+        info["recipe_verdict"] = rec.get("recipe_verdict") or rec.get("verdict")
 
     # 5-7. package, look, pad ladder
     package_ok = True
     exe = find_exe(proj)
+    pk = None
     if not a.no_package:
         if not exe:
             package_ok = False
         else:
             try:
-                info["package"] = make_package(proj, exe, name, info, a.run_env,
-                                               not a.no_zip, say)
+                pk = info["package"] = make_package(proj, exe, name, info, a.run_env, say)
             except (OSError, RuntimeError) as exc:
                 say("package failed: %s" % exc)
                 package_ok = False
-    if info.get("package"):
-        dexe = os.path.join(info["package"]["dir"], os.path.basename(exe))
+    if pk:
+        dexe = os.path.join(pk["dir"], os.path.basename(exe))
         idle("the look run")
         lk = look(dexe, game_dir, env, a.look_secs, os.path.join(proj, EXPORT_DIR, "look"),
                   seed_pad)
         info["look"] = {k: v for k, v in lk.items() if k != "frames"}
         say("look run: %s, picture %s%s" % (lk["verdict"], lk["picture"]["kind"],
                                             input_note(lk["input"])))
-        want = os.path.normcase(os.path.abspath(os.path.join(info["package"]["dir"],
-                                                             "recomp.env")))
+        want = os.path.normcase(os.path.abspath(os.path.join(pk["dir"], "recomp.env")))
         if not lk["env_file"] or os.path.normcase(os.path.abspath(lk["env_file"])) != want:
             say("look run: the package's own recomp.env was not read (read: %s)"
                 % lk["env_file"])
@@ -1464,7 +1720,7 @@ def one_game(a, sdk, work, game_dir):
         info["hints"] = lk["hints"]
         responded = lk["verdict"] == "responds"
         # the pad ladder: other generic pads, when the presses got no answer
-        if a.goal == "play" and seed_pad and not responded:
+        if a.goal == "play" and seed_pad and not responded and not a.rebuild:
             info["pads"] = []
             for pname, what, _ in PADS[1:]:
                 if left() == 0:
@@ -1487,24 +1743,42 @@ def one_game(a, sdk, work, game_dir):
                     if r["frames"]:
                         info["best_frame"] = keep_frame(r["frames"][-1], "pad_" + pname)
                     break
-        if responded:
-            os.makedirs(os.path.join(proj, "config"), exist_ok=True)
-            shutil.copyfile(seed_pad, os.path.join(proj, "config", "test_pad.txt"))
+        if responded and os.path.abspath(seed_pad) != os.path.abspath(kept_pad):
+            os.makedirs(os.path.dirname(kept_pad), exist_ok=True)
+            shutil.copyfile(seed_pad, kept_pad)
 
-    # 8. export
+    # 8. the launcher (compiled for this game, the verdict known), the report,
+    # the package sealed, the export
     info["reached"] = RANK[info["verdict"]] >= RANK[goal]
     info["package_ok"] = package_ok if not a.no_package else None
+    if pk:
+        try:
+            finish_package(pk, proj, info, sdk, env, not (a.no_launcher or a.rebuild), say)
+        except (OSError, RuntimeError) as exc:
+            say("package failed: %s" % exc)
+            info["package_ok"] = package_ok = False
     files = write_results(info, proj, say)
-    branch = export(info, proj, files, a.repo, a.push, say)
+    if pk and package_ok:
+        try:
+            seal_package(pk, proj, info, not a.no_zip, say)
+        except (OSError, RuntimeError) as exc:
+            say("package failed: %s" % exc)
+            info["package_ok"] = package_ok = False
+        files = write_results(info, proj, say)     # now with the zip's name
+    branch = None
+    if a.repo or not a.rebuild:      # a rebuild's project is a scratch copy of the recipe
+        branch = export(info, proj, files, a.repo, a.push, say)
     info["branch"] = branch
     say("")
     say("RESULT: %s (best: %s), goal %s %s%s" % (
-        info["verdict"], info["best_rung"], a.goal,
+        info["verdict"], info["best_rung"], info["goal"],
         "reached" if info["reached"] else "not reached",
         "; branch " + branch if branch else ""))
-    if info.get("package"):
-        say("playable build: %s%s" % (info["package"]["dir"],
+    if pk:
+        say("playable build: %s%s" % (pk["dir"],
                                       "" if package_ok else " (its check failed: see the report)"))
+        if pk.get("launcher"):
+            say("launcher: %s" % os.path.join(pk["dir"], pk["launcher"]))
     say("switches: %s" % (", ".join("%s=%s" % kv for kv in sorted(info["switches"].items()))
                           or "none"))
     say("report: %s" % os.path.join(proj, EXPORT_DIR, "report.md"))
