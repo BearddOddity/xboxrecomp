@@ -16,7 +16,6 @@
 - [[Crash Address Cheat Sheet]]
 - [[Road to the Title Screen]]
 - [[What 17 Games Taught Us]]
-- [[Burnout 3 Case Study]]
 - [[Asking for Help]]
 
 **Learn**
