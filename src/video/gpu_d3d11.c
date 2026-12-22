@@ -1543,7 +1543,7 @@ static void comb_fill(GpuCombCB *c, const Nv2aCombiner *rc, const uint32_t on[4]
     c->fogc[2] = (float)((rc->fog_color >> 16) & 0xFF) / 255.0f;
     c->fogc[3] = (float)(rc->fog_color >> 24) / 255.0f;
     for (i = 0; i < 4; i++) {
-        c->texon[i] = on[i];
+        c->texon[i] = on[i] | GPU_STAGE_CLIP(rc->clip_plane_mode, i);
         memcpy(c->uvx[i], uvx[i], sizeof c->uvx[i]);
     }
 }
