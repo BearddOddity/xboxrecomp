@@ -431,9 +431,9 @@ the CPU rasteriser draws as before.
   constant buffer is written only when its bytes change. Mapping one buffer
   with `WRITE_DISCARD` for every draw made the driver hand out a fresh copy
   each time, about an eighth of the executor thread in a race.
-- **Not done yet:** polygon offset, clip-plane and bump stage modes (they
-  read zero, as on the CPU route). A vertex
-  program that writes constants sees only its own vertex's writes.
+- **Not done yet:** polygon offset and bump stage modes (they read zero,
+  as on the CPU route). A vertex program that writes constants sees only
+  its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
   reading back, uploading and hashing: where to look when a title runs

@@ -31,8 +31,9 @@ typedef struct {
     float eye[3];                           /* SET_EYE_VECTOR, the same */
     /* Not read by nv2a_rc_eval; filled for a back end that emulates the combiners
      * itself (Nv2aBatch.comb). fog_color is SET_FOG_COLOR (R in bits 0-7, G 8-15,
-     * B 16-23, A 24-31); other_stage_input is SET_SHADER_OTHER_STAGE_INPUT. */
-    uint32_t fog_color, other_stage_input;
+     * B 16-23, A 24-31); other_stage_input is SET_SHADER_OTHER_STAGE_INPUT;
+     * clip_plane_mode is SET_SHADER_CLIP_PLANE_MODE, four bits a stage. */
+    uint32_t fog_color, other_stage_input, clip_plane_mode;
 } Nv2aCombiner;
 
 /* One pixel. Colours are r,g,b,a in [0,1]; `fog` is (fog colour, factor).

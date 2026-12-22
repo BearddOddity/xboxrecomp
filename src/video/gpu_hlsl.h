@@ -76,6 +76,9 @@ const char *gpu_hlsl_pipeline(void);
 #define GPU_STAGE_TEXELS       0x200u
 #define GPU_STAGE_INPUT(st)    ((uint32_t)(st) << 12)
 #define GPU_STAGE_MAPPING(map) ((uint32_t)(map) << 16)
+/* Stage i's four bits of SET_SHADER_CLIP_PLANE_MODE where texon has them:
+ * s, t, r, q from 16 up, set where 0 and above is cut rather than below 0. */
+#define GPU_STAGE_CLIP(mode, i) ((((mode) >> ((i) * 4)) & 15u) << 4)
 
 /* Constant-buffer layouts the shaders above declare. Sizes are multiples
  * of 16 bytes, as D3D11 requires. */
@@ -105,7 +108,8 @@ typedef struct {
     uint32_t misc[4];       /* control, final0, final1, stage program */
     float    fogc[4];       /* fog colour, r g b */
     uint32_t texon[4];      /* stage i: 1 has a texture, 2 alpha reads 1, 4 cube map,
-                               GPU_STAGE_* */
+    uint32_t texon[4];      /* stage i: 1 has a texture, 2 alpha reads 1, 4 cube map,
+                               GPU_STAGE_* and GPU_STAGE_CLIP */
     float    fill[4];       /* ps_fill's colour */
     float    uvx[4][4];     /* stage i: scale s, t and offset s, t into a render target */
     float    qz[4];         /* vs_quad's window z, 0..1; for ps_comb y z w: SET_EYE_VECTOR */

@@ -15,6 +15,14 @@ file(MAKE_DIRECTORY ${HLSL_OUT})
 add_test(NAME gpu-hlsl COMMAND gpu-hlsl-test ${HLSL_OUT})
 set_tests_properties(gpu-hlsl PROPERTIES FIXTURES_SETUP gpu_hlsl_text)
 
+# On Windows the pixel shader runs too, on D3D's software device.
+if(WIN32)
+    add_executable(gpu-hlsl-pixel-test gpu_hlsl_pixel_test.c ../../src/video/gpu_hlsl.c)
+    target_include_directories(gpu-hlsl-pixel-test PRIVATE ../../src/video ../../src/kernel)
+    target_link_libraries(gpu-hlsl-pixel-test PRIVATE d3d11 dxguid d3dcompiler)
+    add_test(NAME gpu-hlsl-pixel COMMAND gpu-hlsl-pixel-test)
+endif()
+
 # With glslangValidator on the path, every entry point must also compile as
 # HLSL (to SPIR-V; the D3D compiler itself only runs on Windows).
 find_program(GLSLANG_VALIDATOR glslangValidator)

@@ -678,7 +678,6 @@ static struct {
      * colour; until then the old "stage 0 texel * diffuse" stands in. */
     Nv2aCombiner rc;
     int      rc_seen;
-    uint32_t clip_plane_mode;           /* SET_SHADER_CLIP_PLANE_MODE */
     uint32_t alpha_test, alpha_func, alpha_ref;
     uint32_t fog_enable, fog_mode, fog_color;
     float    fog_param[2];
@@ -3425,7 +3424,7 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
     case 5:                                       /* CLIPPLANE */
         out[0] = out[1] = out[2] = out[3] = 0.0f;
         for (j = 0; j < 4; j++) {
-            int ge = (s_gpu.clip_plane_mode >> (st * 4 + j)) & 1;
+            int ge = (s_gpu.rc.clip_plane_mode >> (st * 4 + j)) & 1;
             if (ge ? c[j] >= 0.0f : c[j] < 0.0f)
                 return 0;
         }
@@ -6181,7 +6180,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         break;
     case 0x1E70: s_gpu.rc.stage_program = param; break;
     case 0x1E78: s_gpu.rc.other_stage_input = param; break;   /* SHADER_OTHER_STAGE_INPUT */
-    case 0x17F8: s_gpu.clip_plane_mode = param; break;
+    case 0x17F8: s_gpu.rc.clip_plane_mode = param; break;
 
     /* Alpha test and fog. */
     case 0x0300: s_gpu.alpha_test = param; break;
