@@ -165,7 +165,7 @@ What the fixed-function path leaves out:
 
 - **Vertex blending** (skinning).
 
-- **Point sprites.**
+- **Point sprites:** nothing, see [below](#points).
 
 ### Lighting
 
@@ -221,6 +221,29 @@ depth texture later. Read so, a host `D24S8` buffer gives the hardware's word,
 depth in the top 24 bits and 0 for the stencil, which is not kept. Float depths (`F24S8`, `F16`) are not read, and the host buffer holds z, so a
 map drawn into a w-buffer (`SET_CONTROL0`'s `Z_PERSPECTIVE_ENABLE`) holds
 other numbers than the hardware's. `tests/nv2a_shadow_map` checks it.
+
+## Points
+
+A point is drawn as a square of `SET_POINT_SIZE` eighths of a pixel around its
+position. The rules are the console's, read off the pictures published with
+`nxdk_pgraph_tests`:
+
+- **Size.** With `SET_POINT_PARAMS_ENABLE` a vertex program's `oPts.x` is the
+  size. The fixed function has `range * (1 / sqrt(A + B*d + C*d*d) + bias) + min`,
+  no smaller than `min` and no larger than `min + range`, where `d` is the
+  distance from the eye, not the depth. No point is larger than 63.875 pixels.
+- **Pixels.** Every pixel with its middle in the square or on its edge. The far
+  edge does not count for the sizes 1, 2, 4, 8, 16 and 32. So a size of 5 on the
+  middle of a pixel covers 5 pixels, 6 covers 7 and 8 covers 8.
+- **Sprites.** With `SET_POINT_SMOOTH_ENABLE` the fourth stage's coordinate runs
+  from 0 to 1 across and down the square. It does so for a linear texture too,
+  which is addressed in texels and so shows its first one. The other stages keep
+  the vertex's coordinate.
+
+Points are not culled, use their own polygon offset switch, and reach a render
+back end as two triangles with whole-pixel corners. Lines, and triangles drawn as
+points by `SET_FRONT_POLYGON_MODE`, are not done. `tests/nv2a_points` has the
+measured sizes.
 
 ## Anti-Aliased Surfaces
 
