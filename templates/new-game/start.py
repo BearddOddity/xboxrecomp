@@ -237,6 +237,11 @@ def main(argv=None):
     git("--version")           # git missing: say so before anything else
     if subprocess.run(["git", "-C", HERE, "rev-parse"], stderr=subprocess.DEVNULL).returncode:
         git("init", "-q")      # a downloaded zip or a plain copy
+    # 1: inside this repo and not ignored. 128: outside it, as it should be.
+    if subprocess.run(["git", "-C", HERE, "check-ignore", "-q", game],
+                      stderr=subprocess.DEVNULL).returncode == 1:
+        sys.exit("%s is inside this repo, so \"git add -A\" would commit your game files.\n"
+                 "Move them to game/ here (git ignores it) or out of the repo." % game)
     sdk = find_sdk()
     print("SDK: %s" % sdk)
     if is_clone():

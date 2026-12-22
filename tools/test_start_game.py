@@ -368,3 +368,16 @@ def test_template_keeps_game_files_and_frames_out_of_git(tmp_path):
              "first_boot/round1/logs/best_frame.bmp", "env_probe/x.log", "build_watch.log",
              "xbox_kernel.log"]
     assert git(tmp_path, "check-ignore", *paths).splitlines() == paths
+
+
+def test_game_files_git_would_commit_stop_the_start(world):
+    pc = template_repo(world)
+    for name in ("My Game", "game"):
+        shutil.copytree(world / "My Game Files", pc / name)
+    text = start(world, pc, "--game-dir", str(pc / "My Game"), ok=False)
+    assert "would commit your game files" in text and calls(world) == []
+    shutil.copy(world / "My Game Files" / "default.xbe", pc / "default.xbe")
+    assert "would commit" in start(world, pc, "--game-dir", str(pc), ok=False)
+    (pc / "default.xbe").unlink()
+    shutil.rmtree(pc / "My Game")
+    start(world, pc, "--game-dir", str(pc / "game"))       # ignored: fine
