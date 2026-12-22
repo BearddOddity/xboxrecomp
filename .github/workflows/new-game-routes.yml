@@ -6,10 +6,6 @@ on:
     branches: [claude/project-thread-noo43n]
 permissions:
   contents: read
-concurrency:
-  group: new-game-routes-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   start:
     strategy:
@@ -38,7 +34,7 @@ jobs:
           echo "$fix" && $fix
       - name: start.py in a copy of the template repo
         run: |
-          mkdir -p ../disc ../my-game-recomp
+          mkdir -p ../disc ../pc/my-game-recomp
           $PY - ../disc/Default.xbe <<'PY'
           import struct, sys
           sys.path.insert(0, ".")
@@ -48,16 +44,16 @@ jobs:
           struct.pack_into("<I", xbe, 0x128, mkxbe.TEXT_VA ^ ENTRY_RETAIL_XOR)
           open(sys.argv[1], "wb").write(xbe)
           PY
-          cp templates/new-game/{README.md,.gitignore,start.py} ../my-game-recomp
-          cd ../my-game-recomp
+          cp templates/new-game/{README.md,.gitignore,start.py} ../pc/my-game-recomp
+          cd ../pc/my-game-recomp       # no SDK beside it: start.py clones it
           sed -i.bak 's#^SDK_BRANCH = .*#SDK_BRANCH = "${{ github.ref_name }}"#' start.py && rm start.py.bak
-          $PY start.py --game-dir ../disc --rounds 1 --secs 3 --final-secs 5
+          $PY start.py --game-dir ../../disc --rounds 1 --secs 3 --final-secs 5
           git status --short
           grep -h "GUEST\|returned\|CRASH\|FBWIN\|mapped 65" first_boot/round1/logs/plain1.log
           grep -q "Game returned" first_boot/round1/logs/plain1.log
       - name: Logs of a failed start
         if: failure()
-        run: tail -n 150 ../my-game-recomp/build_watch.log ../my-game-recomp/first_boot/steps.log ../my-game-recomp/first_boot/round1/logs/plain1.log || true
+        run: tail -n 150 ../pc/my-game-recomp/build_watch.log ../pc/my-game-recomp/first_boot/steps.log ../pc/my-game-recomp/first_boot/round1/logs/plain1.log || true
       - name: Runtime tests
         if: always()
         run: |
