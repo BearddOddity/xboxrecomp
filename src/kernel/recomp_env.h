@@ -9,6 +9,8 @@
 #ifndef RECOMP_ENV_H
 #define RECOMP_ENV_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -27,6 +29,20 @@ extern "C" {
  * Returns the number of variables applied, or -1 if there is no file.
  */
 int recomp_env_load(const char *path);
+
+/**
+ * The folder of the running program, with a trailing separator.
+ * Returns 1, or 0 when the host does not say or it does not fit.
+ */
+int recomp_exe_dir(char *out, size_t cap);
+
+/**
+ * True when the file `path` exists. The console's file system ignores case
+ * and discs are extracted as default.xbe, Default.xbe or DEFAULT.XBE, so on a
+ * host that minds case the file name (not its folders) also matches in
+ * another spelling, and `path` then gets the one on disk.
+ */
+int recomp_find_file(char *path);
 
 #ifdef __cplusplus
 }

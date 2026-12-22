@@ -1,6 +1,7 @@
 """Start this game: get the SDK, fill the project in, then lift, build and probe.
 
-    py -3 start.py --game-dir "D:/games/My Game"        (Linux/macOS: python3)
+    py -3 start.py --game-dir "D:/games/My Game"        Windows
+    python3 start.py --game-dir ~/games/my-game         Linux, macOS
 
 --game-dir is the folder with your own copy of the game (default.xbe and its
 data). Leave it out and game/ is used when it holds a default.xbe; otherwise
@@ -12,12 +13,14 @@ never overwrites a file you edited. It runs, in order:
      clone, or a ../xboxrecomp clone. With none of them it clones the SDK into
      xboxrecomp/, which git ignores here, and game.toml's [toolkit] records
      the commit, so another PC gets the same SDK.
-  2. tools.setup_check: is this PC ready? Stops with the fixes if not.
+  2. tools.setup_check: is this PC ready? Stops with the fixes if not. The one
+     Python package the tools need, capstone, start.py gets itself when it is
+     missing: into .venv in the SDK's folder, not into your Python.
   3. tools.new_game --xbe: fills in the entry point, names and recomp.env.
   4. tools.first_boot: lift, build, find the RECOMP_* switches the game needs.
      Options this script does not know go to it (--final-secs 300, ...).
 
-    py -3 start.py --update        move the SDK to its newest commit, and stop
+    start.py --update        move the SDK to its newest commit, and stop
 
 Only the standard library is used: this runs before the SDK is there.
 """
@@ -25,6 +28,7 @@ Only the standard library is used: this runs before the SDK is there.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -156,25 +160,59 @@ def update_sdk():
     print("SDK now at %s" % git("log", "-1", "--format=%h %s", cwd=OWN_SDK))
 
 
+def sdk_python(sdk):
+    """The Python for the SDK's tools: this one, or one of its own in the SDK's
+    .venv when this one has no capstone. Many Linux and macOS Pythons refuse a
+    plain pip install, so nothing is installed into yours, on any system."""
+    if importlib.util.find_spec("capstone") or sys.version_info < (3, 10):
+        return sys.executable       # one too old is for setup_check to report
+    venv = os.path.join(sdk, ".venv")
+    exe = os.path.join(venv, *(("Scripts", "python.exe") if os.name == "nt" else ("bin", "python3")))
+
+    def runs(code):
+        try:
+            return subprocess.run([exe, "-c", code], stderr=subprocess.DEVNULL).returncode == 0
+        except OSError:
+            return False
+    if runs("import capstone"):
+        return exe
+    print("getting capstone, the disassembler the tools use -> %s" % venv)
+    if not runs(""):                # none yet, or its Python has been removed
+        if subprocess.call([sys.executable, "-m", "venv", "--clear", venv]):
+            return sys.executable   # setup_check names what is missing
+    subprocess.call([exe, "-m", "pip", "install", "-q", "--disable-pip-version-check", "capstone"])
+    return exe
+
+
+def xbe_in(folder):
+    """The default.xbe in folder, or "". Extractors write Default.xbe and
+    DEFAULT.XBE too, which Linux keeps apart."""
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if name.lower() == "default.xbe":
+            return os.path.join(folder, name)
+    return ""
+
+
 def game_folder(given):
     """The folder with default.xbe: --game-dir, game/, or the answer to a question."""
     path = given
-    if not path and os.path.isfile(os.path.join(HERE, "game", "default.xbe")):
+    if not path and xbe_in(os.path.join(HERE, "game")):
         path = os.path.join(HERE, "game")
     if not path and sys.stdin.isatty():
         path = input("Folder with your game's default.xbe: ")
-    path = os.path.abspath(path.strip().strip('"')) if path else ""
+    # A folder dragged into the terminal arrives in quotes; ~ is yours to use.
+    path = os.path.abspath(os.path.expanduser(path.strip().strip("\"'"))) if path else ""
     if os.path.basename(path).lower() == "default.xbe":
         path = os.path.dirname(path)
-    if not path or not os.path.isfile(os.path.join(path, "default.xbe")):
+    if not path or not xbe_in(path):
         sys.exit("no default.xbe in %s: pass --game-dir with the folder your game was\n"
                  "extracted to, or put the files in game/ here (git ignores it)"
                  % (path or "game/"))
     return path
 
 
-def tool(sdk, name, *args):
-    cmd = [sys.executable, "-m", "tools." + name, *args]
+def tool(python, sdk, name, *args):
+    cmd = [python, "-m", "tools." + name, *args]
     return subprocess.call(cmd, cwd=sdk, env=dict(os.environ, PYTHONPATH=sdk)) == 0
 
 
@@ -189,7 +227,7 @@ def main(argv=None):
         update_sdk()
         return 0
     game = game_folder(args.game_dir)
-    xbe = os.path.join(game, "default.xbe")
+    xbe = xbe_in(game)
     git("--version")           # git missing: say so before anything else
     if subprocess.run(["git", "-C", HERE, "rev-parse"], stderr=subprocess.DEVNULL).returncode:
         git("init", "-q")      # a downloaded zip or a plain copy
@@ -197,7 +235,8 @@ def main(argv=None):
     print("SDK: %s" % sdk)
     if is_clone():
         ignore_clone()
-    if not tool(sdk, "setup_check", "--xbe", xbe, "--log", ""):
+    python = sdk_python(sdk)
+    if not tool(python, sdk, "setup_check", "--xbe", xbe, "--log", ""):
         print("Commands in the Fix lines run from %s. Then run start.py again." % sdk)
         return 1
     fill = [HERE, "--xbe", xbe]
@@ -206,8 +245,8 @@ def main(argv=None):
         fill += ["--toml", "--toolkit-url", git("remote", "get-url", "origin", cwd=sdk),
                  "--toolkit-branch", SDK_BRANCH if branch == "HEAD" else branch,
                  "--toolkit-commit", git("rev-parse", "HEAD", cwd=sdk)]
-    if not (tool(sdk, "new_game", *fill)
-            and tool(sdk, "first_boot", HERE, "--game-dir", game, *extra)):
+    if not (tool(python, sdk, "new_game", *fill)
+            and tool(python, sdk, "first_boot", HERE, "--game-dir", game, *extra)):
         return 1
     print("Done. The last picture is first_boot/round<N>/logs/best_frame.bmp, the switches\n"
           "are in recomp.env. Save it: git add -A && git commit -m \"First boot\" && git push")

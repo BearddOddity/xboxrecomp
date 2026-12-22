@@ -508,8 +508,9 @@ def fill_main_c(dest, info):
         return None   # already filled in by hand: never clobber
     name = info["title_name"] or "Untitled"
     text = text.replace(old, "#define YOUR_GAME_ENTRY_POINT   0x%08X" % info["entry"])
-    text = text.replace('"game\\\\Your Game Title\\\\default.xbe"', '"game\\\\default.xbe"')
-    text = text.replace('"game\\\\Your Game Title"', '"game"')
+    # with backslashes: a main.c from before the template ran on Linux and macOS
+    text = re.sub(r'"game(/|\\\\)Your Game Title(\1default\.xbe)?"',
+                  lambda m: '"game%s"' % (m.group(2) or ""), text)
     text = text.replace(" *   Title ID:    0x00000000", " *   Title ID:    0x%08X" % info["title_id"])
     text = text.replace(" *   Entry point: 0x00000000", " *   Entry point: 0x%08X" % info["entry"])
     # C string and comment safe: no backslash, quote, % or */

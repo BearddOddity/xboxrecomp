@@ -45,7 +45,21 @@ def test_posix_libs():
     assert sc.check_posix_libs("Windows") == []
     libs = sc.check_posix_libs("Linux", which=lambda _: "pkg-config",
                                run=lambda cmd: "2.30.0" if cmd[-1] == "sdl2" else "")
-    assert [c.status for c in libs] == [sc.PASS, sc.FAIL]
+    assert [c.status for c in libs] == [sc.PASS, sc.FAIL, sc.FAIL]
+    assert [c.name[9:] for c in libs] == ["sdl2", "epoxy", "openssl"]
+    # the build cannot do without these two either, and one command brings all of it
+    for system, command in (("Linux", "install_deps.sh"), ("Darwin", "brew install")):
+        no_make = sc.check_posix_libs(system, which=lambda n: n == "pkg-config", run=lambda _: "3.0")
+        assert [c.status for c in no_make] == [sc.FAIL] + [sc.PASS] * 3
+        no_pkg = sc.check_posix_libs(system, which=lambda n: n == "ninja")
+        assert [c.status for c in no_pkg] == [sc.FAIL] and command in no_pkg[0].fix
+        assert command in sc.check_cmake(system, which=lambda _: None).fix
+    assert "cmake.org" in sc.check_cmake("Windows", which=lambda _: None).fix
+
+
+def test_a_python_that_refuses_pip_gets_a_fix_that_works(monkeypatch):
+    monkeypatch.setattr(sc, "managed_python", lambda: True)
+    assert "-m venv .venv" in sc.check_module("no_such_mod_xyz", True, "x").fix
 
 
 def test_checkout_and_build(tmp_path):

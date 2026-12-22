@@ -18,6 +18,12 @@ project(your_game_recomp C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+# Make and Ninja build one configuration, and with none named they compile
+# without optimisation: the game would crawl. (Visual Studio picks at build time.)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
+endif()
+
 # Common definitions
 add_compile_definitions(
     WIN32_LEAN_AND_MEAN
@@ -61,23 +67,25 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 # One generated chunk per title tends to hold MSVC's optimiser for hours (or
 # tens of GB) while the rest build in minutes, and its size does not give it
 # away. List such chunks in slow_chunks.txt (one file name per line, #
-# comments) and they are built without optimisation (/Od). Delete a line to
-# try one optimised again after regenerating. tools.build_watch adds them for
-# you.
+# comments) and they are built without optimisation (/Od, or -O0 with GCC and
+# Clang). Delete a line to try one optimised again after regenerating.
+# tools.build_watch adds them for you.
+set(_xr_no_opt -O0)
 if(MSVC)
-    set(_xr_slow_list "${CMAKE_CURRENT_SOURCE_DIR}/slow_chunks.txt")
-    if(EXISTS "${_xr_slow_list}")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_xr_slow_list}")
-        file(STRINGS "${_xr_slow_list}" _xr_slow REGEX "^[^#]")
-        foreach(_name ${_xr_slow})
-            string(STRIP "${_name}" _name)
-            if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen/${_name}")
-                message(STATUS "${_name}: listed in slow_chunks.txt, built at /Od")
-                set_source_files_properties("src/recomp/gen/${_name}"
-                    PROPERTIES COMPILE_OPTIONS /Od)
-            endif()
-        endforeach()
-    endif()
+    set(_xr_no_opt /Od)
+endif()
+set(_xr_slow_list "${CMAKE_CURRENT_SOURCE_DIR}/slow_chunks.txt")
+if(EXISTS "${_xr_slow_list}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_xr_slow_list}")
+    file(STRINGS "${_xr_slow_list}" _xr_slow REGEX "^[^#]")
+    foreach(_name ${_xr_slow})
+        string(STRIP "${_name}" _name)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen/${_name}")
+            message(STATUS "${_name}: listed in slow_chunks.txt, built at ${_xr_no_opt}")
+            set_source_files_properties("src/recomp/gen/${_name}"
+                PROPERTIES COMPILE_OPTIONS ${_xr_no_opt})
+        endif()
+    endforeach()
 endif()
 
 # Core game sources
@@ -112,17 +120,30 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${XBOXRECOMP_DIR}/include
 )
 
-# Windows SDK libraries needed at link time
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    d3d11
-    dxgi
-    dxguid
-    $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>   # see src/input/CMakeLists.txt
-    winmm
-    # Lets the fault handler resolve the host RIP back to the generated
-    # function's symbol, i.e. to the guest function that faulted.
-    dbghelp
-)
+if(WIN32)
+    # Windows SDK libraries needed at link time
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        d3d11
+        dxgi
+        dxguid
+        $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>   # see src/input/CMakeLists.txt
+        winmm
+        # Lets the fault handler resolve the host RIP back to the generated
+        # function's symbol, i.e. to the guest function that faulted.
+        dbghelp
+    )
+else()
+    # Linux and macOS: SDL2, OpenGL and OpenSSL come with the xboxrecomp target.
+    # The exported symbols are what names that function here (dladdr).
+    set_target_properties(${PROJECT_NAME} PROPERTIES ENABLE_EXPORTS ON)
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+if(NOT MSVC)
+    # What MSVC does anyway and the generated code counts on: guest memory is
+    # read as any type, and signed arithmetic wraps as it does on the CPU.
+    target_compile_options(${PROJECT_NAME} PRIVATE -fno-strict-aliasing -fwrapv)
+endif()
 
 # MSVC-specific: large address aware, increase section limit for big generated files
 if(MSVC)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -63,6 +65,10 @@ def world(tmp_path, monkeypatch):
     (sdk / ".gitignore").write_text("__pycache__/\n")
     git(sdk, "init", "-q", "-b", "contribution")
     commit(sdk)
+    # capstone is "installed": start.py would go and get it
+    (tmp_path / "py").mkdir()
+    (tmp_path / "py" / "capstone.py").write_text("")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "py"))
     game = tmp_path / "My Game Files"
     game.mkdir()
     _fake_xbe(game / "default.xbe")
@@ -249,6 +255,69 @@ def test_game_folder_is_found_and_the_xbe_itself_is_accepted(world):
     start(world, pc)
     assert [c[3] for c in calls(world) if c[0] == "first_boot"] == [
         str(world / "My Game Files"), str(pc / "game")]
+
+
+def test_any_spelling_of_the_xbe_and_a_home_folder(world, monkeypatch):
+    """Linux keeps Default.xbe and default.xbe apart; the console does not."""
+    files = world / "My Game Files"
+    (files / "default.xbe").rename(files / "DEFAULT.xbe")
+    pc = template_repo(world)
+    monkeypatch.setenv("HOME", str(world))
+    monkeypatch.setenv("USERPROFILE", str(world))
+    start(world, pc, "--game-dir", "'~/My Game Files'")
+    assert calls(world)[0][1:3] == ["--xbe", str(files / "DEFAULT.xbe")]
+    assert "0x00012345" in (pc / "src" / "main.c").read_text()
+    files.rename(pc / "game")
+    start(world, pc)
+    assert calls(world)[-1][3] == str(pc / "game")
+
+
+@pytest.fixture
+def start_py():
+    spec = importlib.util.spec_from_file_location("start_py", TEMPLATE / "start.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("have, venv_works, does", [
+    ("none", True, ["venv", "pip"]),
+    ("none", False, ["venv"]),              # Debian without python3-venv
+    ("removed", True, ["venv", "pip"]),     # its Python was upgraded away
+    ("empty", True, ["pip"]),
+    ("ready", True, []),
+])
+def test_capstone_goes_into_a_venv_of_the_sdk(start_py, tmp_path, monkeypatch, have, venv_works, does):
+    """Many Linux and macOS Pythons refuse pip install: nobody has to know that."""
+    exe = os.path.join(str(tmp_path), ".venv", *(("Scripts", "python.exe") if os.name == "nt"
+                                                 else ("bin", "python3")))
+    done = []
+
+    def run(cmd, **kw):
+        assert cmd[0] == exe
+        if have == "none":
+            raise FileNotFoundError(exe)
+        return subprocess.CompletedProcess(cmd, {"removed": 1, "empty": int("capstone" in cmd[2]),
+                                                 "ready": 0}[have])
+
+    def call(cmd):
+        done.append(cmd[2])
+        if cmd[2] == "venv":
+            assert cmd[0] == sys.executable and cmd[-1] == str(tmp_path / ".venv")
+            return 0 if venv_works else 1
+        assert cmd[0] == exe and cmd[-1] == "capstone"
+        return 0
+    monkeypatch.setattr(start_py.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(start_py.subprocess, "run", run)
+    monkeypatch.setattr(start_py.subprocess, "call", call)
+    assert start_py.sdk_python(str(tmp_path)) == (exe if venv_works else sys.executable)
+    assert done == does
+
+
+def test_a_python_with_capstone_is_used_as_it_is(start_py, tmp_path, monkeypatch):
+    monkeypatch.setattr(start_py.importlib.util, "find_spec", lambda name: object())
+    assert start_py.sdk_python(str(tmp_path)) == sys.executable
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_failed_setup_check_stops_before_the_fill(world, monkeypatch):

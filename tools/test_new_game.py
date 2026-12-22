@@ -415,7 +415,7 @@ def test_xbe_fills_main_c_and_toml(tmp_path):
                           "--toolkit-tag", "v1.0.0"]) == 0
     main_c = (dest / "src" / "main.c").read_text()
     assert "#define YOUR_GAME_ENTRY_POINT   0x00012345" in main_c
-    assert '"game\\\\default.xbe"' in main_c
+    assert '"game/default.xbe"' in main_c and "Your Game Title" not in main_c
     assert "Title ID:    0x12345678" in main_c
     assert "=== Test: Game - Static Recompilation ===" in main_c
     assert "Your Game Title" not in main_c
