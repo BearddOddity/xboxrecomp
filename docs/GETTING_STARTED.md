@@ -2,7 +2,7 @@
 
 > Part of the [Documentation Index](INDEX.md)
 
-This guide walks you through recompiling your first Xbox game, from extracting the XBE to getting the game running on Windows.
+This guide walks you through recompiling your first Xbox game, from extracting the XBE to getting the game running on Windows, Linux or macOS.
 
 ## What You Need
 
@@ -27,7 +27,7 @@ analysis half, and reports of what breaks on the OpenGL path are welcome.
   Windows; GCC or Clang elsewhere
 - **Linux**: `bash tools/linux/install_deps.sh` installs SDL2, libepoxy,
   OpenSSL and ffmpeg for the OpenGL backend (apt/pacman/dnf, needs sudo)
-- **macOS**: `brew install sdl2 libepoxy`
+- **macOS**: `brew install cmake sdl2 libepoxy pkg-config openssl@3`
 - An original Xbox game disc image (ISO/XISO) — you must own the game
 
 > **On the `py -3` in every command below.** That is the Windows Python
@@ -54,8 +54,8 @@ Optional but very helpful:
 > **Start here: your game lives in its own repo.** Never commit game work to xboxrecomp.
 > **[Game Repo Workflow](GAME_REPO_WORKFLOW.md)** has the three ways to start one: a GitHub template,
 > your fork as a submodule (to send SDK fixes back), or by hand.
-> Each ends in `py -3 start.py --game-dir "D:/games/My Game"` in your project, which runs
-> Steps 2 to 7 for you. The manual steps below still work if you prefer them.
+> Each ends in `py -3 start.py --game-dir "D:/games/My Game"` in your project
+> (`python3 start.py ...` on Linux and macOS), which runs Steps 2 to 7 for you. The manual steps below still work if you prefer them.
 
 Two directories, and it matters which is which:
 
@@ -335,7 +335,7 @@ Or fill in the three constants by hand from your Step 2 output:
 #define YOUR_GAME_DIR           "game"
 ```
 
-The template already does the rest of the boot in order: install the VEH crash
+The template already does the rest of the boot in order: install the crash
 handler, load the XBE, `xbox_MemoryLayoutInit`, `xbox_kernel_init`,
 `xbox_path_init`, `xbox_kernel_bridge_init`, set `g_esp = XBOX_STACK_TOP`,
 `recomp_dispatch_init()`, then call `xbe_entry_point()` — the generated function
@@ -343,7 +343,7 @@ named after your entry point VA.
 
 **3. Game data** — put the extracted `default.xbe` and data files where
 `YOUR_GAME_DIR` points. Relative paths count from the folder you run in; if the
-XBE is not there, the `.exe`'s own folder is tried. Or leave them where they are and set
+XBE is not there, the program's own folder is tried. Or leave them where they are and set
 `RECOMP_GAME_DIR` to that folder before running (for example
 `$env:RECOMP_GAME_DIR = "D:\Games\MyGame"` in PowerShell); it then loads
 `default.xbe` from there too.
@@ -363,14 +363,15 @@ From `my_xbox_game/` — **not** from the toolkit clone:
 cmake -S . -B build
 cmake --build build --config Release
 build\Release\my_game.exe 2>stderr.txt      # named after project() in your CMakeLists
+./build/my_game 2>stderr.txt               # the same on Linux and macOS
 ```
 
 In most titles one generated chunk still holds the optimiser for an hour or
 more, and its size does not give it away (4 titles in a row: 0.6-1.4 MB chunks
 stalled while a 4.6 MB one built in 5 minutes). `tools.build_watch` runs the
 build for you. A chunk still compiling after 10 minutes, or a compiler holding
-more than 6 GB, goes into `slow_chunks.txt` (built at `/Od`, see the
-template's `CMakeLists.txt`); then it configures and builds again:
+more than 6 GB, goes into `slow_chunks.txt` (built at `/Od`, or `-O0` with GCC
+and Clang, see the template's `CMakeLists.txt`); then it configures and builds again:
 
 ```bash
 py -3 -m tools.build_watch path/to/my_xbox_game   # run from the xboxrecomp clone

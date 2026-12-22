@@ -16,11 +16,12 @@ of the game: no game files are in this repo, and none may be added to it.
 ## Build it
 
 ```bash
-py -3 start.py --game-dir "D:/games/My Game"
+py -3 start.py --game-dir "D:/games/My Game"       # Windows
+python3 start.py --game-dir ~/games/my-game        # Linux, macOS
 ```
 
-(Linux/macOS: `python3 start.py ...`.) `--game-dir` is the folder your game was
-extracted to, the one with `default.xbe` in it.
+`--game-dir` is the folder your game was extracted to, the one with
+`default.xbe` in it.
 
 `start.py` gets the SDK, checks this PC has the build tools and says how to fix
 what is missing, then lifts, builds and probes the game. The first run can take
@@ -39,7 +40,7 @@ an hour. Run it again after a pull; it never overwrites a file you edited.
 
 ## The SDK
 
-- **Get a newer one:** `py -3 start.py --update`
+- **Get a newer one:** `py -3 start.py --update` (`python3` on Linux and macOS)
 - **Fixed something in it?** Link your fork, then open a pull request from it:
   see [Game Repo Workflow](https://github.com/BearddOddity/xboxrecomp/blob/contribution/docs/GAME_REPO_WORKFLOW.md).
 

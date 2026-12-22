@@ -13,13 +13,26 @@
 | Fix the SDK too, and send fixes back | [B. Contributor](#b-contributor-your-fork-as-a-submodule) | Your fork, as the `xboxrecomp/` submodule |
 | Do each step myself, on this PC or on GitHub | [C. By hand](#c-by-hand-local-or-github) | A clone beside your project |
 
-All three give you the same project files, and all three go on with the same command:
+All three give you the same project files, and all three go on with the same command, on Windows, Linux and macOS:
 
 ```bash
-py -3 start.py --game-dir "D:/games/My Game"
+py -3 start.py --game-dir "D:/games/My Game"       # Windows
+python3 start.py --game-dir ~/games/my-game        # Linux, macOS
 ```
 
-It finds the SDK, checks your PC, fills in what is still a placeholder from your `default.xbe`, then lifts, builds and finds the switches the game needs (`tools.first_boot`). Run it as often as you like: it never overwrites a file you edited. Building and running the game needs Windows; on Linux and macOS (`python3 start.py`) it stops after the lift, at the build.
+It finds the SDK, checks your PC, fills in what is still a placeholder from your `default.xbe`, then lifts, builds and finds the switches the game needs (`tools.first_boot`). Run it as often as you like: it never overwrites a file you edited.
+
+What each system needs first. `start.py` checks it, names what is missing and gives the command below, so you can also just run it:
+
+| System | Once per PC |
+|---|---|
+| Windows | [Python](https://www.python.org/downloads/), [Git](https://git-scm.com/), [CMake](https://cmake.org/download/) and Visual Studio 2022 with **Desktop development with C++** |
+| Linux | Python 3.10+ and Git from your package manager, then `bash tools/linux/install_deps.sh` in the SDK folder (Debian, Ubuntu, Arch, Fedora) |
+| macOS | [Homebrew](https://brew.sh), then `brew install python cmake sdl2 libepoxy pkg-config openssl@3` |
+
+The one Python package the tools need is not on the list: `start.py` keeps it in `.venv` inside the SDK folder. Pictures come from Direct3D 11 on Windows and OpenGL on Linux and macOS, where fewer games have been tried. Use an Apple Silicon Mac if you can: on an Intel one the runtime does not emulate the sound chip or the USB pads, so a game that waits for either stops there.
+
+The commands below say `py -3`, the Windows launcher. On Linux and macOS type `python3`.
 
 You can [change from A or C to B](#start-contributing-later) later with one command.
 
@@ -116,7 +129,7 @@ The template repo holds three files (`README.md`, `.gitignore`, `start.py`). `st
 
    | File | Fill in |
    |---|---|
-   | `CMakeLists.txt` | `project(your_game_recomp C)`: the name your `.exe` gets |
+   | `CMakeLists.txt` | `project(your_game_recomp C)`: the name your program gets |
    | `src/main.c` | The entry point, XBE path and game folder. `py -3 -m tools.xbe_parser <default.xbe>`, run in `xboxrecomp/`, prints the entry point |
    | `recomp.env` | The game's switches. Make the file with `py -3 -m tools.env_table ../my-game-recomp/recomp.env`, run in `xboxrecomp/` |
    | `README.md` | The title |

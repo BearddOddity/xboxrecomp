@@ -6,8 +6,8 @@ Thanks for your interest in contributing to the Xbox static recompilation toolki
 
 You need:
 
-- **Windows 10/11** (the runtime targets Win32 APIs directly)
-- **Visual Studio 2022** with the C/C++ workload (MSVC compiler required)
+- **Windows 10/11** (the runtime targets Win32 APIs directly), or [Linux or macOS](#macos-and-linux)
+- **Visual Studio 2022** with the C/C++ workload on Windows; GCC or Clang elsewhere
 - **CMake 3.20+**
 - **Python 3.10+** with `capstone` installed (`py -3 -m pip install capstone`: plain `pip` can belong to a different Python than `py -3`)
 - **Git**
@@ -23,7 +23,7 @@ cmake --build build --config Release
 
 This produces six static libraries in `build/src/*/Release/`. See the [README](README.md) for the full architecture diagram and library descriptions.
 
-### macOS
+### macOS and Linux
 
 The toolkit and its tests build and run here too — the runtime's Win32 calls go
 through the POSIX shims in `src/platform/`. One command sets everything up:
