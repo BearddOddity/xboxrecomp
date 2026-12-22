@@ -3,7 +3,7 @@
 name: New game routes
 on:
   push:
-    branches: [claude/project-thread-noo43n]
+    branches: [claude/project-thread-qpk9j5]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-latest]     # windows-2022 and ubuntu-24.04 passed at a5d1439
+        os: [macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -34,6 +34,12 @@ jobs:
           echo "$fix"; brew list --versions cmake sdl2 libepoxy pkgconf openssl@3 || true
           # Homebrew builds newer versions from source on Intel: keep what is there
           HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_AUTO_UPDATE=1 $fix
+      - name: openssl@3 only in its own folder, as a fresh Homebrew leaves it
+        if: runner.os == 'macOS'
+        run: |
+          brew unlink openssl@3
+          if pkg-config --modversion openssl; then echo "still in the shared folders"; exit 1; fi
+          python3 -m tools.setup_check --log "" | grep -i "openssl"
       - name: start.py in a copy of the template repo
         run: |
           mkdir -p ../disc ../pc/my-game-recomp
