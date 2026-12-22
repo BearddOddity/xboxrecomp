@@ -290,6 +290,30 @@ shows the split:
 `tests/nv2a_vertex_reuse` draws indexed grids against expanded copies of the
 same triangles and requires identical pixels.
 
+## Dot-Product Stages
+
+A texture stage in a dot-product mode multiplies its coordinate (s, t, r) by the
+colour an earlier stage read, a normal map as a rule, and two or three such
+stages in a row multiply a normal by a matrix. The last one reads its texture
+there: `DOT_ST` at the point, `DOT_STR_CUBE` in the direction,
+`DOT_RFLCT_SPEC` and `DOT_RFLCT_SPEC_CONST` in the direction the eye is
+reflected about the normal, with `DOT_RFLCT_DIFF` in the stage before them for
+the normal itself. `DPNDNT_AR` and `DPNDNT_GB` take two channels of the colour
+as coordinates. `SET_SHADER_OTHER_STAGE_INPUT` names the earlier stage and
+`SET_DOT_RGBMAPPING` how its bytes stand for 0 to 1 or -1 to 1, or that they are
+two 16-bit numbers (`HILO`). The formulas are those of OpenGL's
+`NV_texture_shader`, which describes the same unit. The cube map modes and the
+six mappings agree with the console pictures published for `nxdk_pgraph_tests`,
+also in that a direction of zero reads the first texel of the +X face; `DOT_ST`
+and the two `DPNDNT` modes are not checked against a console. A stage whose row
+is not complete reads zero.
+
+Not done: depth replacement (`DOT_ZW`) and `BRDF` read zero, and `DOT_STR_3D`
+reads a 2D texture, since volume textures are not sampled.
+`tests/nv2a_dot_stages` checks each mode. The D3D11 back end does the same in
+its pixel shader, and `tests/gpu_d3d11_dot_stages` compares its pictures with the
+CPU rasteriser's.
+
 ## Interpolation
 
 The CPU rasteriser interpolates texture coordinates, colours (diffuse and
@@ -407,9 +431,9 @@ the CPU rasteriser draws as before.
   constant buffer is written only when its bytes change. Mapping one buffer
   with `WRITE_DISCARD` for every draw made the driver hand out a fresh copy
   each time, about an eighth of the executor thread in a race.
-- **Not done yet:** polygon offset, bump and dot-product stage modes (they
-  read zero, as on the CPU route). A vertex
-  program that writes constants sees only its own vertex's writes.
+- **Not done yet:** polygon offset and bump stage modes (they read zero,
+  as on the CPU route). A vertex program that writes constants sees only
+  its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
   reading back, uploading and hashing: where to look when a title runs

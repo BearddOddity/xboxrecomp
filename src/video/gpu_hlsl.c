@@ -21,8 +21,9 @@
  * (s/q, t/q; q = 0 reads as 1), cube map (the face the direction points
  * at; without a cube texture s, t), pass-through (the clamped coordinate),
  * clip plane (drops the pixel by the signs of the coordinate, else zero);
- * a stage with no texture reads (1,1,1,1) as a failed fetch does, and the
- * modes the CPU path reads as zero (bump, dot product) read zero here too.
+ * a stage with no texture reads (1,1,1,1) as a failed fetch does. The
+ * dot-product and dependent stages are its rc_dot_stage. Bump, BRDF and
+ * depth replacement read zero here too.
  */
 #include "gpu_hlsl.h"
 
@@ -332,7 +333,7 @@ static const char k_pipeline[] =
 "  uint4  texon;  /* per stage: 1 texture, 2 alpha reads 1, 4 cube map, 16.. clip plane */\n"
 "  float4 fill;\n"
 "  float4 uvx[4]; /* per stage: scale s t, offset s t (a part of a render target) */\n"
-"  float4 qz;     /* vs_quad's window z (0..1) */\n"
+"  float4 qz;     /* vs_quad's window z (0..1); y z w: the eye vector */\n"
 "  uint4  zt[4];  /* per stage reading depths: width, height, GPU_DEPTH_*, border */\n"
 "};\n"
 "struct VOut {\n"
@@ -448,7 +449,8 @@ static const char k_pipeline[] =
 "}\n"
 /* The executor's rc_stage_fetch. A stage reading part of a render target
  * maps its coordinates into the target (uvx); a format with no alpha over a
- * target reads alpha 1; a cube map samples the face the direction points at
+ * target reads alpha 1; a cube map samples the face the direction points at, and
+ * +X's first texel where there is no direction, as on the CPU rasteriser
  * (in any other mode, face 0 is bound as a 2D texture). */
 "float4 stage(Texture2D t, TextureCube cu, SamplerState s, float4 tc, uint mode, uint on, float4 x) {\n"
 "  float4 c;\n"
@@ -462,13 +464,79 @@ static const char k_pipeline[] =
 "  if (mode != 1 && mode != 2 && mode != 3) return float4(0, 0, 0, 0);\n"
 "  if ((on & 1) == 0) return float4(1, 1, 1, 1);\n"
 "  if (mode == 3 && (on & 4) != 0) {\n"
-"    c = cu.Sample(s, tc.xyz);\n"
+"    c = cu.Sample(s, any(tc.xyz) ? tc.xyz : float3(1, 0.9999, 0.9999));\n"
 "  } else {\n"
 "    float q = (mode != 3 && tc.w != 0) ? tc.w : 1;\n"
 "    c = t.Sample(s, tc.xy / q * x.xy + x.zw);\n"
 "  }\n"
 "  if ((on & 2) != 0) c.a = 1;\n"
 "  return c;\n"
+"}\n"
+/* The executor's rc_dot_stage: a stage whose coordinates come from the colour
+ * of an earlier one (R[8] is stage 0's), by the bits GPU_STAGE_* of texon. TC
+ * holds the stages' own coordinates; `rows` has a bit for each stage whose dot
+ * product, in DP, is known. */
+"static float4 TC[4];\n"
+"static float DP[4];\n"
+"static uint rows;\n"
+"float dmap(float c, uint m) {\n"
+"  float b = floor(c * 255.0 + 0.5);\n"
+"  if (m == 0) return c;\n"
+"  if (m == 1) return (c * 255.0 - 128.0) / 127.0;\n"
+"  if (b >= 128) b -= 256;\n"
+"  return m == 2 ? (2 * b + 1) / 255.0 : b / 127.0;\n"
+"}\n"
+"float3 dvec(float4 c, uint m) {\n"
+"  if (m < 4) return float3(dmap(c.r, m), dmap(c.g, m), dmap(c.b, m));\n"
+"  float2 v = floor((c.ag * 256 + c.rb) * 255.0 + 0.5);\n"
+"  if (m == 4) return float3(v / 65535.0, 1);\n"
+"  v = (v >= 32768 ? v - 65536 : v) / 32767.0;\n"
+"  return float3(v, sqrt(max(0, 1 - dot(v, v))));\n"
+"}\n"
+"bool drow(uint st, uint have) {\n"
+"  uint from = (texon[st] >> 12) & 15, m = (texon[st] >> 16) & 7;\n"
+"  if (from >= have || m == 5 || m == 6) return false;\n"
+"  DP[st] = dot(TC[st].xyz, dvec(R[8 + from], m));\n"
+"  rows |= 1u << st;\n"
+"  return true;\n"
+"}\n"
+"float4 dstage(uint st, Texture2D t, TextureCube cu, SamplerState s) {\n"
+"  uint prog = misc.w, on = texon[st], m = (prog >> (5 * st)) & 31;\n"
+"  uint before = (prog >> (5 * st - 5)) & 31, first = (prog >> 5) & 31, last = (prog >> 15) & 31;\n"
+"  uint how = 0;  /* 1: a point of the texture, 3: a direction in a cube map */\n"
+"  float3 p = 0;\n"
+"  if (m == 15 || m == 16) {\n"
+"    uint from = (on >> 12) & 15;\n"
+"    if (from >= st) return 0;\n"
+"    p.xy = m == 15 ? R[8 + from].ar : R[8 + from].gb;\n"
+"    how = 1;\n"
+"  } else if (drow(st, st) && ((rows >> (st - 1)) & 1) != 0) {\n"
+"    if (m == 9) {\n"
+"      p.xy = float2(DP[st - 1], DP[st]);\n"
+"      how = before == 17 ? 1 : 0;\n"
+"    } else if (m == 11) {\n"
+"      if (st == 2 && before == 17 && (last == 12 || last == 18) && drow(3, 2)) how = 3;\n"
+"      p = float3(DP[1], DP[2], DP[3]);\n"
+"    } else if (st == 3 && first == 17 && (rows & 2) != 0) {\n"
+"      p = float3(DP[1], DP[2], DP[3]);\n"
+"      if (m == 13) how = before == 17 ? 1 : 0;\n"
+"      if (m == 14) how = before == 17 ? 3 : 0;\n"
+"      if ((m == 12 || m == 18) && (before == 17 || before == 11)) {\n"
+"        float3 e = m == 12 ? float3(TC[1].w, TC[2].w, TC[3].w) : qz.yzw;\n"
+"        float nn = dot(p, p);\n"
+"        p = nn != 0 ? 2 * dot(p, e) / nn * p - e : 0;\n"
+"        how = 3;\n"
+"      }\n"
+"    }\n"
+"  }\n"
+"  if (how == 0) return 0;\n"
+"  if (how == 3 && (on & 4) == 0) how = 1;\n"
+"  if (how == 1 && (on & 0x201) == 0x201) {\n"
+"    float w, h;\n"
+"    t.GetDimensions(w, h);\n"
+"    p.xy /= float2(w, h) * uvx[st].xy;\n"
+"  }\n"
+"  return stage(t, cu, s, float4(p, 1), how, on, uvx[st]);\n"
 "}\n"
 /* A stage whose texture is a depth buffer or a depth texture (the executor's
  * rc_shadow and zbuf_word): 0 or 1 by how r/q compares with the depth of the
@@ -561,6 +629,14 @@ static const char k_pipeline[] =
 "  else R[11] = stage(tx3, cx3, sm3, tc3, (prog >> 15) & 31, texon.w, uvx[3]);\n"
 "  R[12] = float4(0, 0, 0, (prog & 31) ? R[8].a : 1);\n"
 "  R[13] = 0; R[14] = 0; R[15] = 0;\n"
+"  if (((texon.y | texon.z | texon.w) & 0x100) != 0) {\n"
+"    TC[0] = tc0; TC[1] = tc1; TC[2] = tc2; TC[3] = tc3;\n"
+"    DP[0] = DP[1] = DP[2] = DP[3] = 0;\n"
+"    rows = 0;\n"
+"    if ((texon.y & 0x100) != 0) R[9] = dstage(1, tx1, cx1, sm1);\n"
+"    if ((texon.z & 0x100) != 0) R[10] = dstage(2, tx2, cx2, sm2);\n"
+"    if ((texon.w & 0x100) != 0) R[11] = dstage(3, tx3, cx3, sm3);\n"
+"  }\n"
 "  [loop] for (st = 0; st < n; st++) {\n"
 "    uint ci = cw[st].x, co = cw[st].y, ai = cw[st].z, ao = cw[st].w;\n"
 "    uint cf = co >> 12, af = ao >> 12, d;\n"
