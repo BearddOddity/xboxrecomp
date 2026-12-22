@@ -183,7 +183,19 @@ def check_test_compiler(system, which=shutil.which):
                  "none; the lifter tests will SKIP instead of run", fix)
 
 
-def check_posix_libs(system, which=shutil.which, run=_run):
+def openssl_keg(folders=None):
+    """Homebrew's own folder for openssl@3, or None. Homebrew leaves it out of the
+    folders pkg-config and CMake search. src/kernel/CMakeLists.txt has the same list."""
+    if folders is None:
+        folders = [os.environ.get("HOMEBREW_PREFIX"), "/opt/homebrew", "/usr/local"]
+    for folder in filter(None, folders):
+        keg = Path(folder, "opt", "openssl@3")
+        if (keg / "include" / "openssl").is_dir():
+            return keg
+    return None
+
+
+def check_posix_libs(system, which=shutil.which, run=_run, keg=openssl_keg):
     if system not in ("Linux", "Darwin"):
         return []
     fix = POSIX_FIX[system]
@@ -195,6 +207,9 @@ def check_posix_libs(system, which=shutil.which, run=_run):
         return out + [Check(FAIL, "SDL2 / libepoxy / OpenSSL", "pkg-config not found", fix)]
     for pkg in ("sdl2", "epoxy", "openssl"):
         v = (run(["pkg-config", "--modversion", pkg]) or "").strip()
+        if pkg == "openssl" and system == "Darwin" and not parse_version(v) and keg():
+            v = (run(["pkg-config", "--modversion",
+                      str(keg() / "lib" / "pkgconfig" / "libcrypto.pc")]) or "").strip()
         if parse_version(v):
             out.append(Check(PASS, f"Library: {pkg}", v))
         else:

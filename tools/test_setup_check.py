@@ -57,6 +57,22 @@ def test_posix_libs():
     assert "cmake.org" in sc.check_cmake("Windows", which=lambda _: None).fix
 
 
+def test_homebrews_own_openssl_folder_counts(tmp_path):
+    assert sc.openssl_keg([None, "", tmp_path]) is None
+    keg = tmp_path / "opt" / "openssl@3"
+    (keg / "include" / "openssl").mkdir(parents=True)
+    assert sc.openssl_keg([None, "/no/such/folder", tmp_path]) == keg
+
+    def run(cmd):       # pkg-config knows it only by the full path of its .pc file
+        return {"openssl": "Package openssl was not found",
+                str(keg / "lib" / "pkgconfig" / "libcrypto.pc"): "3.5.10"}.get(cmd[-1], "2.0")
+
+    def status(system, folder):
+        return sc.check_posix_libs(system, which=lambda n: n, run=run, keg=lambda: folder)[-1].status
+    assert status("Darwin", keg) == sc.PASS
+    assert status("Darwin", None) == status("Linux", keg) == sc.FAIL
+
+
 def test_a_python_that_refuses_pip_gets_a_fix_that_works(monkeypatch):
     monkeypatch.setattr(sc, "managed_python", lambda: True)
     assert "-m venv .venv" in sc.check_module("no_such_mod_xyz", True, "x").fix
