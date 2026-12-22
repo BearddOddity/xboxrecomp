@@ -47,6 +47,9 @@
 #include <signal.h>
 #include <unistd.h>
 #include <sys/ucontext.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -356,6 +359,12 @@ static void on_fault(int sig, siginfo_t *si, void *ucv)
     report_guest_state((void *)pc, (uintptr_t)si->si_addr,
                        sig == SIGBUS ? "SIGBUS" : "SIGSEGV");
     fflush(stderr);
+#ifdef __linux__
+    /* No core file: guest memory makes it so large that the process stayed
+     * for up to 10 s after its crash, which tools.env_probe counts as time
+     * the game was alive. For a core, take this line out. */
+    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+#endif
     signal(sig, SIG_DFL);   /* returning faults again, and dies by the signal */
 }
 
