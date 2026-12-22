@@ -551,8 +551,10 @@ static inline uint32_t d3d8_nv_texel_bytes(uint32_t fmt)
         return 1;                           /* Y8, AY8, P8, LIN_Y8, A8, LIN_AY8, LIN_A8 */
     case 0x02: case 0x03: case 0x04: case 0x05: case 0x10: case 0x11: case 0x1A:
     case 0x1C: case 0x1D: case 0x20: case 0x27: case 0x28: case 0x29:
-        return 2;                           /* the 16-bit colour and luminance formats */
+    case 0x2C: case 0x2D: case 0x30: case 0x31:
+        return 2;                           /* the 16-bit colour, luminance and depth formats */
     case 0x06: case 0x07: case 0x12: case 0x1E:
+    case 0x2A: case 0x2B: case 0x2E: case 0x2F:
     case 0x3A: case 0x3B: case 0x3C: case 0x3F: case 0x40: case 0x41:
         return 4;                           /* the 32-bit ones */
     default:

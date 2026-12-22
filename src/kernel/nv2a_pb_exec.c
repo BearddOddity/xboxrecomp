@@ -996,6 +996,8 @@ static uint32_t surface_bpp(void);
 
 static void note_drawn(void)
 {
+    if (!s_gpu.color_offset)
+        return;                            /* a depth-only pass is nothing to show */
     if (!s_gpu.drawn_stale && s_gpu.drawn_offset
         && s_gpu.clip_w * s_gpu.clip_h < s_gpu.drawn_w * s_gpu.drawn_h)
         return;
@@ -1196,7 +1198,8 @@ static void clear_rect(int swizzled, uint32_t *x0, uint32_t *y0, uint32_t *x1, u
 
 static void current_surface(Nv2aSurface *out)
 {
-    out->color_va        = dma_resolve(s_gpu.color_offset);
+    out->color_va        = s_gpu.color_offset ? dma_resolve(s_gpu.color_offset) : 0;
+    out->zeta_pitch      = s_reg[NV097_SET_SURFACE_PITCH / 4] >> 16;
     out->width           = s_gpu.clip_w;
     out->height          = s_gpu.clip_h;
     out->pitch           = s_gpu.pitch;
@@ -1311,7 +1314,11 @@ static void clear_surface(uint32_t param)
         Nv2aSurface surf;
         Nv2aRenderState rs;
 
-        if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
+        if (!s_gpu.color_offset)
+            param &= 3;                    /* a depth-only pass: a shadow map */
+        else if (!s_gpu.pitch || bpp == 0)
+            return;
+        if (!param || !s_gpu.clip_h)
             return;
         current_surface(&surf);
         current_render_state(&rs);
@@ -2747,6 +2754,14 @@ static Nv2aVertex *backend_slot(void)
 
 static uint32_t tex_face_stride(const Texture *t);
 
+/* What a stage reading a depth texture needs besides. */
+static void backend_depth_texture(const Texture *t, Nv2aTexture *o)
+{
+    o->shadow_func = s_reg[0x1E6C / 4] & 7;      /* SET_SHADOW_COMPARE_FUNC */
+    o->border      = t->border;
+    o->border_on   = t->border_color ? 1u : 0u;
+}
+
 /* Texture stage i as the title programmed it. Off unless its shader stage
  * takes a texture (not none, pass-through or clip plane; a cube map only to
  * a back end that asks for them) and the texture is usable. */
@@ -2775,6 +2790,7 @@ static int backend_stage_texture(int i, Nv2aTexture *o)
     o->palette_len = t->palette_len;
     o->cube = t->cube ? 1u : 0u;
     o->face_stride = t->cube ? tex_face_stride(t) : 0u;
+    backend_depth_texture(t, o);
     return 1;
 }
 
@@ -2894,6 +2910,7 @@ static void backend_flush(int textured)
         tex.palette_len = s_gpu.texs[0].palette_len;
         tex.cube = 0;
         tex.face_stride = 0;
+        backend_depth_texture(&s_gpu.texs[0], &tex);
         batch.texture = &tex;
     }
     s_backend->draw(&surf, &batch);

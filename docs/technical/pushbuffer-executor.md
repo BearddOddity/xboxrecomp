@@ -354,6 +354,15 @@ the CPU rasteriser draws as before.
 - **Textures:** DXT goes up compressed (BC1-3), 32-bit formats are copied,
   the rest decoded by `nv2a_backend_decode_texture`, with every mip level the
   title stored. Cube faces the title drew as targets are copied in on the GPU.
+- **Shadow maps:** a pass with no colour surface (`Nv2aSurface.color_va` 0)
+  draws into a depth surface as wide as its own pitch says. A stage with a
+  depth texture at that address compares with the surface by the rules under
+  [Shadow Maps](#shadow-maps), and a linear 32-bit colour texture of the same
+  pitch reads its words, for a title that copies its map. When a colour target
+  was drawn over the address since, or no pass drew there, the depths come from
+  the target or from guest memory. `tests/gpu_d3d11_shadow_map` draws 63
+  pictures with the CPU rasteriser and with this back end on D3D's software
+  device, and they have to match.
 - **Matches the CPU route:** drawing cut at the clip rectangle, clears over
   the same rectangle, window z compared as it is, depth written whenever the
   depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING` is on, alpha
@@ -365,7 +374,7 @@ the CPU rasteriser draws as before.
   with `WRITE_DISCARD` for every draw made the driver hand out a fresh copy
   each time, about an eighth of the executor thread in a race.
 - **Not done yet:** polygon offset, clip-plane and dot-product stage modes
-  (they read zero, as on the CPU route), shadow-map depth compares. A vertex
+  (they read zero, as on the CPU route). A vertex
   program that writes constants sees only its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
