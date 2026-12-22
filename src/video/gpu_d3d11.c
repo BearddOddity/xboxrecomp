@@ -64,6 +64,11 @@
 #include "kernel/nv2a_backend.h"
 #include "d3d/d3d8_swizzle.h"
 
+/* The device asked for first. A test builds this file with the software one. */
+#ifndef GPU_D3D11_DRIVER
+#define GPU_D3D11_DRIVER D3D_DRIVER_TYPE_HARDWARE
+#endif
+
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 
 static uint8_t *guest(uint32_t va)
@@ -1348,6 +1353,30 @@ static ID3D11DepthStencilState *depth_state(const Nv2aRenderState *r)
 
 /* ---- the per-draw constants ------------------------------------------------------ */
 
+/* How tex_srv binds the texture of a stage in a dot-product or dependent mode
+ * (the executor's rc_dot_stage): as mode 3, the cube map, or as mode 1. Another
+ * mode is itself. */
+static uint32_t stage_reads(uint32_t mode)
+{
+    switch (mode) {
+    case 0x0B: case 0x0C: case 0x0E: case 0x12: return 3;
+    case 0x09: case 0x0D: case 0x0F: case 0x10: return 1;
+    default: return mode;
+    }
+}
+
+/* What the shader's dstage needs of stage i. */
+static uint32_t stage_dot_bits(const Nv2aCombiner *rc, int i, const Nv2aTexture *t)
+{
+    uint32_t mode = (rc->stage_program >> (i * 5)) & 31, from;
+
+    if (!i || (mode != 0x11 && stage_reads(mode) == mode))
+        return 0;
+    from = i == 1 ? 0 : (rc->other_stage_input >> (8 + i * 4)) & 15;
+    return GPU_STAGE_DOT | GPU_STAGE_INPUT(from) | (t && t->pitch ? GPU_STAGE_TEXELS : 0)
+         | GPU_STAGE_MAPPING((rc->dot_mapping >> (i * 4 - 4)) & 7);
+}
+
 static void comb_fill(GpuCombCB *c, const Nv2aCombiner *rc, const uint32_t on[4],
                       const float uvx[4][4])
 {
@@ -1466,7 +1495,7 @@ static Surf *bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     /* Held while the other stages are looked up: one of them could push an
      * earlier stage's texture out of the cache. */
     for (i = 0; i < 4; i++) {
-        uint32_t mode = (rc->stage_program >> (i * 5)) & 31;
+        uint32_t mode = stage_reads((rc->stage_program >> (i * 5)) & 31);
         ID3D11ShaderResourceView *v = st[i] ? tex_srv(st[i], mode, s, &on[i], uvx[i]) : NULL;
         if (!st[i]) {
             on[i] = 0;
@@ -1503,6 +1532,9 @@ static Surf *bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     ID3D11DeviceContext_OMSetBlendState(s_ctx, blend_state(r), bf, 0xFFFFFFFFu);
     ID3D11DeviceContext_OMSetDepthStencilState(s_ctx, depth_state(r), r->stencil_ref & 0xFF);
     comb_fill(&cc, rc, on, (const float (*)[4])uvx);
+    for (i = 1; i < 4; i++)
+        cc.texon[i] |= stage_dot_bits(rc, i, st[i]);
+    memcpy(&cc.qz[1], rc->eye, sizeof rc->eye);
     cbuffer_set(s_cb_comb, &cc, sizeof cc);
     ID3D11DeviceContext_GSSetShader(s_ctx, draw_cb(s, r, vp) ? s_gs_cull : NULL, NULL, 0);
     cbs[0] = s_cb_draw;
@@ -2061,10 +2093,10 @@ static int device_start(void)
     const char *e;
 
     memset(s_cb_shadow, 0, sizeof s_cb_shadow);     /* no buffer written yet */
-    hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, want, 2,
+    hr = D3D11CreateDevice(NULL, GPU_D3D11_DRIVER, NULL, 0, want, 2,
                            D3D11_SDK_VERSION, &s_dev, &got, &s_ctx);
     if (FAILED(hr))
-        hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, want + 1, 1,
+        hr = D3D11CreateDevice(NULL, GPU_D3D11_DRIVER, NULL, 0, want + 1, 1,
                                D3D11_SDK_VERSION, &s_dev, &got, &s_ctx);
     if (FAILED(hr)) {
         LOG("no hardware device (0x%08lX); trying WARP, the software one\n", (unsigned long)hr);

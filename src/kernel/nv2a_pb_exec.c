@@ -2738,16 +2738,27 @@ static Nv2aVertex *backend_slot(void)
 }
 
 static uint32_t tex_face_stride(const Texture *t);
+static uint32_t rc_stage_mode(int st);
+static int rc_is_dot_mode(uint32_t mode);
+
+/* The combiner registers for a back end, with what belongs to its stages. */
+static void backend_comb(void)
+{
+    s_comb = s_gpu.rc;
+    s_comb.fog_color = s_gpu.fog_color;
+    s_comb.dot_mapping = s_reg[0x1E74 / 4];
+    memcpy(s_comb.eye, &s_reg[0x181C / 4], sizeof s_comb.eye);
+}
 
 /* Texture stage i as the title programmed it. Off unless its shader stage
- * takes a texture (not none, pass-through or clip plane; a cube map only to
- * a back end that asks for them) and the texture is usable. */
+ * takes a texture (not none, pass-through, clip plane or a dot product alone; a
+ * cube map only to a back end that asks for them) and the texture is usable. */
 static int backend_stage_texture(int i, Nv2aTexture *o)
 {
     const Texture *t = &s_gpu.texs[i];
     uint32_t mode = (s_gpu.rc.stage_program >> (i * 5)) & 0x1F;
 
-    if (!mode || mode == 4 || mode == 5)
+    if (!mode || mode == 4 || mode == 5 || mode == 0x11)
         return 0;
     if (t->cube && !(s_backend && (s_backend->flags & NV2A_BACKEND_CUBE_MAPS)))
         return 0;
@@ -2787,12 +2798,14 @@ static void backend_ex_clamp(float d[4], const float s[4])
 }
 
 /* A linear texture is addressed in texels: normalise s and t and leave q, so
- * s/q and t/q stay the same projection. */
+ * s/q and t/q stay the same projection. A dot-product stage's coordinate is a row
+ * of a matrix, not a place in its texture. */
 static void backend_ex_normalise(Nv2aVertexEx *x)
 {
     int i;
     for (i = 0; i < 4; i++)
-        if (s_stage_on[i] && !tex_size_from_format(s_stage_tex[i].color)) {
+        if (s_stage_on[i] && !tex_size_from_format(s_stage_tex[i].color)
+            && !rc_is_dot_mode(rc_stage_mode(i))) {
             x->t[i][0] /= (float)s_stage_tex[i].width;
             x->t[i][1] /= (float)s_stage_tex[i].height;
         }
@@ -2867,8 +2880,7 @@ static void backend_flush(int textured)
         backend_pipeline_sync();
         for (i = 0; i < 4; i++)
             batch.stages[i] = s_stage_on[i] ? &s_stage_tex[i] : NULL;
-        s_comb = s_gpu.rc;
-        s_comb.fog_color = s_gpu.fog_color;
+        backend_comb();
         batch.comb = &s_comb;
         batch.ex = s_bex;
     }
@@ -4821,8 +4833,7 @@ static int backend_batch_gpu_vp(void)
         return 1;                                 /* nothing to draw is still handled */
 
     backend_pipeline_sync();
-    s_comb = s_gpu.rc;
-    s_comb.fog_color = s_gpu.fog_color;
+    backend_comb();
     current_surface(&surf);
     current_render_state(&rs);
     memset(&vb, 0, sizeof vb);
@@ -4845,7 +4856,8 @@ static int backend_batch_gpu_vp(void)
     vb.fog_p1 = s_gpu.fog_param[1];
     for (k = 0; k < 4; k++) {
         vb.tex_scale[k][0] = vb.tex_scale[k][1] = 1.0f;
-        if (s_stage_on[k] && !tex_size_from_format(s_stage_tex[k].color)) {
+        if (s_stage_on[k] && !tex_size_from_format(s_stage_tex[k].color)
+            && !rc_is_dot_mode(rc_stage_mode(k))) {
             vb.tex_scale[k][0] = 1.0f / (float)s_stage_tex[k].width;
             vb.tex_scale[k][1] = 1.0f / (float)s_stage_tex[k].height;
         }

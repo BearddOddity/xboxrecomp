@@ -276,7 +276,9 @@ is not complete reads zero.
 
 Not done: depth replacement (`DOT_ZW`) and `BRDF` read zero, and `DOT_STR_3D`
 reads a 2D texture, since volume textures are not sampled.
-`tests/nv2a_dot_stages` checks each mode.
+`tests/nv2a_dot_stages` checks each mode. The D3D11 back end does the same in
+its pixel shader, and `tests/gpu_d3d11_dot_stages` compares its pictures with the
+CPU rasteriser's.
 
 ## Interpolation
 
@@ -386,8 +388,8 @@ the CPU rasteriser draws as before.
   constant buffer is written only when its bytes change. Mapping one buffer
   with `WRITE_DISCARD` for every draw made the driver hand out a fresh copy
   each time, about an eighth of the executor thread in a race.
-- **Not done yet:** polygon offset, clip-plane and dot-product stage modes
-  (they read zero, as on the CPU route), shadow-map depth compares. A vertex
+- **Not done yet:** polygon offset, clip-plane and bump stage modes (they
+  read zero), shadow-map depth compares. A vertex
   program that writes constants sees only its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
