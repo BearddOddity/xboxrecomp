@@ -207,6 +207,23 @@ int main(int argc, char **argv)
         check(0, "mapped region covers the 0x70000 probe", "region too small");
     }
 
+    /* The whole 4 GB guest window is ours, also where nothing is mapped.
+     * Linux puts new mappings right below the last one, so a gap here went to
+     * a thread's stack or a library, and the next window to be placed (the
+     * contiguous one, on 4 boots in 15) found its address taken. A gap still
+     * faults: a wild guest pointer has to be heard. */
+    {
+        unsigned char *gap = p + 0xC0000000u, got = 0;
+        void *taken = mmap(gap, (size_t)host_page, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        check(taken != (void *)gap, "nobody else is given a guest address",
+              "guest 0xC0000000 was free for any mmap in the process");
+        if (taken != MAP_FAILED)
+            munmap(taken, (size_t)host_page);
+        check(!read_byte_in_child(gap, &got), "an unmapped guest address faults",
+              "guest 0xC0000000 reads as if the console had memory there");
+    }
+
     /* 4. Teardown has to give the addresses back, or nothing can re-init. */
     xbox_MemoryLayoutShutdown();
     BOOL again = xbox_MemoryLayoutInit(xbe, n);
