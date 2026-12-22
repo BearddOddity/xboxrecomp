@@ -85,6 +85,15 @@ typedef struct {
     uint32_t atest[4];      /* alpha test on, function (GL), reference 0-255 */
 } GpuDrawCB;
 
+/* GpuCombCB.zt[i][2]. The compare function (SET_SHADOW_COMPARE_FUNC) is in bits
+ * 0-2, the address modes in bits 12-15 (u) and 16-19 (v). */
+#define GPU_DEPTH_COMPARE 0x010u    /* 0 or 1, by r/q against the depth */
+#define GPU_DEPTH_WORD    0x020u    /* a depth buffer read as a 32-bit colour */
+#define GPU_DEPTH_PACKED  0x040u    /* the texture holds the words, not depths */
+#define GPU_DEPTH_NEAREST 0x080u    /* one texel, not four weighted */
+#define GPU_DEPTH_16      0x100u    /* D16, not D24S8 */
+#define GPU_DEPTH_BORDER  0x200u    /* outside a BORDER axis: the border's depth */
+
 typedef struct {
     uint32_t cw[8][4];      /* colour ICW, colour OCW, alpha ICW, alpha OCW */
     float    k0[9][4];      /* factor 0 per stage; [8]: final combiner's */
@@ -96,6 +105,8 @@ typedef struct {
     float    fill[4];       /* ps_fill's colour */
     float    uvx[4][4];     /* stage i: scale s, t and offset s, t into a render target */
     float    qz[4];         /* vs_quad's window z, 0..1 */
+    uint32_t zt[4][4];      /* stage i reads depths: width, height, GPU_DEPTH_* (0: it
+                               does not), the border's depth */
 } GpuCombCB;
 
 #endif /* XBOXRECOMP_GPU_HLSL_H */

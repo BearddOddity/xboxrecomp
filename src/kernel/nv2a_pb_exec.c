@@ -756,10 +756,18 @@ static uint8_t  s_tex_set[(NV_TEX_LAST - NV_TEX_FIRST) / 4 + 1];
 /* Formats whose dimensions come from the format word and whose coordinates
  * arrive normalised, rather than from a pitch and SET_TEXTURE_IMAGE_RECT with
  * coordinates in texels. Swizzled and block-compressed are both in this group,
- * and every place that used to test only for swizzled needs the pair. */
+ * and every place that used to test only for swizzled needs the pair. So are
+ * the swizzled depth textures (D24S8, F24S8, D16, F16), which
+ * d3d8_format_is_swizzled() leaves out: it answers for D3D8's depth surfaces. */
+static int tex_swizzled_depth(uint32_t fmt)
+{
+    return fmt >= 0x2A && fmt <= 0x2D;
+}
+
 static int tex_size_from_format(uint32_t fmt)
 {
-    return d3d8_format_is_swizzled(fmt) || d3d8_format_dxt_block_bytes(fmt);
+    return d3d8_format_is_swizzled(fmt) || d3d8_format_dxt_block_bytes(fmt)
+        || tex_swizzled_depth(fmt);
 }
 
 /* The row pitch a back end is handed: CONTROL1's, for a texel-addressed
@@ -983,10 +991,27 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
     }
 }
 
+/* Attribute `a` of vertex `index` as the vertex unit sees it. One with no array
+ * (size 0) reads its current value, the one the SET_VERTEX_DATA* methods left
+ * -- as the hardware does -- not a fixed 0,0,0,1. A sprite program may take its
+ * 4x4 transforms in v8..v15 this way, set per batch with SET_VERTEX_DATA4F;
+ * reading 0,0,0,1 there sent every vertex to the viewport offset. imm_attr starts
+ * at 0,0,0,1, so an attribute nobody set still reads the old default. Returns 0
+ * for an array that cannot be read. */
+static int vertex_input(uint32_t a, uint32_t index, float out[4])
+{
+    if (s_gpu.attr[a].size)
+        return fetch_attr(&s_gpu.attr[a], index, out);
+    memcpy(out, s_gpu.imm_attr[a], sizeof s_gpu.imm_attr[a]);
+    return 1;
+}
+
 static uint32_t surface_bpp(void);
 
 static void note_drawn(void)
 {
+    if (!s_gpu.color_offset)
+        return;                            /* a depth-only pass is nothing to show */
     if (!s_gpu.drawn_stale && s_gpu.drawn_offset
         && s_gpu.clip_w * s_gpu.clip_h < s_gpu.drawn_w * s_gpu.drawn_h)
         return;
@@ -1187,7 +1212,8 @@ static void clear_rect(int swizzled, uint32_t *x0, uint32_t *y0, uint32_t *x1, u
 
 static void current_surface(Nv2aSurface *out)
 {
-    out->color_va        = dma_resolve(s_gpu.color_offset);
+    out->color_va        = s_gpu.color_offset ? dma_resolve(s_gpu.color_offset) : 0;
+    out->zeta_pitch      = s_reg[NV097_SET_SURFACE_PITCH / 4] >> 16;
     out->width           = s_gpu.clip_w;
     out->height          = s_gpu.clip_h;
     out->pitch           = s_gpu.pitch;
@@ -1218,7 +1244,8 @@ static void current_render_state(Nv2aRenderState *r)
     r->depth_func        = s_gpu.depth_func;
     r->depth_write       = s_gpu.depth_mask;
     r->color_mask        = s_gpu.color_mask;
-    r->cull_enable       = s_reg[0x0308 / 4];        /* SET_CULL_FACE_ENABLE */
+    r->cull_enable       = s_gpu.prim != 1           /* a point has no back */
+                         ? s_reg[0x0308 / 4] : 0;    /* SET_CULL_FACE_ENABLE */
     r->cull_face         = s_reg[0x039C / 4];        /* SET_CULL_FACE */
     r->front_face        = s_reg[0x03A0 / 4];        /* SET_FRONT_FACE */
     r->zeta_va           = s_gpu.zeta_offset ? dma_resolve(s_gpu.zeta_offset) : 0;
@@ -1302,7 +1329,11 @@ static void clear_surface(uint32_t param)
         Nv2aSurface surf;
         Nv2aRenderState rs;
 
-        if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
+        if (!s_gpu.color_offset)
+            param &= 3;                    /* a depth-only pass: a shadow map */
+        else if (!s_gpu.pitch || bpp == 0)
+            return;
+        if (!param || !s_gpu.clip_h)
             return;
         current_surface(&surf);
         current_render_state(&rs);
@@ -2313,8 +2344,18 @@ static uint32_t vertex_color(uint32_t index)
  * fixed-function batch shares the program path's near-plane clipping,
  * texturing, combiners and depth buffer.
  *
- * ponytail: of the texture-coordinate generation no linear modes (the stream's
- * coordinates stay), no fog coordinate, no specular, no point sprites. */
+ * ponytail: what it leaves out, each on its own:
+ *
+ *  - texture-coordinate generation: the linear modes (the stream's coordinates
+ *    stay) and the infinite viewer;
+ *
+ *  - fog: no distance is generated;
+ *
+ *  - lighting: highlights, spot cones and the back side's colours;
+ *
+ *  - vertex blending (skinning);
+ *
+ *  - point sprites: nothing, see raster_xf_point(). */
 
 /* Is this batch transformed by the fixed-function unit? Where its vertices
  * come from (arrays, INLINE_ARRAY, SET_VERTEX) makes no difference. */
@@ -2339,9 +2380,7 @@ static int batch_is_ffp(void)
  * instead: 1, or the global ambient. Everything is in eye space.
  *
  * ponytail: normals go through the model-view matrix itself rather than the
- * inverse transpose (exact for rotations and uniform scale), no specular, no
- * spot cones, no back-face colours, no skinning. Add them when a mesh looks
- * wrong rather than dark. */
+ * inverse transpose (exact for rotations and uniform scale). */
 #define NV_LIGHTS 8
 
 /* RECOMP_STRIP_ALT_WINDING, off by default: emit every odd triangle of a
@@ -2691,6 +2730,9 @@ static void dump_surface_synced(void)
  * the screen-space path does, whatever stale texture the stage still holds. */
 static int s_xf_no_tex;
 
+/* While a point is drawn: where the pixels it covers end, x and y. */
+static const int *s_xf_point;
+
 /* Triangles bound for a back end: collected for the whole batch, handed over
  * in one draw() call by backend_flush(). Whatever feeds them -- the program
  * and fixed-function paths here, or the screen-space path below -- the back
@@ -2738,6 +2780,14 @@ static Nv2aVertex *backend_slot(void)
 
 static uint32_t tex_face_stride(const Texture *t);
 
+/* What a stage reading a depth texture needs besides. */
+static void backend_depth_texture(const Texture *t, Nv2aTexture *o)
+{
+    o->shadow_func = s_reg[0x1E6C / 4] & 7;      /* SET_SHADOW_COMPARE_FUNC */
+    o->border      = t->border;
+    o->border_on   = t->border_color ? 1u : 0u;
+}
+
 /* Texture stage i as the title programmed it. Off unless its shader stage
  * takes a texture (not none, pass-through or clip plane; a cube map only to
  * a back end that asks for them) and the texture is usable. */
@@ -2766,6 +2816,7 @@ static int backend_stage_texture(int i, Nv2aTexture *o)
     o->palette_len = t->palette_len;
     o->cube = t->cube ? 1u : 0u;
     o->face_stride = t->cube ? tex_face_stride(t) : 0u;
+    backend_depth_texture(t, o);
     return 1;
 }
 
@@ -2885,6 +2936,7 @@ static void backend_flush(int textured)
         tex.palette_len = s_gpu.texs[0].palette_len;
         tex.cube = 0;
         tex.face_stride = 0;
+        backend_depth_texture(&s_gpu.texs[0], &tex);
         batch.texture = &tex;
     }
     s_backend->draw(&surf, &batch);
@@ -3239,7 +3291,7 @@ static float depth_texel(const Texture *t, int32_t u, int32_t v, uint32_t bits)
         float z;
         if (zbuf_read(t->offset, x, y, &z, &zbits))
             return z;
-        if (d3d8_format_is_swizzled(t->color))
+        if (tex_swizzled_depth(t->color))
             memcpy(&word, mem + t->offset
                    + (size_t)swizzle_offset(x, y, t->width, t->height) * bpp, bpp);
         else
@@ -4032,6 +4084,10 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     if (T.maxy > (int)(s_gpu.clip_y + s_gpu.clip_h)) T.maxy = (int)(s_gpu.clip_y + s_gpu.clip_h);
     if (T.maxx > NV_ZBUF_W) T.maxx = NV_ZBUF_W;
     if (T.maxy > NV_ZBUF_H) T.maxy = NV_ZBUF_H;
+    if (s_xf_point) {
+        if (T.maxx > s_xf_point[0]) T.maxx = s_xf_point[0];
+        if (T.maxy > s_xf_point[1]) T.maxy = s_xf_point[1];
+    }
     if (T.minx >= T.maxx || T.miny >= T.maxy) {
         s_gpu.tris_skipped_offscreen++;
         s_gpu.xf_offscreen++;
@@ -4048,7 +4104,7 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
      * does not shadow itself): SCALE_FACTOR times the steeper of the depth
      * slopes per pixel, plus BIAS depth steps. Depth here is in the buffer's
      * own units, so one step is 1 for Z16 and Z24 alike. */
-    if (s_reg[0x0338 / 4] & 1) {             /* SET_POLY_OFFSET_FILL_ENABLE */
+    if (s_reg[(s_xf_point ? 0x0330 : 0x0338) / 4] & 1) {     /* SET_POLY_OFFSET_POINT_ENABLE, _FILL_ */
         double dzdx = T.dl[0][0] * (double)a[2] + T.dl[1][0] * (double)b[2]
                     + T.dl[2][0] * (double)c[2];
         double dzdy = T.dl[0][1] * (double)a[2] + T.dl[1][1] * (double)b[2]
@@ -4140,19 +4196,149 @@ static int xf_clip_poly(const Nv2aVshOutput *in, int n, int pl,
     return m;
 }
 
-static void raster_xf_clipped(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
-                              const Nv2aVshOutput *c)
+/* How many of the planes above to clip against. */
+static int xf_clip_planes(void)
 {
     static int near_z = -1;
-    const Nv2aVshOutput *in[3];
-    Nv2aVshOutput p0[8], p1[8];
-    int n = 3, i, j, pl, planes, inside = 1;
 
     if (near_z < 0) {
         const char *e = getenv("RECOMP_CLIP_NEAR_Z");
         near_z = !(e && e[0] == '0');
     }
-    planes = near_z ? 2 : 1;
+    return near_z ? 2 : 1;
+}
+
+/* Points.
+ *
+ * A point is a square of SET_POINT_SIZE eighths of a pixel around its position,
+ * one colour all over. With SET_POINT_PARAMS_ENABLE the size is a vertex
+ * program's oPts, or the fixed function's
+ *   range * (1 / sqrt(A + B * d + C * d^2) + bias) + least
+ * between least and least + range, with d the distance from the eye. With
+ * SET_POINT_SMOOTH_ENABLE, a point sprite, the fourth texture stage's
+ * coordinate runs from 0 to 1 across and down the square, also where the
+ * texture is one addressed in texels; the other stages keep the vertex's.
+ *
+ * All of it, down to which pixels a size covers, is what a console draws: the
+ * pictures published with nxdk_pgraph_tests ("Point size", "Point params" and
+ * "Point sprite"). tests/nv2a_points has the sizes read off them.
+ *
+ * ponytail: triangles drawn as points (SET_FRONT_POLYGON_MODE) are still
+ * filled, and lines are not drawn. */
+#define POINT_SIZE_MAX (0x1FF / 8.0f)
+
+static int batch_uses_program(void);
+
+static float point_size(uint32_t index, const Nv2aVshOutput *v)
+{
+    float size;
+
+    if (!(s_reg[0x0318 / 4] & 1))                /* SET_POINT_PARAMS_ENABLE */
+        return (float)s_reg[0x043C / 4] / 8.0f;  /* SET_POINT_SIZE */
+    if (batch_uses_program()) {
+        size = v->pts;
+    } else {
+        const float *mv = (const float *)&s_reg[0x0480 / 4];   /* the model view matrix */
+        float range = reg_f(0x0A3C), least = reg_f(0x0A4C), p[4], q, d2 = 0.0f;
+        int i;
+
+        if (!vertex_input(0, index, p))
+            return 0.0f;
+        for (i = 0; i < 3; i++) {
+            float e = mv[4 * i] * p[0] + mv[4 * i + 1] * p[1] + mv[4 * i + 2] * p[2]
+                    + mv[4 * i + 3];
+            d2 += e * e;
+        }
+        /* SCALE_FACTOR_A, B, C; nothing to divide by is endlessly large */
+        q = reg_f(0x0A30) + reg_f(0x0A34) * sqrtf(d2) + reg_f(0x0A38) * d2;
+        size = q > 0.0f ? range * (1.0f / sqrtf(q) + reg_f(0x0A48)) : range * 1e6f;
+        /* The console's product is a hair low and has seven significant bits:
+         * 16 comes out as 15.875, 64 as 63.5. */
+        if (size > 0.0f) {
+            uint32_t bits;
+            memcpy(&bits, &size, 4);
+            bits = (bits - 1) & ~0x1FFFFu;
+            memcpy(&size, &bits, 4);
+        }
+        size = fminf(fmaxf(size + least, least), least + range);
+    }
+    size = floorf(size * 8.0f) / 8.0f;
+    return size < POINT_SIZE_MAX ? size : POINT_SIZE_MAX;
+}
+
+/* The pixels from *lo to *hi (not included) that a point of `size` around `at`
+ * covers on one axis, and where its low edge is. */
+static void point_span(float at, float size, int *lo, int *hi, float *edge)
+{
+    int e;
+
+    at = floorf(at * 16.0f) / 16.0f;             /* positions have four bits after the point */
+    *edge = at - size * 0.5f;
+    /* Pixels with their middle in the square. A middle on the far edge counts
+     * too, except for a size of 1, 2, 4, 8, 16 or 32. */
+    *lo = (int)ceilf(*edge - 0.5f);
+    *hi = (int)floorf(at + size * 0.5f - 0.5f) + 1;
+    if (frexpf(size, &e) == 0.5f)
+        *hi = (int)ceilf(at + size * 0.5f - 0.5f);
+}
+
+static void raster_xf_point(uint32_t index, const Nv2aVshOutput *v)
+{
+    Nv2aVshOutput c[4];
+    float size = point_size(index, v), sx, sy, edge[2];
+    int box[4], i;
+
+    if (!(v->pos[3] >= NV_CLIP_W)
+        || (xf_clip_planes() > 1 && !(v->pos[2] >= s_xf_o[2]))
+        || !(fabsf(v->pos[0]) < 1e6f) || !(fabsf(v->pos[1]) < 1e6f)) {
+        s_gpu.tris_behind++;
+        return;
+    }
+    /* A pixel is this many of an anti-aliased surface's samples. */
+    sx = size * aa_scale_x();
+    sy = size * aa_scale_y();
+    point_span(v->pos[0], sx, &box[0], &box[2], &edge[0]);
+    point_span(v->pos[1], sy, &box[1], &box[3], &edge[1]);
+    if (size == 0.0f && !(s_reg[0x0318 / 4] & 1)) {
+        /* SET_POINT_SIZE 0 draws the one pixel the point is in. */
+        box[2] = (box[0] = (int)floorf(v->pos[0])) + 1;
+        box[3] = (box[1] = (int)floorf(v->pos[1])) + 1;
+    }
+    if (box[0] >= box[2] || box[1] >= box[3])
+        return;
+    /* A back end is given the two halves of the square and draws no pixel on
+     * the line between them twice. The rasteriser here would, so it is given one
+     * triangle twice the square's width and height, cut to the square. */
+    for (i = 0; i < 4; i++) {
+        int far_x = i == 1 || i == 2, far_y = i >= 2, twice = backend_draws() ? 1 : 2;
+
+        c[i] = *v;
+        c[i].pos[0] = (float)(box[0] + far_x * twice * (box[2] - box[0]));
+        c[i].pos[1] = (float)(box[1] + far_y * twice * (box[3] - box[1]));
+        if (s_reg[0x031C / 4] & 1) {             /* SET_POINT_SMOOTH_ENABLE */
+            c[i].tex[3][0] = sx > 0.0f ? (c[i].pos[0] - edge[0]) / sx : 0.0f;
+            c[i].tex[3][1] = sy > 0.0f ? (c[i].pos[1] - edge[1]) / sy : 0.0f;
+            c[i].tex[3][2] = 0.0f;
+            c[i].tex[3][3] = 1.0f;
+        }
+    }
+    s_xf_point = &box[2];
+    if (backend_draws()) {
+        raster_xf_triangle(&c[0], &c[1], &c[2]);
+        raster_xf_triangle(&c[0], &c[2], &c[3]);
+    } else {
+        raster_xf_triangle(&c[0], &c[1], &c[3]);
+    }
+    s_xf_point = NULL;
+}
+
+static void raster_xf_clipped(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
+                              const Nv2aVshOutput *c)
+{
+    const Nv2aVshOutput *in[3];
+    Nv2aVshOutput p0[8], p1[8];
+    int n = 3, i, j, pl, planes = xf_clip_planes(), inside = 1;
+
     in[0] = a; in[1] = b; in[2] = c;
     for (i = 0; i < 3; i++) {
         p0[i] = *in[i];
@@ -4277,19 +4463,8 @@ static int transform_vertex_run(uint32_t index, Nv2aVshOutput *out)
 
     if (!batch_uses_program())
         return ffp_vertex(index, out);
-    for (a = 0; a < NV2A_VSH_INPUTS; a++) {
-        /* An attribute with no array (size 0) reads its current value, the
-         * one the SET_VERTEX_DATA* methods left -- as the hardware does --
-         * not a fixed 0,0,0,1. SSX 3's sprite program passes its 4x4
-         * transforms in v8..v15 this way, set per batch with
-         * SET_VERTEX_DATA4F; reading 0,0,0,1 there sent every vertex of
-         * its front end to the viewport offset. imm_attr starts at 0,0,0,1,
-         * so an attribute nobody set still reads the old default. */
-        if (!s_gpu.attr[a].size && a < NV_VERTEX_ATTRS)
-            memcpy(in[a], s_gpu.imm_attr[a], sizeof in[a]);
-        else
-            fetch_attr(&s_gpu.attr[a], index, in[a]);   /* absent: 0,0,0,1 */
-    }
+    for (a = 0; a < NV2A_VSH_INPUTS; a++)
+        vertex_input(a, index, in[a]);
     if (!nv2a_vsh_run((const float (*)[4])in, out))
         return 0;
     /* oPos.w == 0 comes from a program that never divided by w: x, y and z
@@ -4429,6 +4604,10 @@ static void raster_batch_program(void)
         note_texture_use();
 
     switch (s_gpu.prim) {
+    case NV_PRIM_POINTS:
+        for (i = 0; i < n; i++)
+            raster_xf_point(s_gpu.idx[i], &s_xf[i]);
+        break;
     case NV_PRIM_TRIANGLES:
         for (i = 0; i + 2 < n; i += 3)
             raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
@@ -4685,6 +4864,7 @@ static int gpu_vp_wanted(void)
 {
     return s_backend && s_backend->draw_vp
         && (s_backend->flags & NV2A_BACKEND_GPU_VERTEX_PROGRAMS)
+        && s_gpu.prim != NV_PRIM_POINTS          /* sized and cut out by raster_xf_point */
         && batch_uses_program();
 }
 
@@ -4694,7 +4874,7 @@ static void raster_batch(void)
     uint32_t before = s_gpu.tris_drawn;
     int textured = 0;
 
-    if (s_gpu.idx_count < 3)
+    if (s_gpu.idx_count < (s_gpu.prim == NV_PRIM_POINTS ? 1u : 3u))
         return;
     if (gpu_vp_wanted() && backend_batch_gpu_vp())
         return;
@@ -4768,7 +4948,7 @@ static void raster_batch(void)
         }
         break;
     default:
-        break;                             /* points and lines: not yet */
+        break;                             /* lines: not yet; points: see raster_xf_point */
     }
     if (backend_draws())
         backend_flush(textured);
@@ -5638,7 +5818,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         s_gpu.min_x = s_gpu.min_y = 1e30f;
         s_gpu.max_x = s_gpu.max_y = -1e30f;
     }
-    if (subch == 0)                        /* the 3D class's register file */
+    /* The 3D class's register file. A SET_POINT_SIZE that does not fit the
+     * hardware's nine bits changes nothing. */
+    if (subch == 0 && ((method & 0x1FFCu) != 0x043C || param <= 0x1FF))
         s_reg[(method & 0x1FFCu) / 4] = param;
     /* Bring-up: the first parameters each surface method carries. A wrong
      * pitch or clip is indistinguishable from a method never arriving unless

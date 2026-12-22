@@ -152,9 +152,20 @@ texture matrix where `SET_TEXTURE_MATRIX_ENABLE` says so (laid out as the
 composite matrix). Before that, `SET_TEXGEN_S`, `T` and `R` may replace one by the
 eye-space normal, the view direction reflected about it, or a sphere map's
 coordinate, as OpenGL defines them, always from a local viewer; the normal goes
-through the inverse model-view matrix. There are no linear modes of it, no fog
-coordinate, specular, or point sprite. Reflection is checked against Splinter
-Cell's windows by eye, the other two by the test alone.
+through the inverse model-view matrix. Reflection is checked by eye on a game's
+windows, the other two by the test alone.
+
+What the fixed-function path leaves out:
+
+- **Texture generation:** the linear modes, and the infinite viewer.
+
+- **Fog:** no distance is generated.
+
+- **Lighting:** highlights, spot cones and the back side's colours.
+
+- **Vertex blending** (skinning).
+
+- **Point sprites:** nothing, see [below](#points).
 
 ### Lighting
 
@@ -173,8 +184,7 @@ in eye space, alpha from `SET_MATERIAL_ALPHA`. The registers are read from a
 mirror of the last value written to every 3D-class method (`s_reg`), because
 lights and material colours are the kind of state the executor does not model
 one field at a time. Normals go through the model-view matrix itself rather than
-the inverse transpose (exact for rotations and uniform scale); there is no
-specular, no spot cone, no back-face colour and no skinning.
+the inverse transpose (exact for rotations and uniform scale).
 
 ### Normals facing away
 
@@ -211,6 +221,30 @@ depth texture later. Read so, a host `D24S8` buffer gives the hardware's word,
 depth in the top 24 bits and 0 for the stencil, which is not kept. Float depths (`F24S8`, `F16`) are not read, and the host buffer holds z, so a
 map drawn into a w-buffer (`SET_CONTROL0`'s `Z_PERSPECTIVE_ENABLE`) holds
 other numbers than the hardware's. `tests/nv2a_shadow_map` checks it.
+
+## Points
+
+A point is drawn as a square of `SET_POINT_SIZE` eighths of a pixel around its
+position. The rules are the console's, read off the pictures published with
+`nxdk_pgraph_tests`:
+
+- **Size.** With `SET_POINT_PARAMS_ENABLE` a vertex program's `oPts.x` is the
+  size. The fixed function has `range * (1 / sqrt(A + B*d + C*d*d) + bias) + min`,
+  no smaller than `min` and no larger than `min + range`, where `d` is the
+  distance from the eye, not the depth. No point is larger than 63.875 pixels.
+- **Pixels.** Every pixel with its middle in the square or on its edge. The far
+  edge does not count for the sizes 1, 2, 4, 8, 16 and 32. So a size of 5 on the
+  middle of a pixel covers 5 pixels, 6 covers 7 and 8 covers 8.
+- **Sprites.** With `SET_POINT_SMOOTH_ENABLE` the fourth stage's coordinate runs
+  from 0 to 1 across and down the square. It does so for a linear texture too,
+  which is addressed in texels and so shows its first one. The other stages keep
+  the vertex's coordinate.
+
+Points are not culled, use their own polygon offset switch, and reach a render
+back end as two triangles with whole-pixel corners, also one that runs vertex
+programs itself. Lines, and triangles drawn as
+points by `SET_FRONT_POLYGON_MODE`, are not done. `tests/nv2a_points` has the
+measured sizes.
 
 ## Anti-Aliased Surfaces
 
@@ -354,6 +388,15 @@ the CPU rasteriser draws as before.
 - **Textures:** DXT goes up compressed (BC1-3), 32-bit formats are copied,
   the rest decoded by `nv2a_backend_decode_texture`, with every mip level the
   title stored. Cube faces the title drew as targets are copied in on the GPU.
+- **Shadow maps:** a pass with no colour surface (`Nv2aSurface.color_va` 0)
+  draws into a depth surface as wide as its own pitch says. A stage with a
+  depth texture at that address compares with the surface by the rules under
+  [Shadow Maps](#shadow-maps), and a linear 32-bit colour texture of the same
+  pitch reads its words, for a title that copies its map. When a colour target
+  was drawn over the address since, or no pass drew there, the depths come from
+  the target or from guest memory. `tests/gpu_d3d11_shadow_map` draws 63
+  pictures with the CPU rasteriser and with this back end on D3D's software
+  device, and they have to match.
 - **Matches the CPU route:** drawing cut at the clip rectangle, clears over
   the same rectangle, window z compared as it is, depth written whenever the
   depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING` is on, alpha
@@ -365,7 +408,7 @@ the CPU rasteriser draws as before.
   with `WRITE_DISCARD` for every draw made the driver hand out a fresh copy
   each time, about an eighth of the executor thread in a race.
 - **Not done yet:** polygon offset, bump and dot-product stage modes (they
-  read zero, as on the CPU route), shadow-map depth compares. A vertex
+  read zero, as on the CPU route). A vertex
   program that writes constants sees only its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
