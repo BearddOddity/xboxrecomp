@@ -215,6 +215,15 @@ def test_main_copies_template_and_emits(tmp_path):
     assert doc["cli"]["commit"] == new_game.CLI_COMMIT
 
 
+def test_a_repo_named_recomp_does_not_double_it(tmp_path):
+    dest = tmp_path / "my-game-recomp"
+    assert new_game.main([str(dest), "--toml", "--toolkit-tag", "v0.1.0"]) == 0
+    assert "project(my_game_recomp C)" in (dest / "CMakeLists.txt").read_text(encoding="utf-8")
+    doc = load_toml((dest / "game.toml").read_text(encoding="utf-8"))
+    assert doc["build"]["exe"] == "my_game_recomp"
+    assert doc["game"]["slug"] == "my-game-recomp"
+
+
 def test_main_emits_into_existing_copy(tmp_path):
     dest = tmp_path / "already"
     new_game.copy_template(dest)

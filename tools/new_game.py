@@ -207,6 +207,11 @@ def slug_from(name):
     return text
 
 
+def exe_name(slug):
+    """my-game and my-game-recomp both build my_game_recomp.exe."""
+    return slug.removesuffix("-recomp").replace("-", "_") + "_recomp"
+
+
 def clean_name(name, slug):
     text = " ".join(name.replace("_", " ").replace("-", " ").split())
     return text or slug
@@ -364,7 +369,7 @@ def build_values(
         raise Error("toolkit.commit: a full 40-character commit sha")
     if cli_commit and not re.match(r"^[0-9a-f]{40}$", cli_commit):
         raise Error("cli.commit: a full 40-character commit sha")
-    exe = slug.replace("-", "_") + "_recomp"
+    exe = exe_name(slug)
     app = re.sub(r"[^A-Za-z0-9]", "", name.title()) or slug
     return {
         "NAME": json.dumps(name)[1:-1],   # a TOML basic string accepts JSON escapes
@@ -382,7 +387,7 @@ def build_values(
 
 
 def name_project(dest, slug):
-    """Name the CMake target (and so the exe) after the game: <slug>_recomp.
+    """Name the CMake target (and so the exe) after the game (exe_name).
     None when the project already has a name of its own."""
     path = os.path.join(dest, "CMakeLists.txt")
     with open(path, encoding="utf-8") as handle:
@@ -390,7 +395,7 @@ def name_project(dest, slug):
     old = "project(your_game_recomp C)"
     if old not in text:
         return None
-    exe = slug.replace("-", "_") + "_recomp"
+    exe = exe_name(slug)
     text = text.replace(old, "project(%s C)" % exe, 1)
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
