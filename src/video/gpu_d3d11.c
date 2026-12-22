@@ -27,6 +27,9 @@
  *   - Depth surfaces are D24S8 by zeta address and size. Window z is stored
  *     as z / (2^24 - 1) for Z24S8 and Z16 alike, which keeps the order and
  *     the steps of both. Clears fill the rectangle the CPU rasteriser fills.
+ *     A pass with no colour surface draws depth alone (a shadow map), and a
+ *     depth texture at a depth surface's address compares with that surface.
+ *     One read as a linear 32-bit colour gives its words; the stencil reads 0.
  *   - Textures: DXT uploaded as BC1-3, 32-bit formats copied, the rest
  *     decoded with nv2a_backend_decode_texture; each mip level the title
  *     stored (a level that cannot be decoded ends the chain), cached by
@@ -702,24 +705,57 @@ static ID3D11ShaderResourceView *surf_copy_srv(Surf *s)
 /* ---- depth surfaces -------------------------------------------------------- */
 
 typedef struct {
-    uint32_t va, w, h, used;
-    ID3D11Texture2D *tex;
+    uint32_t va, w, h, bits, used;          /* bits: 24 (Z24S8) or 16 */
+    ID3D11Texture2D *tex, *copy;
     ID3D11DepthStencilView *dsv;
+    ID3D11ShaderResourceView *srv, *copy_srv;
+    uint64_t wseq, copy_seq;                /* as Surf's */
 } Zeta;
 
 #define MAX_ZETA 24
 static Zeta s_zeta[MAX_ZETA];
 
-static Zeta *zeta_get(uint32_t va, uint32_t w, uint32_t h)
+static void zeta_free(Zeta *z)
+{
+    if (z->copy_srv) ID3D11ShaderResourceView_Release(z->copy_srv);
+    if (z->copy) ID3D11Texture2D_Release(z->copy);
+    if (z->srv) ID3D11ShaderResourceView_Release(z->srv);
+    if (z->dsv) ID3D11DepthStencilView_Release(z->dsv);
+    if (z->tex) ID3D11Texture2D_Release(z->tex);
+    memset(z, 0, sizeof *z);
+}
+
+/* A view of a depth texture's depths for a shader. */
+static ID3D11ShaderResourceView *zeta_view(ID3D11Texture2D *tex)
+{
+    D3D11_SHADER_RESOURCE_VIEW_DESC d;
+    ID3D11ShaderResourceView *v = NULL;
+
+    memset(&d, 0, sizeof d);
+    d.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+    d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    d.Texture2D.MipLevels = 1;
+    return FAILED(ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)tex, &d, &v))
+         ? NULL : v;
+}
+
+static uint32_t zeta_bits(const Nv2aSurface *ns)
+{
+    return ((ns->format >> 4) & 0xF) == 1 ? 16u : 24u;
+}
+
+static Zeta *zeta_get(uint32_t va, uint32_t w, uint32_t h, uint32_t bits)
 {
     Zeta *z, *victim = NULL;
     D3D11_TEXTURE2D_DESC d;
+    D3D11_DEPTH_STENCIL_VIEW_DESC dd;
     int i;
 
     for (i = 0; i < MAX_ZETA; i++) {
         z = &s_zeta[i];
         if (z->tex && z->va == va && z->w == w && z->h == h) {
             z->used = s_frame;
+            z->bits = bits;
             return z;
         }
     }
@@ -730,32 +766,110 @@ static Zeta *zeta_get(uint32_t va, uint32_t w, uint32_t h)
             victim = z;
     }
     z = victim;
-    if (z->dsv) ID3D11DepthStencilView_Release(z->dsv);
-    if (z->tex) ID3D11Texture2D_Release(z->tex);
-    memset(z, 0, sizeof *z);
+    zeta_free(z);
     memset(&d, 0, sizeof d);
     d.Width = w;
     d.Height = h;
     d.MipLevels = 1;
     d.ArraySize = 1;
-    d.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    d.Format = DXGI_FORMAT_R24G8_TYPELESS;
     d.SampleDesc.Count = 1;
     d.Usage = D3D11_USAGE_DEFAULT;
-    d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-    if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &d, NULL, &z->tex)))
-        return memset(z, 0, sizeof *z), NULL;
-    if (FAILED(ID3D11Device_CreateDepthStencilView(s_dev, (ID3D11Resource *)z->tex, NULL, &z->dsv))) {
-        ID3D11Texture2D_Release(z->tex);
-        return memset(z, 0, sizeof *z), NULL;
-    }
+    d.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    memset(&dd, 0, sizeof dd);
+    dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &d, NULL, &z->tex))
+        || FAILED(ID3D11Device_CreateDepthStencilView(s_dev, (ID3D11Resource *)z->tex, &dd, &z->dsv))
+        || !(z->srv = zeta_view(z->tex)))
+        return zeta_free(z), NULL;
     /* A depth buffer nothing has cleared yet is all "far". */
     ID3D11DeviceContext_ClearDepthStencilView(s_ctx, z->dsv,
                                               D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
     z->va = va;
     z->w = w;
     z->h = h;
+    z->bits = bits;
     z->used = s_frame;
     return z;
+}
+
+/* The depth surface of a pass with no colour surface: as wide as its own pitch
+ * says, and as high as the clip needs or as it was already drawn. */
+static Zeta *zeta_alone(const Nv2aSurface *ns, uint32_t va)
+{
+    uint32_t bits = zeta_bits(ns), w = ns->zeta_pitch / (bits == 16 ? 2 : 4);
+    uint32_t h = ns->clip_y + ns->height;
+    int i;
+
+    if (((ns->format >> 8) & 0xF) == 2) {
+        w = 1u << ((ns->format >> 16) & 0xF);
+        h = 1u << ((ns->format >> 24) & 0xF);
+    }
+    if (!va || !w || !h || w > 8192 || h > 8192)
+        return NULL;
+    for (i = 0; i < MAX_ZETA; i++)
+        if (s_zeta[i].tex && s_zeta[i].va == va && s_zeta[i].w == w && s_zeta[i].h > h)
+            h = s_zeta[i].h;
+    return zeta_get(va, w, h, bits);
+}
+
+static uint32_t tex_depth_bits(uint32_t color)
+{
+    switch (color) {
+    case 0x2A: case 0x2E: return 24;        /* D24S8, LIN_D24S8 */
+    case 0x2C: case 0x30: return 16;        /* D16, LIN_D16 */
+    default:              return 0;
+    }
+}
+
+/* The depth surface a texture reads: the one drawn last at its address, if
+ * nothing was drawn over it since. For a colour texture only a linear 32-bit one
+ * of the surface's pitch, and only while the title still draws there: the
+ * memory may hold pictures later. `s`: the colour surface over the texture. */
+static Zeta *zeta_read(const Nv2aTexture *t, const Surf *s)
+{
+    Zeta *z = NULL;
+    int i;
+
+    for (i = 0; i < MAX_ZETA; i++)
+        if (s_zeta[i].tex && s_zeta[i].va == t->offset && s_zeta[i].wseq
+            && (!z || s_zeta[i].wseq > z->wseq))
+            z = &s_zeta[i];
+    if (!z || (s && s->wseq > z->wseq))
+        return NULL;
+    if (tex_depth_bits(t->color)) {
+        z->used = s_frame;
+        return z;
+    }
+    return (t->color == 0x12 || t->color == 0x1E) && z->bits == 24
+        && t->pitch == z->w * 4 && s_frame - z->used <= 2 ? z : NULL;
+}
+
+/* Its depths for a shader; a copy when the draw has it bound. */
+static ID3D11ShaderResourceView *zeta_srv(Zeta *z, int bound)
+{
+    if (!bound)
+        return z->srv;
+    if (!z->copy) {
+        D3D11_TEXTURE2D_DESC d;
+        ID3D11Texture2D_GetDesc(z->tex, &d);
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &d, NULL, &z->copy)))
+            return z->copy = NULL, NULL;
+        if (!(z->copy_srv = zeta_view(z->copy))) {
+            ID3D11Texture2D_Release(z->copy);
+            return z->copy = NULL, NULL;
+        }
+        z->copy_seq = 0;
+    }
+    if (z->copy_seq != z->wseq) {
+        ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)z->copy,
+                                         (ID3D11Resource *)z->tex);
+        z->copy_seq = z->wseq;
+        s_stat.rt_copies++;
+    }
+    return z->copy_srv;
 }
 
 /* ---- textures ---------------------------------------------------------------- */
@@ -852,14 +966,27 @@ static int alpha_one(uint32_t color)
     }
 }
 
-/* One level into 0xAARRGGBB rows: 32-bit formats straight from memory, the
- * rest through the executor's decoder (every format it samples). */
+/* One level into 0xAARRGGBB rows: 32-bit formats, depths too, straight from
+ * memory, the rest through the executor's decoder (every format it samples). */
 static int tex_decode_level(const Nv2aTexture *lv, uint32_t *out)
 {
     const uint8_t *g = guest(lv->offset);
     uint32_t x, y, a1 = alpha_one(lv->color) ? 0xFF000000u : 0u;
 
-    if ((lv->color == 0x06 || lv->color == 0x07) && !lv->pitch) {
+    if (tex_depth_bits(lv->color) == 16) {      /* the depth in the low 16 bits */
+        uint32_t mx = 0, my = 0;
+        if (!lv->pitch)
+            xbox_swizzle_masks(lv->width, lv->height, &mx, &my);
+        for (y = 0; y < lv->height; y++)
+            for (x = 0; x < lv->width; x++) {
+                uint16_t d;
+                memcpy(&d, g + (lv->pitch ? (size_t)y * lv->pitch + (size_t)x * 2
+                                : (size_t)(swizzle_deposit(x, mx) | swizzle_deposit(y, my)) * 2), 2);
+                out[(size_t)y * lv->width + x] = d;
+            }
+        return 1;
+    }
+    if ((lv->color == 0x06 || lv->color == 0x07 || lv->color == 0x2A) && !lv->pitch) {
         uint32_t mx, my, xs, ys = 0;
         xbox_swizzle_masks(lv->width, lv->height, &mx, &my);
         for (y = 0; y < lv->height; y++) {
@@ -874,7 +1001,7 @@ static int tex_decode_level(const Nv2aTexture *lv, uint32_t *out)
         }
         return 1;
     }
-    if ((lv->color == 0x12 || lv->color == 0x1E) && lv->pitch) {
+    if ((lv->color == 0x12 || lv->color == 0x1E || lv->color == 0x2E) && lv->pitch) {
         for (y = 0; y < lv->height; y++)
             for (x = 0; x < lv->width; x++) {
                 uint32_t c;
@@ -1079,7 +1206,7 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
             levels = most;          /* a level smaller than 1x1 cannot be made */
     }
     if (!cube && (s = surf_over(t->offset, t->offset + (uint32_t)tex_bytes(t, levels, 0))) != NULL) {
-        if (surf_reads(s, t, uvx)) {
+        if (surf_reads(s, t, uvx) && (s->bpp == 4 || !tex_depth_bits(t->color))) {
             *on = 1u | (alpha_one(t->color) ? 2u : 0u);
             surf_refresh(s);
             s->used = s_frame;
@@ -1152,6 +1279,44 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
         cube_faces_from_targets(e, t, target);
     *on = 1u | (cube ? 4u : 0u);
     return e->srv;
+}
+
+/* What stage texture t binds: a depth surface, or tex_srv()'s. zt is the
+ * shader's GpuCombCB.zt for the stage. `bound`: the draw's own depth surface. */
+static ID3D11ShaderResourceView *stage_srv(const Nv2aTexture *t, uint32_t mode, Surf *target,
+                                           const Zeta *bound, uint32_t *on, float uvx[4],
+                                           uint32_t zt[4])
+{
+    uint32_t bits = tex_depth_bits(t->color), what = 0;
+    ID3D11ShaderResourceView *v = NULL;
+    Zeta *z = NULL;
+
+    memset(zt, 0, 4 * sizeof *zt);
+    *on = 0;
+    uvx[0] = uvx[1] = 1.0f;
+    uvx[2] = uvx[3] = 0.0f;
+    if (mode == 1 || mode == 2)
+        z = zeta_read(t, surf_over(t->offset, t->offset + 4));
+    else if (bits)
+        return NULL;                        /* only a projective stage compares */
+    if (z) {
+        *on = 1u | (alpha_one(t->color) ? 2u : 0u);
+        what = bits ? GPU_DEPTH_COMPARE : GPU_DEPTH_WORD;
+        v = zeta_srv(z, z == bound);
+    } else {
+        v = tex_srv(t, mode, target, on, uvx);
+        what = bits ? GPU_DEPTH_COMPARE | GPU_DEPTH_PACKED : 0;
+    }
+    if (!v || !what)
+        return v;
+    zt[0] = t->width;
+    zt[1] = t->height;
+    zt[2] = what | (t->shadow_func & 7) | (bits == 16 ? GPU_DEPTH_16 : 0)
+          | (((t->filter >> 24) & 0xF) == 1 ? GPU_DEPTH_NEAREST : 0)
+          | (bits && t->border_on ? GPU_DEPTH_BORDER : 0)
+          | (t->addr_u & 0xF) << 12 | (t->addr_v & 0xF) << 16;
+    zt[3] = bits == 24 ? t->border >> 8 : t->border & 0xFFFF;
+    return v;
 }
 
 /* Textures not used for a while give their memory back. */
@@ -1431,14 +1596,14 @@ static int cull_mode(const Nv2aRenderState *r, uint32_t out[4])
     return out[0] != 0;
 }
 
-static int draw_cb(const Surf *s, const Nv2aRenderState *r, const Nv2aVpBatch *vp)
+static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aVpBatch *vp)
 {
     GpuDrawCB c;
     int i, culls;
 
     memset(&c, 0, sizeof c);
-    c.scr[0] = (float)s->w;
-    c.scr[1] = (float)s->h;
+    c.scr[0] = (float)w;
+    c.scr[1] = (float)h;
     c.scr[2] = 1.0f / 16777215.0f;
     c.zclip[0] = r->depth_min;
     c.zclip[1] = r->depth_max;
@@ -1470,8 +1635,8 @@ static int draw_cb(const Surf *s, const Nv2aRenderState *r, const Nv2aVpBatch *v
 }
 
 /* Bind the target, its depth buffer, states, stages and constants shared by
- * both kinds of batch. Returns the surface, NULL to skip the batch. */
-static Surf *bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
+ * both kinds of batch. Returns 0 to skip the batch. */
+static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
                          const Nv2aTexture *const st[4], const Nv2aCombiner *rc,
                          const Nv2aVpBatch *vp)
 {
@@ -1483,21 +1648,34 @@ static Surf *bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     D3D11_RECT sc;
     GpuCombCB cc;
     float bf[4], uvx[4][4];
-    uint32_t on[4];
+    uint32_t on[4], zt[4][4], w, h;
     int i;
-    Surf *s = surf_get(ns);
+    Surf *s = NULL;
 
-    if (!s)
-        return NULL;
-    surf_begin(s, 0);
-    if (r->zeta_va)
-        z = zeta_get(r->zeta_va, s->w, s->h);
+    if (ns->color_va) {
+        if (!(s = surf_get(ns)))
+            return 0;
+        surf_begin(s, 0);
+        w = s->w;
+        h = s->h;
+        if (r->zeta_va)
+            z = zeta_get(r->zeta_va, w, h, zeta_bits(ns));
+    } else {
+        if (!(z = zeta_alone(ns, r->zeta_va)))
+            return 0;
+        w = z->w;
+        h = z->h;
+    }
+    if (!r->depth_test_enable && !r->stencil_enable)
+        z = NULL;                           /* not touched: a stage may read it */
     /* Held while the other stages are looked up: one of them could push an
      * earlier stage's texture out of the cache. */
     for (i = 0; i < 4; i++) {
         uint32_t mode = stage_reads((rc->stage_program >> (i * 5)) & 31);
-        ID3D11ShaderResourceView *v = st[i] ? tex_srv(st[i], mode, s, &on[i], uvx[i]) : NULL;
+        ID3D11ShaderResourceView *v = st[i] ? stage_srv(st[i], mode, s, z, &on[i], uvx[i], zt[i])
+                                            : NULL;
         if (!st[i]) {
+            memset(zt[i], 0, sizeof zt[i]);
             on[i] = 0;
             uvx[i][0] = uvx[i][1] = 1.0f;
             uvx[i][2] = uvx[i][3] = 0.0f;
@@ -1510,19 +1688,19 @@ static Surf *bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
             smp[i] = sampler(st[i]);
         }
     }
-    ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 1, &s->rtv, z ? z->dsv : NULL);
+    ID3D11DeviceContext_OMSetRenderTargets(s_ctx, s ? 1 : 0, s ? &s->rtv : NULL, z ? z->dsv : NULL);
     vp11.TopLeftX = 0;
     vp11.TopLeftY = 0;
-    vp11.Width = (float)s->w;
-    vp11.Height = (float)s->h;
+    vp11.Width = (float)w;
+    vp11.Height = (float)h;
     vp11.MinDepth = 0.0f;
     vp11.MaxDepth = 1.0f;
     ID3D11DeviceContext_RSSetViewports(s_ctx, 1, &vp11);
     /* The CPU rasteriser draws nothing outside the clip. */
     sc.left = (LONG)ns->clip_x;
     sc.top = (LONG)ns->clip_y;
-    sc.right = (LONG)(ns->clip_x + ns->width < s->w ? ns->clip_x + ns->width : s->w);
-    sc.bottom = (LONG)(ns->clip_y + ns->height < s->h ? ns->clip_y + ns->height : s->h);
+    sc.right = (LONG)(ns->clip_x + ns->width < w ? ns->clip_x + ns->width : w);
+    sc.bottom = (LONG)(ns->clip_y + ns->height < h ? ns->clip_y + ns->height : h);
     ID3D11DeviceContext_RSSetScissorRects(s_ctx, 1, &sc);
     ID3D11DeviceContext_RSSetState(s_ctx, s_raster);
     argb_to_rgba(r->blend_color, bf);
@@ -1535,8 +1713,9 @@ static Surf *bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     for (i = 1; i < 4; i++)
         cc.texon[i] |= stage_dot_bits(rc, i, st[i]);
     memcpy(&cc.qz[1], rc->eye, sizeof rc->eye);
+    memcpy(cc.zt, zt, sizeof cc.zt);
     cbuffer_set(s_cb_comb, &cc, sizeof cc);
-    ID3D11DeviceContext_GSSetShader(s_ctx, draw_cb(s, r, vp) ? s_gs_cull : NULL, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(s_ctx, draw_cb(w, h, r, vp) ? s_gs_cull : NULL, NULL, 0);
     cbs[0] = s_cb_draw;
     cbs[1] = s_cb_comb;
     cbs[2] = s_cb_vpc;
@@ -1549,9 +1728,13 @@ static Surf *bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
             ID3D11ShaderResourceView_Release(srv[i]);
     ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 4, smp);
     ID3D11DeviceContext_PSSetShader(s_ctx, s_ps_comb, NULL, 0);
-    surf_wrote(s);
-    note_show(s, ns);
-    return s;
+    if (z && ((r->depth_test_enable && r->depth_write) || r->stencil_enable))
+        z->wseq = ++s_wseq;
+    if (s) {
+        surf_wrote(s);
+        note_show(s, ns);
+    }
+    return 1;
 }
 
 /* ---- draw: batches the executor transformed ------------------------------------- */
@@ -1829,7 +2012,8 @@ static void quad_clear(Surf *s, Zeta *z, uint32_t x0, uint32_t y0, uint32_t x1, 
     memcpy(cc.fill, c, sizeof cc.fill);
     cc.qz[0] = zv;
     cbuffer_set(s_cb_comb, &cc, sizeof cc);
-    ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 1, &s->rtv, (what && z) ? z->dsv : NULL);
+    ID3D11DeviceContext_OMSetRenderTargets(s_ctx, s ? 1 : 0, s ? &s->rtv : NULL,
+                                           (what && z) ? z->dsv : NULL);
     vp.TopLeftX = (float)x0;
     vp.TopLeftY = (float)y0;
     vp.Width = (float)(x1 - x0);
@@ -1862,23 +2046,32 @@ static void quad_clear(Surf *s, Zeta *z, uint32_t x0, uint32_t y0, uint32_t x1, 
 static void be_clear(const Nv2aSurface *ns, const Nv2aRenderState *rs,
                      uint32_t flags, uint32_t argb, uint32_t zstencil)
 {
-    Surf *s;
+    Surf *s = NULL;
     Zeta *z = NULL;
     float c[4], zv = 0.0f;
     uint32_t cbits = (flags >> 4) & 0xF, what = 0;
-    uint32_t x0 = ns->clear_x0, y0 = ns->clear_y0, x1 = ns->clear_x1, y1 = ns->clear_y1;
+    uint32_t x0 = ns->clear_x0, y0 = ns->clear_y0, x1 = ns->clear_x1, y1 = ns->clear_y1, w, h;
     int whole;
 
-    if (s_lost || !(s = surf_get(ns)))
+    if (s_lost || (ns->color_va && !(s = surf_get(ns))))
         return;
-    if (x1 > s->w) x1 = s->w;
-    if (y1 > s->h) y1 = s->h;
+    if (rs && rs->zeta_va && (!s || (flags & 3)))
+        z = s ? zeta_get(rs->zeta_va, s->w, s->h, zeta_bits(ns)) : zeta_alone(ns, rs->zeta_va);
+    if (!s) {
+        if (!z)
+            return;
+        cbits = 0;
+    }
+    w = s ? s->w : z->w;
+    h = s ? s->h : z->h;
+    if (x1 > w) x1 = w;
+    if (y1 > h) y1 = h;
     if (x0 >= x1 || y0 >= y1)
         return;
-    whole = x0 == 0 && y0 == 0 && x1 == s->w && y1 == s->h;
+    whole = x0 == 0 && y0 == 0 && x1 == w && y1 == h;
     argb_to_rgba(argb, c);
-    if ((flags & 3) && rs && rs->zeta_va && (z = zeta_get(rs->zeta_va, s->w, s->h)) != NULL) {
-        int z16 = ((ns->format >> 4) & 0xF) == 1;
+    if ((flags & 3) && z) {
+        int z16 = zeta_bits(ns) == 16;
         zv = (float)(z16 ? (zstencil & 0xFFFF) : (zstencil >> 8)) / 16777215.0f;
         what = ((flags & 1) ? 1u : 0u) | ((flags & 2) && !z16 ? 2u : 0u);
     }
@@ -1888,6 +2081,8 @@ static void be_clear(const Nv2aSurface *ns, const Nv2aRenderState *rs,
             ID3D11DeviceContext_ClearRenderTargetView(s_ctx, s->rtv, c);
         surf_wrote(s);
     }
+    if (what)
+        z->wseq = ++s_wseq;
     if (what && whole) {
         ID3D11DeviceContext_ClearDepthStencilView(s_ctx, z->dsv,
             ((what & 1) ? D3D11_CLEAR_DEPTH : 0) | ((what & 2) ? D3D11_CLEAR_STENCIL : 0),
@@ -1897,7 +2092,8 @@ static void be_clear(const Nv2aSurface *ns, const Nv2aRenderState *rs,
     if ((cbits && !(whole && cbits == 0xF)) || what)
         quad_clear(s, z, x0, y0, x1, y1, (cbits && !(whole && cbits == 0xF)) ? cbits : 0,
                    c, what, zv, zstencil & 0xFF);
-    s->used = s_frame;
+    if (s)
+        s->used = s_frame;
 }
 
 /* ---- flip and present ------------------------------------------------------------ */

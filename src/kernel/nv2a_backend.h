@@ -38,7 +38,8 @@
  * aa_sx/aa_sy give the anti-aliasing factor, so width/aa_sx is the logical
  * size the title thinks it renders at (e.g. 640x480). */
 typedef struct {
-    uint32_t color_va;          /* guest address of pixel (0,0) */
+    uint32_t color_va;          /* guest address of pixel (0,0); 0: no colour
+                                 * surface, only depth and stencil are drawn */
     uint32_t width, height;     /* clip rectangle size, real pixels */
     uint32_t pitch;             /* bytes per row */
     uint32_t bytes_per_pixel;   /* 2 or 4 */
@@ -62,6 +63,9 @@ typedef struct {
      * swizzled one SET_CLEAR_RECT when the title sent both halves, cut to
      * the surface. Appended last. */
     uint32_t clear_x0, clear_y0, clear_x1, clear_y1;
+    /* Bytes per row of the depth surface: its width when color_va is 0.
+     * Appended last. */
+    uint32_t zeta_pitch;
 } Nv2aSurface;
 
 /* A texture as the title programmed it. uv in Nv2aVertex are in texels. */
@@ -86,6 +90,12 @@ typedef struct {
      * apart from offset; 0 otherwise. A cube map's stage coordinates are the
      * direction, not normalised. Appended last. */
     uint32_t cube, face_stride;
+    /* A depth texture (D24S8 0x2A and 0x2E, D16 0x2C and 0x30) in a projective
+     * stage gives 0 or 1, by how r/q compares with the depth there:
+     * SET_SHADOW_COMPARE_FUNC (0 never, 1 r > z, 2 ==, 3 >=, 4 <, 5 !=, 6 <=,
+     * 7 always). With border_on a texel outside a BORDER axis is `border`, a
+     * word in the texture's own format. Appended last. */
+    uint32_t shadow_func, border, border_on;
 } Nv2aTexture;
 
 typedef struct {
