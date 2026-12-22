@@ -1,0 +1,80 @@
+# From an empty folder to first boot with start.py, on a clean PC of each
+# system, with the synthetic XBE as the game.
+name: New game routes
+on:
+  push:
+    branches: [claude/project-thread-noo43n]
+permissions:
+  contents: read
+concurrency:
+  group: new-game-routes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  start:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      PY: ${{ startsWith(matrix.os, 'windows') && 'py -3' || 'python3' }}
+      RECOMP_MUTE: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: What setup_check says on a clean PC
+        run: $PY -m tools.setup_check --log "" || true
+      - name: Libraries (Linux)
+        if: runner.os == 'Linux'
+        run: bash tools/linux/install_deps.sh
+      - name: Libraries (macOS), setup_check's own command
+        if: runner.os == 'macOS'
+        run: |
+          fix=$(python3 -c "from tools.setup_check import POSIX_FIX as f; print(f['Darwin'].split('Run: ')[1].split('  ')[0])")
+          echo "$fix" && $fix
+      - name: start.py in a copy of the template repo
+        run: |
+          mkdir -p ../disc ../my-game-recomp
+          $PY - ../disc/Default.xbe <<'PY'
+          import struct, sys
+          sys.path.insert(0, ".")
+          from tools.conformance import mkxbe
+          from tools.xbe_parser.xbe_parser import ENTRY_RETAIL_XOR
+          xbe = bytearray(mkxbe.build())
+          struct.pack_into("<I", xbe, 0x128, mkxbe.TEXT_VA ^ ENTRY_RETAIL_XOR)
+          open(sys.argv[1], "wb").write(xbe)
+          PY
+          cp templates/new-game/{README.md,.gitignore,start.py} ../my-game-recomp
+          cd ../my-game-recomp
+          sed -i.bak 's#^SDK_BRANCH = .*#SDK_BRANCH = "${{ github.ref_name }}"#' start.py && rm start.py.bak
+          $PY start.py --game-dir ../disc --rounds 1 --secs 3 --final-secs 5
+          git status --short
+          grep -h "GUEST\|returned\|CRASH\|FBWIN\|mapped 65" first_boot/round1/logs/plain1.log
+          grep -q "Game returned" first_boot/round1/logs/plain1.log
+      - name: Logs of a failed start
+        if: failure()
+        run: tail -n 150 ../my-game-recomp/build_watch.log ../my-game-recomp/first_boot/steps.log ../my-game-recomp/first_boot/round1/logs/plain1.log || true
+      - name: Runtime tests
+        if: always()
+        run: |
+          tests="new_game_template recomp_env memory_regressions"
+          [ "$RUNNER_OS" = Windows ] || tests="$tests memory_layout_posix kernel_memory_posix usb_ohci_posix"
+          bad=0
+          for t in $tests; do
+            cmake -S tests/$t -B ../b/$t > ../$t.log 2>&1 \
+              && cmake --build ../b/$t --config Release --parallel 4 >> ../$t.log 2>&1 \
+              && ctest --test-dir ../b/$t -C Release --output-on-failure \
+              || { bad=1; grep -n "error" ../$t.log | head -20; }
+          done
+          exit $bad
+      - name: Python tests
+        if: always()
+        run: |
+          $PY -m venv ../venv
+          p=../venv/bin/python; [ -x $p ] || p=../venv/Scripts/python.exe
+          $p -m pip install -q pytest capstone pefile numpy
+          $p -m pytest -q tools
