@@ -51,10 +51,11 @@ Optional but very helpful:
 ## Step 0: Set Up Your Project
 
 > [!IMPORTANT]
-> **Start here: your game lives in its own repo, linked to your fork of xboxrecomp.**
-> One command sets it up: `py -3 -m tools.new_game ../my-game-recomp --fork https://github.com/YOU/xboxrecomp.git`.
-> Never commit game work to xboxrecomp. See **[Game Repo Workflow](GAME_REPO_WORKFLOW.md)**.
-> The manual steps below still work if you prefer them.
+> **Start here: your game lives in its own repo.** Never commit game work to xboxrecomp.
+> **[Game Repo Workflow](GAME_REPO_WORKFLOW.md)** has the three ways to start one: a GitHub template,
+> your fork as a submodule (to send SDK fixes back), or by hand.
+> Each ends in `py -3 start.py --game-dir "D:/games/My Game"` in your project, which runs
+> Steps 2 to 7 for you. The manual steps below still work if you prefer them.
 
 Two directories, and it matters which is which:
 

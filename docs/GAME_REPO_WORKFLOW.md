@@ -5,6 +5,42 @@
 > xboxrecomp stays game-agnostic. Generated C, game-only patches, notes: all live in your game repo.
 > SDK fixes go to *your fork* of xboxrecomp, then back upstream as an opt-in pull request.
 
+## Pick a way to start
+
+| I want to... | Use | Where the SDK lives |
+|---|---|---|
+| Get a game going, nothing else | [A. GitHub template](#a-github-template) | `start.py` gets it. Not in your repo, no submodule |
+| Fix the SDK too, and send fixes back | [B. Contributor](#b-contributor-your-fork-as-a-submodule) | Your fork, as the `xboxrecomp/` submodule |
+| Do each step myself, on this PC or on GitHub | [C. By hand](#c-by-hand-local-or-github) | A clone beside your project |
+
+All three give you the same project files, and all three go on with the same command:
+
+```bash
+py -3 start.py --game-dir "D:/games/My Game"
+```
+
+It finds the SDK, checks your PC, fills in what is still a placeholder from your `default.xbe`, then lifts, builds and finds the switches the game needs (`tools.first_boot`). Run it as often as you like: it never overwrites a file you edited. Building and running the game needs Windows; on Linux and macOS (`python3 start.py`) it stops after the lift, at the build.
+
+You can [change from A or C to B](#start-contributing-later) later with one command.
+
+## A. GitHub template
+
+1. Open [xboxrecomp-game-template](https://github.com/BearddOddity/xboxrecomp-game-template) and click **Use this template**. Private is fine.
+2. Clone your new repo, and open a terminal in it.
+3. Run it, then save what it made:
+
+   ```bash
+   py -3 start.py --game-dir "D:/games/My Game"
+   git add -A && git commit -m "First boot" && git push
+   ```
+
+The template repo holds three files (`README.md`, `.gitignore`, `start.py`). `start.py` adds the rest from the SDK it gets, so a new game always starts from the current `templates/new-game`.
+
+- **The SDK** is a plain clone in `xboxrecomp/`, which your repo ignores. `game.toml` (`[toolkit]`) records its commit, so a clone of your repo on another PC gets the same SDK.
+- **Newer SDK:** `py -3 start.py --update`, then commit `game.toml`.
+
+## B. Contributor: your fork as a submodule
+
 ```
   sp00nznet/xboxrecomp  <-- pull request (opt-in, generic fixes only)
           ^
@@ -49,5 +85,58 @@
 
 6. **Cloning your game repo on another PC?** Use `git clone --recursive`, or run `git submodule update --init` after a plain clone. Without it `xboxrecomp/` is empty and the build falls back to `../xboxrecomp`.
 7. **Getting newer SDK changes:** click "Sync fork" on your fork's GitHub page, then in the game repo run `git submodule update --remote xboxrecomp` and commit the new pointer.
+
+`start.py` works here too: it uses the submodule, and gets it first if you cloned without `--recursive`.
+
+## C. By hand: local or GitHub
+
+1. **Clone the SDK**, and put your project beside it:
+
+   ```bash
+   git clone https://github.com/BearddOddity/xboxrecomp.git
+   ```
+
+2. **Copy the template.** For a local project:
+
+   ```bash
+   cp -r xboxrecomp/templates/new-game my-game-recomp    # Windows cmd: xcopy /E /I xboxrecomp\templates\new-game my-game-recomp
+   cd my-game-recomp
+   git init
+   ```
+
+   For a GitHub project, make an **empty** repo on GitHub first (no README), then copy into its clone:
+
+   ```bash
+   git clone https://github.com/YOU/my-game-recomp.git
+   cp -r xboxrecomp/templates/new-game/. my-game-recomp/    # Windows cmd: xcopy /E xboxrecomp\templates\new-game my-game-recomp
+   cd my-game-recomp
+   ```
+
+3. **Fill it in.** `start.py` does this from your `default.xbe`. By hand it is four things:
+
+   | File | Fill in |
+   |---|---|
+   | `CMakeLists.txt` | `project(your_game_recomp C)`: the name your `.exe` gets |
+   | `src/main.c` | The entry point, XBE path and game folder. `py -3 -m tools.xbe_parser <default.xbe>`, run in `xboxrecomp/`, prints the entry point |
+   | `recomp.env` | The game's switches. Make the file with `py -3 -m tools.env_table ../my-game-recomp/recomp.env`, run in `xboxrecomp/` |
+   | `README.md` | The title |
+
+4. **Go on** with `start.py`, or run each step yourself from [Getting Started, Step 1](GETTING_STARTED.md#step-1-extract-the-xbe).
+5. **Save it:** `git add -A && git commit -m "init"`, and on GitHub `git push -u origin HEAD`.
+
+The build looks for the SDK in `xboxrecomp/` inside your project, then in `../xboxrecomp`. For any other place pass `-DXBOXRECOMP_DIR=<path>` to CMake.
+
+## Start contributing later
+
+Started with A, and fixed something in the SDK? Fork xboxrecomp on GitHub, then:
+
+```bash
+cd xboxrecomp
+py -3 -m tools.new_game .. --fork https://github.com/YOU/xboxrecomp.git
+```
+
+The clone becomes the submodule, with the commits you made in it, and you are on route B from step 5. From C, run the same command from your SDK clone with your project's folder in place of `..`; your fork is added as a fresh submodule.
+
+## What goes where
 
 Rule of thumb: **if the change names a game, it stays in the game repo. If it helps every game, PR it.**

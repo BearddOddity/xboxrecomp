@@ -31,8 +31,14 @@ x64/
 # Generated recompiled code (regenerate from XBE with the recomp pipeline)
 src/recomp/gen/
 
+# What tools.first_boot and tools.env_probe write: logs, and pictures of the game
+first_boot/
+env_probe/
+build_watch.log
+
 # Game files (user must provide their own legally-owned copies)
 game/
+game_files/
 *.xbe
 *.iso
 *.xiso

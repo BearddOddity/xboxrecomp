@@ -21,9 +21,10 @@ on, or find out what people are stuck on before you duplicate the effort.
 **Title-agnostic.** The runtime, kernel layer, D3D8 abstraction, NV2A translator, and the Python pipeline (parser → disasm → func_id → abi_analysis → recomp) all derive per-title layout and behavior from the XBE itself. *Burnout 3: Takedown* was the reference title the toolkit was built against, so many docs use its metrics as examples — see `docs/technical/candidate-games.md` for ports in progress.
 
 > [!IMPORTANT]
-> **New here? Your game goes in its OWN repo, never in this one.** Fork xboxrecomp, then run
-> `py -3 -m tools.new_game ../my-game-recomp --fork https://github.com/YOU/xboxrecomp.git`.
-> SDK fixes go back as opt-in pull requests from your fork. See **[Game Repo Workflow](docs/GAME_REPO_WORKFLOW.md)**.
+> **New here? Your game goes in its OWN repo, never in this one.** Three ways to start one, all ending in the
+> same `start.py` command: the [GitHub template](docs/GAME_REPO_WORKFLOW.md#a-github-template) (no submodule),
+> [your fork as a submodule](docs/GAME_REPO_WORKFLOW.md#b-contributor-your-fork-as-a-submodule) (to send SDK fixes back),
+> or [by hand](docs/GAME_REPO_WORKFLOW.md#c-by-hand-local-or-github). See **[Game Repo Workflow](docs/GAME_REPO_WORKFLOW.md)**.
 
 ### Recent Changes
 
@@ -335,6 +336,7 @@ xboxrecomp/
 ├── tests/                       # Runtime C tests, one CMake project each
 ├── templates/                   # Starter templates for new projects
 │   ├── new-game/                # ** Copy this to start a game project **
+│   │   ├── start.py             # One command: get the SDK, fill in, lift, build, probe
 │   │   ├── CMakeLists.txt       # Builds the game .exe, links xboxrecomp
 │   │   └── src/main.c           # Host entry point: loads XBE, boots guest
 │   └── runtime/                 # Runtime shim templates

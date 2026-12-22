@@ -1,25 +1,33 @@
-"""Optional game.toml emitter for a project started from templates/new-game.
+"""Start or fill in a game project made from templates/new-game.
 
-The documented default is still to copy the template by hand:
+The ways to start a game repo, and which one fits, are in
+docs/GAME_REPO_WORKFLOW.md. Copying the template by hand is one of them:
 
     cp -r templates/new-game ../mygame
 
-This module is the opt-in path invited in issue #223: emit a game.toml whose
-shape matches xboxrecomp-cli's `xbr new` starter, so a game repo can use that
+--xbe fills in what is still a placeholder, from your default.xbe: the entry
+point and names in src/main.c, the CMake target, the README title, recomp.env.
+start.py in the project runs this for you.
+
+    py -3 -m tools.new_game ../mygame --xbe game_files/default.xbe
+
+--fork git-inits DIR and adds the user's fork as the xboxrecomp/ submodule. A
+plain clone already at DIR/xboxrecomp becomes that submodule, commits and all.
+
+    py -3 -m tools.new_game ../mygame --fork https://github.com/YOU/xboxrecomp.git
+
+--toml is the opt-in path invited in issue #223: emit a game.toml whose shape
+matches xboxrecomp-cli's `xbr new` starter, so a game repo can use that
 external front end without running `xbr new`. It never overwrites a file.
 
     py -3 -m tools.new_game ../mygame --toml
 
-    py -3 -m tools.new_game ../mygame --fork https://github.com/YOU/xboxrecomp.git
+The options can be combined. A newly copied project also gets recomp.env, the
+game's RECOMP_* switches (tools/env_table.py), all off except the window.
 
---fork git-inits DIR and adds the user's fork as the xboxrecomp/ submodule
-(see docs/GAME_REPO_WORKFLOW.md). Both options can be combined.
-
-A newly copied project also gets recomp.env, the game's RECOMP_* switches
-(tools/env_table.py), all off except the window.
-
-Run from the toolkit root. If DIR is absent, the template is copied first.
-If DIR already exists (the usual `cp -r` result), only game.toml is added.
+Run from the toolkit root. If DIR is absent, the template is copied first. A
+git repo with no project in it yet (one just made on GitHub) gets the template
+around the files it has. In a project that exists, only what is asked is added.
 
 The TOML itself belongs to xboxrecomp-cli (apexJCL). GAME_TOML below follows
 src/xboxrecomp_cli/scaffold.py at v0.22.0
@@ -265,12 +273,49 @@ def looks_like_template(dest):
     )
 
 
+# What a repo may hold and still count as having no project in it: what GitHub
+# puts in a new one, the three files of the template repo, and git-ignored folders.
+FRESH_REPO = re.compile(
+    r"\.git|\.gitignore|\.gitattributes|readme(\..*)?|licen[cs]e(\..*)?|start\.py"
+    r"|__pycache__|xboxrecomp|game|game_files", re.I)
+
+
+def is_fresh_repo(dest):
+    """A git repo, or a copy of the template repo, that has no project yet."""
+    names = os.listdir(dest)
+    return (".git" in names or "start.py" in names) and all(
+        FRESH_REPO.fullmatch(name) for name in names)
+
+
 def copy_template(dest, template_dir=TEMPLATE_DIR):
+    """Copy the template into DEST; a file DEST already has is kept."""
     if not os.path.isdir(template_dir):
         raise Error("templates/new-game is missing at %s" % template_dir)
     os.makedirs(os.path.dirname(os.path.abspath(dest)) or ".", exist_ok=True)
-    shutil.copytree(template_dir, dest)
+
+    def copy_new(src, dst):
+        return dst if os.path.exists(dst) else shutil.copy2(src, dst)
+
+    shutil.copytree(template_dir, dest, copy_function=copy_new, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    add_ignores(dest, template_dir)
     return dest
+
+
+def add_ignores(dest, template_dir):
+    """Add the template's .gitignore lines DEST's own .gitignore lacks: they are
+    what keeps game files and generated code out of the repo."""
+    path = os.path.join(dest, ".gitignore")
+    with open(os.path.join(template_dir, ".gitignore"), encoding="utf-8") as handle:
+        wanted = [line for line in handle.read().splitlines() if line and line[0] != "#"]
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    have = text.splitlines()
+    missing = [line for line in wanted if line not in have]
+    if missing:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("%s\n# From xboxrecomp's templates/new-game\n%s\n"
+                         % ("" if not text or text.endswith("\n") else "\n", "\n".join(missing)))
 
 
 def emit_game_toml(dest, values):
@@ -328,8 +373,8 @@ def build_values(
         "APP": app,
         "TITLE_ID": parse_title_id(title_id),
         "CLI_PIN": pin_lines(cli_tag, cli_commit),
-        "CLI_URL": cli_url,
-        "TOOLKIT_URL": toolkit_url,
+        "CLI_URL": json.dumps(cli_url)[1:-1],
+        "TOOLKIT_URL": json.dumps(toolkit_url)[1:-1],   # may be a Windows path
         "TOOLKIT_PIN": pin_lines(toolkit_tag, toolkit_commit, toolkit_branch),
         "LLVM_MINGW": llvm_mingw,
         "SHA256": "[%s]" % ", ".join('"%s"' % h for h in sha256),
@@ -337,12 +382,16 @@ def build_values(
 
 
 def name_project(dest, slug):
-    """Name the CMake target (and so the exe) after the game: <slug>_recomp."""
+    """Name the CMake target (and so the exe) after the game: <slug>_recomp.
+    None when the project already has a name of its own."""
     path = os.path.join(dest, "CMakeLists.txt")
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
+    old = "project(your_game_recomp C)"
+    if old not in text:
+        return None
     exe = slug.replace("-", "_") + "_recomp"
-    text = text.replace("project(your_game_recomp C)", "project(%s C)" % exe, 1)
+    text = text.replace(old, "project(%s C)" % exe, 1)
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
     return exe
@@ -352,24 +401,27 @@ def write_env(dest):
     """recomp.env: every RECOMP_* switch, commented out (tools/env_table.py)."""
     from tools import env_table
     path = os.path.join(dest, "recomp.env")
-    return None if os.path.exists(path) else env_table.write(path)
+    if not os.path.exists(path):
+        print("wrote %s (this game's RECOMP_* switches; all off but the window)"
+              % env_table.write(path))
 
 
 def prepare_dest(dest, template_dir=TEMPLATE_DIR):
-    """Copy templates/new-game when DIR is new; otherwise leave it as-is."""
+    """Copy templates/new-game when DIR is new or a repo with no project in it
+    yet; otherwise leave it as-is."""
     if os.path.exists(dest):
         if not os.path.isdir(dest):
             raise Error("%s exists and is not a directory" % dest)
-        if not looks_like_template(dest):
+        if looks_like_template(dest):
+            return False
+        if not is_fresh_repo(dest):
             raise Error(
-                "%s exists but is not a templates/new-game project "
-                "(needs CMakeLists.txt and src/main.c)" % dest
+                "%s exists but is neither a templates/new-game project "
+                "(CMakeLists.txt and src/main.c) nor a git repo with only a "
+                "README, LICENSE or .gitignore in it" % dest
             )
-        return False
     copy_template(dest, template_dir=template_dir)
-    env = write_env(dest)
-    if env:
-        print("wrote %s (this game's RECOMP_* switches; all off but the window)" % env)
+    write_env(dest)
     return True
 
 
@@ -462,10 +514,32 @@ def fill_main_c(dest, info):
     return path
 
 
+def fill_readme(dest, info):
+    """The template README's title; its note on using the template goes."""
+    path = os.path.join(dest, "README.md")
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    if "# YOUR_GAME_NAME" not in text:
+        return
+    text = re.sub(r"<!-- template -->.*?<!-- /template -->\n+", "", text, flags=re.S)
+    text = text.replace("YOUR_GAME_NAME", info["title_name"] or "Untitled")
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+
+
+def is_plain_clone(dest):
+    """DEST/xboxrecomp is a clone of its own, not yet a submodule of DEST."""
+    return (os.path.isdir(os.path.join(dest, "xboxrecomp", ".git"))
+            and not git_out(dest, "ls-files", "--", "xboxrecomp"))
+
+
 def check_fork(dest, url):
-    """Fail before anything is written: DEST/xboxrecomp must be free, URL reachable."""
+    """Fail before anything is written: DEST/xboxrecomp must be free or a plain
+    clone that can become the submodule, and URL reachable."""
     sub = os.path.join(dest, "xboxrecomp")
-    if os.path.exists(sub):
+    if os.path.exists(sub) and not is_plain_clone(dest):
         raise Error("%s already exists; not adding the submodule" % sub)
     try:
         result = subprocess.run(
@@ -487,18 +561,43 @@ def link_fork(dest, url):
     """git init DEST (if needed) and add URL as the xboxrecomp/ submodule.
 
     The template's CMakeLists prefers DEST/xboxrecomp when it exists, so the
-    game repo builds against the user's own fork, pinned to a commit.
+    game repo builds against the user's own fork, pinned to a commit. A plain
+    clone that is there already (start.py's) is kept as the submodule.
     """
+    sub = os.path.join(dest, "xboxrecomp")
+    convert = is_plain_clone(dest)
     try:
         if not os.path.isdir(os.path.join(dest, ".git")):
             subprocess.run(["git", "init", "-q", dest], check=True)
+        if convert:
+            subprocess.run(["git", "-C", sub, "remote", "set-url", "origin", url], check=True)
+            subprocess.run(["git", "-C", sub, "fetch", "-q", "--prune", "origin"], check=True)
+            unignore_clone(dest)
         subprocess.run(
             ["git", "-C", dest, "submodule", "add", "-q", url, "xboxrecomp"],
             check=True,
         )
     except (OSError, subprocess.CalledProcessError) as exc:
         raise Error("linking fork failed: %s" % exc)
-    return os.path.join(dest, "xboxrecomp")
+    if convert and not git_out(sub, "branch", "-r", "--contains", "HEAD"):
+        print("note: your fork does not have the SDK commit this game uses yet, so nobody\n"
+              "else can clone it. Sync your fork on GitHub, or push the commit:\n"
+              "  git -C %s push origin HEAD:refs/heads/my-sdk-work" % sub)
+    return sub
+
+
+def unignore_clone(dest):
+    """Take out the .gitignore line start.py wrote for its clone: git refuses to
+    add a submodule at an ignored path."""
+    path = os.path.join(dest, ".gitignore")
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    kept = re.sub(r"^(# The SDK clone .*\n)?/xboxrecomp/\n?", "", text, flags=re.M)
+    if kept != text:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(kept)
 
 
 def main(argv=None):
@@ -533,9 +632,12 @@ def main(argv=None):
         if args.fork:
             check_fork(dest, args.fork)
         copied = prepare_dest(dest)   # only once the inputs are known good
-        exe = name_project(dest, slug) if copied else None
         path = emit_game_toml(dest, values) if values else None
         main_c = fill_main_c(dest, info) if info else None
+        exe = name_project(dest, slug) if copied or main_c else None
+        if main_c:   # a hand copy gets what a tool-made one has
+            write_env(dest)
+            fill_readme(dest, info)
         sub = link_fork(dest, args.fork) if args.fork else None
     except Error as exc:
         print(exc, file=sys.stderr)
@@ -553,8 +655,11 @@ def main(argv=None):
               "src/main.c already edited; left as is")
     if sub:
         print("linked fork %s at %s" % (args.fork, sub))
-        print("next: create an EMPTY repo on GitHub for this game, then")
-        print("  git -C %s remote add origin <game repo url>" % dest)
+        if "origin" in git_out(dest, "remote").split():
+            print("next:")
+        else:
+            print("next: create an EMPTY repo on GitHub for this game, then")
+            print("  git -C %s remote add origin <game repo url>" % dest)
         print("  git -C %s add -A && git -C %s commit -m init && git -C %s push -u origin HEAD"
               % (dest, dest, dest))
     return 0

@@ -67,6 +67,8 @@ See the [README](README.md) for the detailed directory tree and architecture dia
 > xboxrecomp stays game-agnostic. Generated C, game-only patches, notes: all live in your game repo.
 > SDK fixes go to *your fork* of xboxrecomp, then back upstream as an opt-in pull request.
 
+This is the contributor route. Only want a game repo, with no submodule? See [the other ways to start](docs/GAME_REPO_WORKFLOW.md#pick-a-way-to-start); you can [switch to this one later](docs/GAME_REPO_WORKFLOW.md#start-contributing-later).
+
 ```
   sp00nznet/xboxrecomp  <-- pull request (opt-in, generic fixes only)
           ^
