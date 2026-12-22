@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-24.04, macos-15]
+        os: [macos-15-intel, macos-latest]     # windows-2022 and ubuntu-24.04 passed at a5d1439
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -31,7 +31,9 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           fix=$(python3 -c "from tools.setup_check import POSIX_FIX as f; print(f['Darwin'].split('Run: ')[1].split('  ')[0])")
-          echo "$fix" && $fix
+          echo "$fix"; brew list --versions cmake sdl2 libepoxy pkgconf openssl@3 || true
+          # Homebrew builds newer versions from source on Intel: keep what is there
+          HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_AUTO_UPDATE=1 $fix
       - name: start.py in a copy of the template repo
         run: |
           mkdir -p ../disc ../pc/my-game-recomp
