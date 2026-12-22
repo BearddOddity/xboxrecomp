@@ -199,7 +199,10 @@ def game_folder(given):
     if not path and xbe_in(os.path.join(HERE, "game")):
         path = os.path.join(HERE, "game")
     if not path and sys.stdin.isatty():
-        path = input("Folder with your game's default.xbe: ")
+        try:
+            path = input("Folder with your game's default.xbe: ")
+        except EOFError:        # Windows calls NUL a terminal
+            pass
     # A folder dragged into the terminal arrives in quotes, or as My\ Game on macOS.
     path = path.strip().strip("\"'")
     if os.name != "nt" and not os.path.exists(os.path.expanduser(path)):
