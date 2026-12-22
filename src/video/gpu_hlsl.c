@@ -19,10 +19,10 @@
  * The pixel pipeline is nv2a_combiner.c (eval_generic) and the executor's
  * stage fetch (rc_stage_fetch): stage modes none (0,0,0,1), 2D/3D projective
  * (s/q, t/q; q = 0 reads as 1), cube map (the face the direction points
- * at; without a cube texture s, t), pass-through (the clamped coordinate);
- * a stage with no texture reads
- * (1,1,1,1) as a failed fetch does, and the modes the CPU path reads as zero
- * (clip plane, bump, dot product) read zero here too.
+ * at; without a cube texture s, t), pass-through (the clamped coordinate),
+ * clip plane (drops the pixel by the signs of the coordinate, else zero);
+ * a stage with no texture reads (1,1,1,1) as a failed fetch does, and the
+ * modes the CPU path reads as zero (bump, dot product) read zero here too.
  */
 #include "gpu_hlsl.h"
 
@@ -329,7 +329,7 @@ static const char k_pipeline[] =
 "  float4 k1[9];\n"
 "  uint4  misc;   /* control, final0, final1, stage program */\n"
 "  float4 fogc;\n"
-"  uint4  texon;  /* per stage: 1 texture, 2 alpha reads 1, 4 cube map */\n"
+"  uint4  texon;  /* per stage: 1 texture, 2 alpha reads 1, 4 cube map, 16.. clip plane */\n"
 "  float4 fill;\n"
 "  float4 uvx[4]; /* per stage: scale s t, offset s t (a part of a render target) */\n"
 "  float4 qz;     /* vs_quad's window z (0..1) */\n"
@@ -453,6 +453,11 @@ static const char k_pipeline[] =
 "  float4 c;\n"
 "  if (mode == 0) return float4(0, 0, 0, 1);\n"
 "  if (mode == 4) return saturate(tc);\n"
+"  if (mode == 5) {\n"
+"    bool4 ge = (on.xxxx & uint4(16, 32, 64, 128)) != 0;\n"
+"    if (any(ge ? tc >= 0 : tc < 0)) discard;\n"
+"    return 0;\n"
+"  }\n"
 "  if (mode != 1 && mode != 2 && mode != 3) return float4(0, 0, 0, 0);\n"
 "  if ((on & 1) == 0) return float4(1, 1, 1, 1);\n"
 "  if (mode == 3 && (on & 4) != 0) {\n"

@@ -275,6 +275,7 @@ int main(void)
     m(0x1B50, 64u << 16);                    /* CONTROL1: pitch 64 */
     m(0x1B5C, (16u << 16) | 8u);             /* IMAGE_RECT */
     m(0x1E70, 1u | (1u << 5));               /* stage program: 2D, 2D */
+    m(0x17F8, 0x4321u);                      /* SET_SHADER_CLIP_PLANE_MODE */
     m(0x02A8, 0x11223344u);                  /* SET_FOG_COLOR */
     m(0x1E78, 0x00000021u);                  /* SET_SHADER_OTHER_STAGE_INPUT */
     {
@@ -296,6 +297,7 @@ int main(void)
        && R.stage[1].height == 8 && R.stage[1].levels == 1);
     CHECK(R.comb.stage_program == (1u | (1u << 5)));
     CHECK(R.comb.fog_color == 0x11223344u && R.comb.other_stage_input == 0x21u);
+    CHECK(R.comb.clip_plane_mode == 0x4321u);
     /* A stage whose shader stage takes no texture is off, even with a texture
      * still bound to it. */
     m(0x1E70, 1u);                           /* stage 0: 2D, stage 1: none */
