@@ -152,9 +152,20 @@ texture matrix where `SET_TEXTURE_MATRIX_ENABLE` says so (laid out as the
 composite matrix). Before that, `SET_TEXGEN_S`, `T` and `R` may replace one by the
 eye-space normal, the view direction reflected about it, or a sphere map's
 coordinate, as OpenGL defines them, always from a local viewer; the normal goes
-through the inverse model-view matrix. There are no linear modes of it, no fog
-coordinate, specular, or point sprite. Reflection is checked against Splinter
-Cell's windows by eye, the other two by the test alone.
+through the inverse model-view matrix. Reflection is checked by eye on a game's
+windows, the other two by the test alone.
+
+What the fixed-function path leaves out:
+
+- **Texture generation:** the linear modes, and the infinite viewer.
+
+- **Fog:** no distance is generated.
+
+- **Lighting:** highlights, spot cones and the back side's colours.
+
+- **Vertex blending** (skinning).
+
+- **Point sprites.**
 
 ### Lighting
 
@@ -173,8 +184,7 @@ in eye space, alpha from `SET_MATERIAL_ALPHA`. The registers are read from a
 mirror of the last value written to every 3D-class method (`s_reg`), because
 lights and material colours are the kind of state the executor does not model
 one field at a time. Normals go through the model-view matrix itself rather than
-the inverse transpose (exact for rotations and uniform scale); there is no
-specular, no spot cone, no back-face colour and no skinning.
+the inverse transpose (exact for rotations and uniform scale).
 
 ### Normals facing away
 

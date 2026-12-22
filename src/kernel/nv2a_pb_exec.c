@@ -984,6 +984,21 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
     }
 }
 
+/* Attribute `a` of vertex `index` as the vertex unit sees it. One with no array
+ * (size 0) reads its current value, the one the SET_VERTEX_DATA* methods left
+ * -- as the hardware does -- not a fixed 0,0,0,1. A sprite program may take its
+ * 4x4 transforms in v8..v15 this way, set per batch with SET_VERTEX_DATA4F;
+ * reading 0,0,0,1 there sent every vertex to the viewport offset. imm_attr starts
+ * at 0,0,0,1, so an attribute nobody set still reads the old default. Returns 0
+ * for an array that cannot be read. */
+static int vertex_input(uint32_t a, uint32_t index, float out[4])
+{
+    if (s_gpu.attr[a].size)
+        return fetch_attr(&s_gpu.attr[a], index, out);
+    memcpy(out, s_gpu.imm_attr[a], sizeof s_gpu.imm_attr[a]);
+    return 1;
+}
+
 static uint32_t surface_bpp(void);
 
 static void note_drawn(void)
@@ -2314,8 +2329,18 @@ static uint32_t vertex_color(uint32_t index)
  * fixed-function batch shares the program path's near-plane clipping,
  * texturing, combiners and depth buffer.
  *
- * ponytail: of the texture-coordinate generation no linear modes (the stream's
- * coordinates stay), no fog coordinate, no specular, no point sprites. */
+ * ponytail: what it leaves out, each on its own:
+ *
+ *  - texture-coordinate generation: the linear modes (the stream's coordinates
+ *    stay) and the infinite viewer;
+ *
+ *  - fog: no distance is generated;
+ *
+ *  - lighting: highlights, spot cones and the back side's colours;
+ *
+ *  - vertex blending (skinning);
+ *
+ *  - point sprites. */
 
 /* Is this batch transformed by the fixed-function unit? Where its vertices
  * come from (arrays, INLINE_ARRAY, SET_VERTEX) makes no difference. */
@@ -2340,9 +2365,7 @@ static int batch_is_ffp(void)
  * instead: 1, or the global ambient. Everything is in eye space.
  *
  * ponytail: normals go through the model-view matrix itself rather than the
- * inverse transpose (exact for rotations and uniform scale), no specular, no
- * spot cones, no back-face colours, no skinning. Add them when a mesh looks
- * wrong rather than dark. */
+ * inverse transpose (exact for rotations and uniform scale). */
 #define NV_LIGHTS 8
 
 /* RECOMP_STRIP_ALT_WINDING, off by default: emit every odd triangle of a
@@ -4278,19 +4301,8 @@ static int transform_vertex_run(uint32_t index, Nv2aVshOutput *out)
 
     if (!batch_uses_program())
         return ffp_vertex(index, out);
-    for (a = 0; a < NV2A_VSH_INPUTS; a++) {
-        /* An attribute with no array (size 0) reads its current value, the
-         * one the SET_VERTEX_DATA* methods left -- as the hardware does --
-         * not a fixed 0,0,0,1. SSX 3's sprite program passes its 4x4
-         * transforms in v8..v15 this way, set per batch with
-         * SET_VERTEX_DATA4F; reading 0,0,0,1 there sent every vertex of
-         * its front end to the viewport offset. imm_attr starts at 0,0,0,1,
-         * so an attribute nobody set still reads the old default. */
-        if (!s_gpu.attr[a].size && a < NV_VERTEX_ATTRS)
-            memcpy(in[a], s_gpu.imm_attr[a], sizeof in[a]);
-        else
-            fetch_attr(&s_gpu.attr[a], index, in[a]);   /* absent: 0,0,0,1 */
-    }
+    for (a = 0; a < NV2A_VSH_INPUTS; a++)
+        vertex_input(a, index, in[a]);
     if (!nv2a_vsh_run((const float (*)[4])in, out))
         return 0;
     /* oPos.w == 0 comes from a program that never divided by w: x, y and z
