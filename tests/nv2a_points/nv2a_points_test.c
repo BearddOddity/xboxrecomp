@@ -436,19 +436,29 @@ static void others(void)
     m(0x0208, 0x0028); m(0x0200, (uint32_t)W << 16);
 }
 
-static uint32_t s_n, s_cull;
+static uint32_t s_n, s_cull, s_programs;
 static Nv2aVertex s_v[6];
+static Nv2aVertexEx s_ex[6];
 static void draw(const Nv2aSurface *s, const Nv2aBatch *b)
 {
     (void)s;
     s_n = b->count;
     s_cull = b->state->cull_enable;
     memcpy(s_v, b->vertices, sizeof *s_v * (b->count < 6 ? b->count : 6));
+    if (b->ex)
+        memcpy(s_ex, b->ex, sizeof *s_ex * (b->count < 6 ? b->count : 6));
+}
+static void draw_vp(const Nv2aSurface *s, const Nv2aVpBatch *b)
+{
+    (void)s; (void)b;
+    s_programs++;
 }
 
 static void back_end(void)
 {
     static const Nv2aBackend k = { NULL, draw, NULL };
+    static const Nv2aBackend k2 = { NULL, draw, NULL,
+        NV2A_BACKEND_WANT_PIPELINE | NV2A_BACKEND_GPU_VERTEX_PROGRAMS, draw_vp };
     static const float want[6][2] = { {72, 52}, {88, 52}, {88, 68}, {72, 52}, {88, 68}, {72, 68} };
     int i, ok = 1;
 
@@ -471,6 +481,24 @@ static void back_end(void)
     vertex(0, 80, 60, 0, 1, 0xFF0000FFu, 1);
     m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
     CHECK(s_cull, "a back end is not asked to cull triangles");
+
+    /* One that runs vertex programs itself is still given the square, with the
+     * sprite's coordinate in the fourth stage. */
+    nv2a_backend_register(&k2);
+    texture(3, 0);
+    m(0x1E70, 1u << 15);
+    m(0x031C, 1);
+    s_n = 0;
+    points(1);
+    CHECK(s_n == 6 && !s_programs && s_v[2].x == 88, "points go to draw_vp (%u), %u vertices to draw",
+          s_programs, s_n);
+    CHECK(s_ex[0].t[3][0] == 0 && s_ex[0].t[3][1] == 0 && s_ex[2].t[3][0] == 1 && s_ex[2].t[3][1] == 1
+          && s_ex[2].t[3][3] == 1 && s_ex[2].t[0][0] == 0.7f, "the sprite's coordinate is %g,%g to %g,%g",
+          s_ex[0].t[3][0], s_ex[0].t[3][1], s_ex[2].t[3][0], s_ex[2].t[3][1]);
+    m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
+    CHECK(s_programs == 1, "triangles do not go to draw_vp");
+    m(0x031C, 0);
+    m(0x1E70, 0);
     nv2a_backend_register(NULL);
 }
 

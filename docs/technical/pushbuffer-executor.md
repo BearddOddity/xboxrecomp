@@ -241,7 +241,8 @@ position. The rules are the console's, read off the pictures published with
   the vertex's coordinate.
 
 Points are not culled, use their own polygon offset switch, and reach a render
-back end as two triangles with whole-pixel corners. Lines, and triangles drawn as
+back end as two triangles with whole-pixel corners, also one that runs vertex
+programs itself. Lines, and triangles drawn as
 points by `SET_FRONT_POLYGON_MODE`, are not done. `tests/nv2a_points` has the
 measured sizes.
 

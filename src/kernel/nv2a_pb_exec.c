@@ -4840,6 +4840,7 @@ static int gpu_vp_wanted(void)
 {
     return s_backend && s_backend->draw_vp
         && (s_backend->flags & NV2A_BACKEND_GPU_VERTEX_PROGRAMS)
+        && s_gpu.prim != NV_PRIM_POINTS          /* sized and cut out by raster_xf_point */
         && batch_uses_program();
 }
 

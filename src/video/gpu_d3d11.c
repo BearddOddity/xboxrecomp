@@ -64,6 +64,11 @@
 #include "kernel/nv2a_backend.h"
 #include "d3d/d3d8_swizzle.h"
 
+/* The device asked for first. A test builds this file with the software one. */
+#ifndef GPU_D3D11_DRIVER
+#define GPU_D3D11_DRIVER D3D_DRIVER_TYPE_HARDWARE
+#endif
+
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 
 static uint8_t *guest(uint32_t va)
@@ -2061,10 +2066,10 @@ static int device_start(void)
     const char *e;
 
     memset(s_cb_shadow, 0, sizeof s_cb_shadow);     /* no buffer written yet */
-    hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, want, 2,
+    hr = D3D11CreateDevice(NULL, GPU_D3D11_DRIVER, NULL, 0, want, 2,
                            D3D11_SDK_VERSION, &s_dev, &got, &s_ctx);
     if (FAILED(hr))
-        hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, want + 1, 1,
+        hr = D3D11CreateDevice(NULL, GPU_D3D11_DRIVER, NULL, 0, want + 1, 1,
                                D3D11_SDK_VERSION, &s_dev, &got, &s_ctx);
     if (FAILED(hr)) {
         LOG("no hardware device (0x%08lX); trying WARP, the software one\n", (unsigned long)hr);
