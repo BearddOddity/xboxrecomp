@@ -64,6 +64,7 @@ def test_slow_now_goes_by_time_and_memory(monkeypatch):
     assert build_watch.slow_now("p", "build", 0, 600, 0) == ["recomp_0001.c"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="MSBuild decides there")
 def test_job_count_fits_the_memory(tmp_path):
     (tmp_path / "recomp_0000.c").write_bytes(b"x" * 10_000_000)     # 1.5 GB to compile
     assert build_watch.job_count(str(tmp_path), cpus=16, ram=16e9) == 8

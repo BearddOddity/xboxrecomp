@@ -78,8 +78,8 @@ def world(tmp_path, monkeypatch):
 def point_at(world, start):
     """start.py's SDK_URL is a real address: send this copy to the test server."""
     text = start.read_text(encoding="utf-8")
-    text, n = re.subn(r'^SDK_URL = .*$', "SDK_URL = %s" % json.dumps(str(world / "server" / "sdk")),
-                      text, flags=re.M)
+    line = "SDK_URL = %s" % json.dumps(str(world / "server" / "sdk"))
+    text, n = re.subn(r'^SDK_URL = .*$', lambda _: line, text, flags=re.M)     # backslashes on Windows
     assert n == 1
     start.write_text(text, encoding="utf-8")
 
@@ -267,6 +267,8 @@ def test_any_spelling_of_the_xbe_and_a_home_folder(world, monkeypatch):
     start(world, pc, "--game-dir", "'~/My Game Files'")
     assert calls(world)[0][1:3] == ["--xbe", str(files / "DEFAULT.xbe")]
     assert "0x00012345" in (pc / "src" / "main.c").read_text()
+    if os.name != "nt":         # as Terminal on macOS pastes a dragged folder
+        start(world, pc, "--game-dir", str(files).replace(" ", "\\ "))
     files.rename(pc / "game")
     start(world, pc)
     assert calls(world)[-1][3] == str(pc / "game")
@@ -363,5 +365,6 @@ def test_template_keeps_game_files_and_frames_out_of_git(tmp_path):
     shutil.copy(TEMPLATE / ".gitignore", tmp_path)
     git(tmp_path, "init", "-q")
     paths = ["game/data/a.bin", "game_files/b.bin", "default.xbe", "src/recomp/gen/recomp_0000.c",
-             "first_boot/round1/logs/best_frame.bmp", "env_probe/x.log", "build_watch.log"]
+             "first_boot/round1/logs/best_frame.bmp", "env_probe/x.log", "build_watch.log",
+             "xbox_kernel.log"]
     assert git(tmp_path, "check-ignore", *paths).splitlines() == paths

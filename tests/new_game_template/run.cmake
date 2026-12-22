@@ -1,7 +1,8 @@
 # Run the built game once and check what it printed. MODE:
 #   boot          the guest runs and returns: exit code 0
 #   crash         the guest writes where nothing is mapped: the report names the
-#                 address and the guest function, and the exit code is not 0
+#                 guest address, the guest function (not on Windows) and the
+#                 return address, and the exit code is not 0
 #   window, window_crash   the same with the picture window on
 set(ENV{RECOMP_GAME_DIR} "${DISC}")
 set(ENV{RECOMP_MUTE} 1)
@@ -19,8 +20,10 @@ execute_process(COMMAND "${GAME}" RESULT_VARIABLE code OUTPUT_VARIABLE text ERRO
                 TIMEOUT 50)
 if(MODE MATCHES "crash")
     set(want "\\[CRASH\\] Access violation at RIP=0x[0-9A-F]+, fault addr=0x[0-9A-F]+"
-             "Xbox VA of fault: 0xC0000000" "in guest_writes_nowhere\\+0x"
-             "\\[esp\\+[0-9]+ *\\] 0x00011008")
+             "Xbox VA of fault: 0xC0000000" "\\[esp\\+[0-9]+ *\\] 0x00011008")
+    if(NOT CMAKE_HOST_WIN32)    # there the name needs a .pdb, which Release does not make
+        list(APPEND want "in guest_writes_nowhere\\+0x")
+    endif()
     if(code STREQUAL "0")
         message(SEND_ERROR "exit code 0 from a crash")
     endif()
