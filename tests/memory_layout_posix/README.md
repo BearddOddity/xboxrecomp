@@ -61,8 +61,9 @@ a distinct way that went wrong on arm64 macOS or, for the last two, on Linux:
    whatever the process had mapped before init sat on guest `0x80000000`, and
    the layout came up without its contiguous window: 4 of 15 boots with a window
    open. The test maps 1 GB first, which makes it happen every time. Held but
-   readable would hide wild pointers, so a read in a gap has to fault. And it
-   may not count as memory, or a host with less than 4 GB refuses it: the test
+   readable would hide wild pointers, so a read in a gap has to fault. A
+   `VirtualAlloc` that asks for an address in a gap still gets it. And it may
+   not count as memory, or a host with less than 4 GB refuses it: the test
    limits itself to 3 GB of writable memory.
 7. **Another thread can map memory meanwhile.** The reservation used to be
    opened window by window, at init and again at shutdown. Another thread's
@@ -70,7 +71,8 @@ a distinct way that went wrong on arm64 macOS or, for the last two, on Linux:
    unmapped that thread's memory. About one run in a thousand of this test
    crashed that way, because the memory was a malloc arena. The test now does
    up to 200 inits and shutdowns next to a thread that asks for the first
-   mirror's address, which caught it in every run.
+   mirror's address, or with `RECOMP_EXT_VMA` for the range `guest_vmem` takes
+   above the mirrors, which caught it in every run.
 
 Deliberately not asserted: the tiled aperture at `0xF0000000`. That is a
 specific architectural alias the layout protects by sacrificing a wrap mirror,

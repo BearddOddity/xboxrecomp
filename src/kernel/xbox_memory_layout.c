@@ -84,16 +84,6 @@ static void *g_mirror_views[XBOX_NUM_MIRRORS] = {0};
  * question. */
 static void *g_span_base = NULL;
 static size_t g_span_size = 0;
-#if !defined(_WIN32)
-/* Whether the span holds this range. It holds the whole 4 GB guest window, or
- * RAM and the mirrors alone when the host would not reserve that much. See the
- * span reservation in xbox_MemoryLayoutInit. */
-static int span_holds(const void *addr, size_t size)
-{
-    uintptr_t at = (uintptr_t)addr - (uintptr_t)g_span_base;
-    return g_span_base && at < g_span_size && size <= g_span_size - at;
-}
-#endif
 static void *g_tiled_view = NULL;
 
 /* Contiguous / physical memory window (see MemoryLayoutInit).
@@ -250,7 +240,6 @@ static void win_settle_placeholders(void)
         a = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
     }
 }
-#endif /* _WIN32 */
 
 /* RECOMP_EXT_VMA (guest_vmem): the guest range from the top of the
  * RAM mirrors to GUEST_VMEM_TOP, or 0 when the switch is off or the mirrors
@@ -261,6 +250,7 @@ static uint64_t ext_vma_span(uint64_t mirror_top)
         return 0;
     return GUEST_VMEM_TOP - mirror_top;
 }
+#endif /* _WIN32 */
 
 /* Map a view of `mapping` at a fixed host address. Inside the window we hold,
  * the view replaces the placeholder (Windows) or the reservation there. */
@@ -273,9 +263,6 @@ static void *layout_map_view(HANDLE mapping, size_t size, void *addr)
                                 MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE,
                                 NULL, 0);
     }
-#else
-    if (span_holds(addr, size))
-        return w32_map_over(mapping, addr, size);
 #endif
     return MapViewOfFileEx(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size, addr);
 }
@@ -295,9 +282,6 @@ static void *layout_commit_at(void *addr, size_t size)
             return NULL;
         return VirtualAlloc(addr, size, MEM_COMMIT, PAGE_READWRITE);
     }
-#else
-    if (span_holds(addr, size))
-        return w32_map_over(NULL, addr, size);
 #endif
     return VirtualAlloc(addr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 }
@@ -2872,7 +2856,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                                                      g_memory_size);
 #else
         /* Reserve one range, and map the base at its head. Each view replaces
-         * its slice of our own reservation in one step (w32_map_over) rather
+         * its slice of our own reservation in one step (w32_reserve) rather
          * than racing for free space.
          *
          * POSIX only. Win32 cannot map over a plain reservation or release
@@ -2891,10 +2875,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * holds it on Windows. Linux places mappings top-down, so the host
          * range just above a smaller span is often taken: with a window open,
          * 4 boots in 15 lost the contiguous window (guest 0x80000000) to a
-         * neighbour, and the first pinned allocation would have faulted. Only
-         * guest_vmem's range is handed over, just before guest_vmem_init.
-         * It takes no memory, and a wild guest access between the windows
-         * still faults. */
+         * neighbour, and the first pinned allocation would have faulted. It
+         * takes no memory, and a wild guest access between the windows still
+         * faults. */
         g_span_size = (size_t)1 << 32;
         g_span_base = w32_reserve(g_span_size);
         if (!g_span_base) {
@@ -3761,25 +3744,23 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      * mirrors, while a fixed host address is still likely to be free. */
     {
         uint64_t mirror_top = (uint64_t)g_memory_size * (1u + XBOX_NUM_MIRRORS);
+#if defined(_WIN32)
         uint64_t ext = ext_vma_span(mirror_top);
 
         /* guest_vmem reserves its range itself, with a plain fixed-address
          * reservation, and only where the host reports it free. Our own hold
-         * on that range has to go first: on Windows the 4 GB placeholder
-         * window covers it, on POSIX the span above. Nothing happens here
-         * with the switch off. */
+         * on that range has to go first: the 4 GB placeholder window covers
+         * it. (On POSIX the span above does, and there such a reservation
+         * takes its slice of it: w32_reserve.) Nothing happens here with the
+         * switch off. */
         if (ext) {
             uintptr_t host = (uintptr_t)(mirror_top + (uint64_t)g_memory_offset);
-#if defined(_WIN32)
             if (win_in_window(host, (size_t)ext)) {
                 win_split_placeholder(host, (size_t)ext);
                 VirtualFree((LPVOID)host, 0, MEM_RELEASE);
             }
-#else
-            if (span_holds((LPVOID)host, (size_t)ext))
-                VirtualFree((LPVOID)host, (SIZE_T)ext, MEM_RELEASE);
-#endif
         }
+#endif
         guest_vmem_init(g_memory_offset, g_memory_size, mirror_top);
     }
 

@@ -25,6 +25,7 @@
  * in an answer nobody has established.
  */
 #include "xbox_memory_layout.h"
+#include "guest_vmem.h"
 
 #include <pthread.h>
 #include <sched.h>
@@ -74,9 +75,9 @@ static int read_byte_in_child(const unsigned char *addr, unsigned char *out)
 
     if (pid == 0) {
         close(fd[0]);
-        /* A fault here is an answer, so leave no core: it is 2 GB, and a crash
-         * reporter like Ubuntu's, which a limit of 0 does not stop, takes
-         * seconds over it. */
+        /* A fault here is an answer, so leave no core: it is 2 GB, and
+         * systemd-coredump, which a limit of 0 does not stop, takes seconds
+         * over it. */
         setrlimit(RLIMIT_CORE, &(struct rlimit){ 1, 1 });
         unsigned char v = *addr;          /* faults here, or does not */
         ssize_t n = write(fd[1], &v, 1);
@@ -121,8 +122,8 @@ static void *neighbour(void *arg)
 }
 
 /* Init, touch every window, shutdown, up to 200 times in two seconds, with the
- * neighbour after the first mirror's place. Run in a child: what it finds is a
- * crash. */
+ * neighbour after the first mirror's place. Every other time guest_vmem is on
+ * and the neighbour after its range. Run in a child: what it finds is a crash. */
 static int run_with_neighbour(const unsigned char *xbe, size_t n)
 {
     static const uint32_t windows[] = {
@@ -134,14 +135,22 @@ static int run_with_neighbour(const unsigned char *xbe, size_t n)
     if (!freopen("/dev/null", "w", stderr) || pthread_create(&t, NULL, neighbour, NULL))
         return 2;
     for (int i = 0; i < 200 && GetTickCount() - start < 2000; i++) {
+        int vmem = i & 1;
+
+        if (vmem)
+            setenv("RECOMP_EXT_VMA", "1", 1);
+        else
+            unsetenv("RECOMP_EXT_VMA");
         if (!xbox_MemoryLayoutInit(xbe, n))
             return 3;
+        if (guest_vmem_active() != vmem)
+            return 4;
         volatile unsigned char *p = xbox_GetMemoryBase();
         for (int m = 1; m <= XBOX_NUM_MIRRORS; m++)
             (void)p[(size_t)m * xbox_GetMappedSize()];
         for (size_t w = 0; w < sizeof windows / sizeof windows[0]; w++)
             (void)p[windows[w]];
-        s_want = (void *)(p + xbox_GetMappedSize());
+        s_want = (void *)(p + (vmem ? 1 + XBOX_NUM_MIRRORS : 1) * xbox_GetMappedSize());
         xbox_MemoryLayoutShutdown();
     }
     s_stop = 1;
@@ -301,9 +310,23 @@ int main(int argc, char **argv)
     }
 
     /* The whole 4 GB guest window is ours, also where nothing is mapped, and
-     * a read there still faults: a wild guest pointer has to be heard. */
+     * a read there still faults: a wild guest pointer has to be heard. Who
+     * asks for just that address still gets it, as in free memory, and gives
+     * it back to us. */
     {
         unsigned char *gap = p + 0xC0000000u, got = 0;
+        void *asked = VirtualAlloc(gap, 0x10000, MEM_RESERVE | MEM_COMMIT,
+                                   PAGE_READWRITE);
+        check(asked == (void *)gap, "VirtualAlloc gets the guest address it asks for",
+              "guest 0xC0000000 is refused, with nothing mapped there");
+        check(!VirtualAlloc(p, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+              && !VirtualAlloc(p + 0x7FFF0000u, 0x20000, MEM_RESERVE | MEM_COMMIT,
+                               PAGE_READWRITE),
+              "but not one where something is mapped",
+              "RAM or the contiguous window was replaced");
+        if (asked)
+            VirtualFree(asked, 0, MEM_RELEASE);
+
         void *taken = mmap(gap, (size_t)host_page, PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         check(taken != (void *)gap, "nobody else is given a guest address",
