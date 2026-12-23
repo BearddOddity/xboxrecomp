@@ -97,6 +97,24 @@ survey's and the unhandled-method ranking) are indexed by method instead of
 searched: the survey's search was about 40% of the thread in a *X-Men Legends*
 level.
 
+## Log Writes
+
+The title waits on the poll thread: D3D spins on `DMA_GET`, which moves as the
+walk goes. stderr has no buffer, so every line the executor prints is a write
+the title waits for. In a log opened with `2> file` a write takes about
+0.01 ms. PowerShell's `Start-Process -RedirectStandardError` opens the file
+write-through. There it takes 0.1 ms, and a millisecond or more while a game
+keeps the PC busy: the 90 lines of a periodic report held one title for a
+quarter of a second.
+
+So the report is collected and goes out in one write, and the `[GPU] draw #N`
+line every 200 batches needs `RECOMP_PB_EXEC_VERBOSE`; the report has the same
+count. Every other line still goes out at once, so the last one before a crash
+arrives. `tests/nv2a_log_writes` checks all three.
+
+To log a run from a PowerShell script without that cost, let `cmd` open the
+file: `cmd /c "my_game.exe 2> stderr.txt"`.
+
 ## Fixed-Function Transform
 
 Batches drawn with `SET_TRANSFORM_EXECUTION_MODE` (`0x1E94`) on "fixed" used to

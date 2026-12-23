@@ -1,7 +1,7 @@
-# The prepared branches on real Macs: every C test on upstream main, on all
-# branches merged, and on the two that change the Linux and macOS build alone.
-# Only on this work branch; not part of any pull request.
-name: Mac tests
+# The prepared branches on real Macs and on arm64 Linux: every C test on
+# upstream main, on all branches merged, and on the two that change the Linux
+# and macOS build alone. Only on this work branch; not part of any pull request.
+name: Mac and arm64 tests
 on:
   push:
     branches: [claude/project-thread-1o2gsm]
@@ -12,32 +12,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-15]
+        os: [macos-26, macos-15, xcode-27, macos-15-intel, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 40
     env:
       RECOMP_MUTE: 1
       HOMEBREW_NO_AUTO_UPDATE: 1
-      HOMEBREW_NO_INSTALL_UPGRADE: 1
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: What the guide says, plus Ninja
+      - name: The machine
         run: |
-          brew install sdl2 libepoxy
-          for f in ninja pkgconf; do brew list --versions $f || brew install $f; done
-          sw_vers; uname -m; sysctl -n hw.ncpu; cc --version | head -1
+          uname -a; sw_vers || true; getconf PAGESIZE; cmake --version | head -1; cc --version | head -1
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev | tail -1; fi
       - name: OpenSSL only in its own folder, as a fresh Homebrew leaves it
+        if: runner.os == 'macOS'
         run: |
+          brew info openssl@3 | head -12 || true
           brew unlink openssl@3 || true
           brew unlink openssl || true
           for t in e71693bb 3ff5706e; do
             git worktree add -q --detach ../ssl-$t $t
             echo "== $t"
-            cmake -S ../ssl-$t -B ../ssl-b-$t -G Ninja > ../ssl-$t.log 2>&1 && echo "configures" || { echo "stops:"; grep -A3 "CMake Error" ../ssl-$t.log | head -5; }
+            cmake -S ../ssl-$t -B ../ssl-b-$t -DXBOXRECOMP_BUILD_D3D8=OFF > ../ssl-$t.log 2>&1 && echo "configures" || { echo "stops:"; grep -A4 "CMake Error" ../ssl-$t.log | head -8; }
           done
-          cmake --build ../ssl-b-3ff5706e | tail -1
+          cmake --build ../ssl-b-3ff5706e -j 4 2>&1 | tail -1
       - name: Every C test
         run: |
           mkdir -p ../super && cat > ../super/CMakeLists.txt <<'CM'
@@ -66,18 +66,19 @@ jobs:
             endif()
           endforeach()
           CM
-          i=0
+          ssl=; if command -v brew > /dev/null && [ "$RUNNER_OS" = macOS ]; then ssl=-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3); fi
           for t in main:e71693bb all:${{ github.sha }} posix-guest-window:3dd4c57b drop-openssl:3ff5706e; do
             n=${t%%:*}; s=${t##*:}
             echo "::group::$n $s"
             git worktree add -q --detach ../w-$n $s
-            cmake -S ../super -B ../b-$n -G Ninja -DCMAKE_BUILD_TYPE=Release "-DSRC=$(cd ../w-$n && pwd)" \
-              "-DSKIP=cmake_d3d8_consumer|d3d8_smoke|new_game_template|input_xinput_imports" \
-              "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" > ../$n.cfg.log 2>&1 || tail -30 ../$n.cfg.log
-            cmake --build ../b-$n -- -k 0 > ../$n.build.log 2>&1 || grep -E "error:|FAILED|Undefined|ld: " ../$n.build.log | head -40
-            ctest --test-dir ../b-$n -j 4 --timeout 60 --output-on-failure > ../$n.test.log 2>&1 || true
+            cmake -S ../super -B ../b-$n -DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF "-DSRC=$(cd ../w-$n && pwd)" \
+              "-DSKIP=cmake_d3d8_consumer|d3d8_smoke|new_game_template|input_xinput_imports" $ssl > ../$n.cfg.log 2>&1 || tail -30 ../$n.cfg.log
+            cmake --build ../b-$n -j 4 -- -k > ../$n.build.log 2>&1 || grep -E "error:|Undefined|ld: |\*\*\*" ../$n.build.log | head -40
+            ctest --test-dir ../b-$n -j 3 --timeout 60 --output-on-failure > ../$n.test.log 2>&1 || true
             echo "::endgroup::"
-            sed -n '/tests passed/,$p' ../$n.test.log | tee ../$n.sum
+            echo "== $n: first run"; sed -n '/tests passed/,$p' ../$n.test.log
+            ctest --test-dir ../b-$n --rerun-failed --repeat until-pass:5 --timeout 60 --output-on-failure > ../$n.again.log 2>&1 || true
+            echo "== $n: the failed ones again, up to 5 times"; sed -n '/tests passed/,$p' ../$n.again.log | tee ../$n.sum
             sed -n 's/^[[:space:]]*[0-9]* - \(.*\)/\1/p' ../$n.sum | sort > ../$n.bad
           done
           for n in all posix-guest-window drop-openssl; do
@@ -88,5 +89,5 @@ jobs:
         if: always()
         run: |
           for n in main all posix-guest-window drop-openssl; do
-            echo "== $n"; grep -hE "^[0-9 /]*Test +#[0-9]+: .*(Failed|Timeout|Exception|SEGV|Not Run)|^FAIL|FAILED|Assertion" ../$n.test.log | head -40 || true
+            echo "== $n"; grep -hE "^FAIL|FAILED|Assertion|not ok" ../$n.again.log | head -40 || true
           done

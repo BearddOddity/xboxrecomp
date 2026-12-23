@@ -1,23 +1,19 @@
-/* What the pushbuffer executor prints: one write per line, and one for the
- * whole periodic report. Its thread waits for every write.
+/* The periodic [GPU] report is one write, and no other line waits for it.
  *
  * nv2a_pb_exec.c is included, so that its fwrite calls can be counted. stderr
- * goes to a file (argv[1]), which must hold the same text in the same order: a
- * print that goes around the buffer would show there. */
+ * goes to a file (argv[1]): a print that went around the report's buffer
+ * would show there. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static char s_got[1 << 17];
-static size_t s_len;
 static int s_writes;
-
+static size_t s_wrote;
 static size_t counted_fwrite(const void *p, size_t size, size_t n, FILE *f)
 {
-    if (f == stderr && s_len + size * n < sizeof s_got) {
-        memcpy(s_got + s_len, p, size * n);
-        s_len += size * n;
+    if (f == stderr) {
         s_writes++;
+        s_wrote += size * n;
     }
     return fwrite(p, size, n, f);
 }
@@ -54,11 +50,23 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL;
 static int s_fail;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; } } while (0)
 
-static void clear(void)
+/* The text the log got since the last call. */
+static const char *s_path;
+static const char *new_text(void)
 {
-    memset(s_got, 0, s_len);
-    s_len = 0;
-    s_writes = 0;
+    static char text[1 << 17];
+    static long at;
+    size_t n = 0;
+    FILE *f = fopen(s_path, "rb");
+
+    if (f) {
+        fseek(f, at, SEEK_SET);
+        n = fread(text, 1, sizeof text - 1, f);
+        at += (long)n;
+        fclose(f);
+    }
+    text[n] = 0;
+    return text;
 }
 
 #if defined(_WIN32)
@@ -81,79 +89,65 @@ static void print_from_other_thread(void)
 
 int main(int argc, char **argv)
 {
-    static char all[sizeof s_got], big[3000];
-    const char *a, *b, *path = argc > 1 ? argv[1] : "nv2a-log-writes.log";
-    size_t n;
+    static char big[2 * sizeof s_report];
+    const char *a, *b;
     int i;
-    FILE *f;
 
-    if (!freopen(path, "wb", stderr)) {
-        printf("cannot write %s\n", path);
+    s_path = argc > 1 ? argv[1] : "nv2a-log-writes.log";
+    if (!freopen(s_path, "wb", stderr)) {
+        printf("cannot write %s\n", s_path);
         return 2;
     }
+    setvbuf(stderr, NULL, _IONBF, 0);        /* as a title's stderr is */
 
-    /* The whole report is one write, its lines whole and in order. */
+    /* 400 draws: counted, and not a line about them. */
+    for (i = 0; i < 400; i++) {
+        nv2a_pb_exec_method(0, 0x17FC, 5);           /* BEGIN_END: triangles */
+        nv2a_pb_exec_method(0, 0x1800, 0);           /* two indices */
+        nv2a_pb_exec_method(0, 0x17FC, 0);
+    }
+    CHECK(s_gpu.draws == 400);
+    CHECK(!strstr(new_text(), "draw #"));
+
+    /* The report is one write, its lines whole and in order. */
     s_gpu.blend_npairs = 1;
     s_gpu.blend_pairs[0] = 0x00050006;
-    nv2a_pb_exec_method(0, 0x1FF0, 0x3F800000);          /* one nobody decodes */
-    clear();
+    nv2a_pb_exec_method(0, 0x1FF0, 0x3F800000);      /* one nobody decodes */
     nv2a_pb_exec_report();
-    CHECK(s_writes == 1);
-    a = strstr(s_got, "[GPU] draws ");
-    b = strstr(s_got, "[GPU]   blend pairs (src/dst): 5/6\n[GPU]   program attribute");
-    CHECK(a && b && a < b);
+    a = new_text();
+    CHECK(s_writes == 1 && s_wrote == strlen(a));
+    a = strstr(a, "[GPU] draws 400 ");
+    b = a ? strstr(a, "[GPU]   blend pairs (src/dst): 5/6\n[GPU]   program attribute") : NULL;
     CHECK(b && strstr(b, "0x1FF0 x1        last=0x3F800000 (1.0000)\n"));
-    CHECK(s_len && s_got[s_len - 1] == '\n');
 
-    /* A line of its own goes out at once, in one write. */
-    clear();
-    fprintf(stderr, "  [GPU] draw #%u\n", 200u);
-    CHECK(s_writes == 1 && !strcmp(s_got, "  [GPU] draw #200\n"));
+    /* A line of its own is in the log at once. */
+    fprintf(stderr, "one line\n");
+    CHECK(!strcmp(new_text(), "one line\n"));
 
-    /* Another thread's line does not wait for the report, or land in it. */
-    clear();
+    /* So is another thread's, while a report is being put together. */
     report_begin();
     fprintf(stderr, "in the ");
     print_from_other_thread();
-    CHECK(s_writes == 1);
+    CHECK(!strcmp(new_text(), "other\n"));
     fprintf(stderr, "report");
     fputc('\n', stderr);
     report_end();
-    CHECK(s_writes == 2 && !strcmp(s_got, "other\nin the report\n"));
+    CHECK(!strcmp(new_text(), "in the report\n"));
 
-    fflush(stderr);
-    n = 0;
-    if ((f = fopen(path, "rb")) != NULL) {
-        n = fread(all, 1, sizeof all - 1, f);
-        fclose(f);
-    }
-    CHECK(n > s_len && !strcmp(all + n - s_len, s_got));
-    CHECK(strstr(all, "(1.0000)\n  [GPU] draw #200\nother\nin the report\n"));
-
-    /* More than either buffer holds: nothing is lost and the order stays. */
+    /* A report the buffer can't hold: nothing is lost, and the order stays. */
     memset(big, 'x', sizeof big - 1);
-    fprintf(stderr, "%s\n", big);
     report_begin();
     for (i = 0; i < 5000; i++)
         fprintf(stderr, "line %d\n", i);
     fprintf(stderr, "%s\n", big);
     report_end();
-    f = fopen(path, "rb");
-    if (f) {
-        fseek(f, (long)n, SEEK_SET);
-        n = fread(all, 1, sizeof all - 1, f);
-        all[n] = 0;
-        fclose(f);
-    }
-    a = all;
-    CHECK(!strncmp(a, big, sizeof big - 1) && a[sizeof big - 1] == '\n');
-    a += sizeof big;
+    a = new_text();
     for (i = 0; i < 5000 && a; i++) {
         char want[32];
         int k = snprintf(want, sizeof want, "line %d\n", i);
         a = strncmp(a, want, (size_t)k) ? NULL : a + k;
     }
-    CHECK(a && !strncmp(a, big, sizeof big - 1) && a[sizeof big] == 0);
+    CHECK(a && !strncmp(a, big, sizeof big - 1) && !strcmp(a + sizeof big - 1, "\n"));
 
     printf(s_fail ? "nv2a_log_writes FAILED\n" : "nv2a_log_writes OK\n");
     return s_fail;

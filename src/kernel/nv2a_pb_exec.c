@@ -52,10 +52,14 @@
 #define NV_TLS __thread
 #endif
 
-/* stderr has no buffer, so the C runtime can split a line into many small
- * writes, and the thread that executes the pushbuffer waits for each. Format
- * first and write once: a line at a time, or everything from report_begin to
- * report_end together. fprintf and fputc below this point come here. */
+/* The periodic report goes out in one write.
+ *
+ * stderr has no buffer, so every print is a write of its own, and the title
+ * waits for this thread. A log can make a write slow: PowerShell's
+ * Start-Process -RedirectStandardError opens the file write-through, and the
+ * report's 90 lines then held a busy title for a quarter of a second. So what
+ * this file prints on the reporting thread is collected until report_end. Any
+ * other line goes straight out: the last one before a crash has to arrive. */
 static char s_report[32768];
 static size_t s_report_len;
 static XBOX_THREAD_LOCAL int t_in_report;
@@ -71,26 +75,21 @@ __attribute__((format(printf, 2, 3)))
 #endif
 static int log_printf(FILE *f, const char *fmt, ...)
 {
-    char line[1024];
-    int in_report = t_in_report && f == stderr;
-    char *to = in_report ? s_report + s_report_len : line;
-    size_t room = in_report ? sizeof s_report - s_report_len : sizeof line;
     va_list ap;
     int n;
 
-    va_start(ap, fmt);
-    n = vsnprintf(to, room, fmt, ap);
-    va_end(ap);
-    if (n >= 0 && (size_t)n < room) {
-        if (in_report)
+    if (t_in_report && f == stderr) {
+        size_t room = sizeof s_report - s_report_len;
+
+        va_start(ap, fmt);
+        n = vsnprintf(s_report + s_report_len, room, fmt, ap);
+        va_end(ap);
+        if (n >= 0 && (size_t)n < room) {
             s_report_len += (size_t)n;
-        else
-            fwrite(line, 1, (size_t)n, f);
-        return n;
+            return n;
+        }
+        report_write();         /* no room: what is there first, then this */
     }
-    /* No room: what is there goes out first, then this text the slow way. */
-    if (in_report)
-        report_write();
     va_start(ap, fmt);
     n = vfprintf(f, fmt, ap);
     va_end(ap);
@@ -4060,7 +4059,7 @@ static void draw_primitive(void)
     if (!s_gpu.prim || !s_gpu.idx_count)
         return;
     s_gpu.draws++;
-    if ((s_gpu.draws % 200) == 0)
+    if ((s_gpu.draws % 200) == 0 && exec_verbose())
         fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
     s_gpu.verts += s_gpu.idx_count;
 
