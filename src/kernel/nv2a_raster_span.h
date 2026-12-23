@@ -276,8 +276,9 @@ typedef struct {
     SpanBlock block[SPAN_BLOCKS];
 } SpanCtx;
 
-/* The state a pixel is drawn with. The workers of a pool that draws behind the
- * executor each have a batch's own copy of it, RS; without one it is live. */
+/* The state a pixel is drawn with: s_gpu, as in xf_rows. A raster pool that
+ * draws behind the executor needs a copy of it for each batch. If one defines
+ * RS as the copy this thread draws with, it is that. */
 #ifdef RS
 #define SPAN_STATE RS
 #else

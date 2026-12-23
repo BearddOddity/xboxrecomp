@@ -1,0 +1,92 @@
+# The new switches on real Windows (MSVC), Macs and arm64 Linux: every C test on
+# upstream main, on the six new branches merged, and on those with the switches
+# on, then the benchmarks. Only on this work branch; not part of any pull request.
+name: New switches
+on:
+  push:
+    branches: [claude/project-thread-1o2gsm]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-26]   # Windows and Linux passed before; macos-15 had no free machine
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RECOMP_MUTE: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      NEW: d956955c52406f1509b2dff0a9b89daa944e79de
+      OLD: e71693bb389e604cefd2f39dc35cc18b1a8ff5c2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: A screen of 1920 x 1080
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: The machine
+        run: |
+          uname -a; cmake --version | head -1; git worktree add -q --detach ../old $OLD; git worktree add -q --detach ../new $NEW
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1; lscpu | grep "Model name"; fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            sysctl -n machdep.cpu.brand_string
+            git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
+            cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+            echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2" >> "$GITHUB_ENV"
+          fi
+      - name: Benchmarks
+        run: |
+          P() { (cd "$1" && { pwd -W 2> /dev/null || pwd; }); }
+          x=(); [ "$RUNNER_OS" = Windows ] && x=(-A x64) || x=(-DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF)
+          [ "$RUNNER_OS" = macOS ] && x+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
+          cmake -S ci -B ../cb "${x[@]}" "-DOLD=$(P ../old)" "-DNEW=$(P ../new)" > ../cb.log 2>&1 || { tail -30 ../cb.log; exit 1; }
+          grep "C compiler identification" ../cb.log
+          t=(rb_old rb_new vx_old vx_new gr); [ "$RUNNER_OS" = Windows ] && t=(fw_old fw_new)
+          cmake --build ../cb --config Release -j 4 --target "${t[@]}" > ../cb.log 2>&1 || grep -E "error|Undefined|ld: " ../cb.log | head -40
+          grep -iE "warning" ../cb.log | grep -E "nv2a_raster_span|nv2a_gpu_rest|nv2a_vsh_interp|win32_compat|kernel_sync" | sort -u | head -20 || true
+          b() { find ../cb -maxdepth 2 -type f \( -name "$1" -o -name "$1.exe" \) | head -1; }
+          if [ "$RUNNER_OS" = Windows ]; then
+            for n in 1 2; do echo "== the window, now"; $(b fw_old) 2> /dev/null; echo "== the window, fixed"; $(b fw_new) 2> /dev/null; done
+            exit 0                    # the other numbers are from the run before
+          fi
+          for n in 1 2; do
+            echo "== pixels, now"; $(b rb_old) 2> /dev/null
+            echo "== pixels, RECOMP_RASTER_SPANS=1"; RECOMP_RASTER_SPANS=1 $(b rb_new) 2> /dev/null
+          done
+          echo "== pixels, RECOMP_TEX_ANISO=8, without and with spans"
+          RECOMP_TEX_ANISO=8 $(b rb_old) 2> /dev/null | tail -2; RECOMP_TEX_ANISO=8 RECOMP_RASTER_SPANS=1 $(b rb_new) 2> /dev/null | tail -2
+          echo "== vertices"; $(b vx_old) 2> /dev/null; $(b vx_new) 2> /dev/null
+          for r in 0 1 0 1; do echo "== idle GPU thread, RECOMP_GPU_REST=$r"; RECOMP_GPU_REST=$r $(b gr) tools/conformance/test.xbe 2> /dev/null; done
+      - name: Every C test
+        if: always()
+        run: |
+          P() { (cd "$1" && { pwd -W 2> /dev/null || pwd; }); }
+          skip="cmake_d3d8_consumer|d3d8_smoke|new_game_template|input_xinput_imports"
+          if [ "$RUNNER_OS" = Windows ]; then x=(-A x64); skip="$skip|input_keyboard_sdl|.*_posix|input_sdl_hotplug|kernel_fd_limit"; else x=(-DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF); fi
+          [ "$RUNNER_OS" = macOS ] && x+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
+          only=; k=(-- -k); [ "$RUNNER_OS" = Windows ] && { only="fb_present|nv2a_raster_span|nv2a_vsh"; k=(); }   # Windows ran all of them before
+          [ "$RUNNER_OS" = Linux ] && only="nv2a_gpu_rest"
+          run() { # run BUILD LABEL: ctest, then the failed ones again up to 5 times
+            ctest --test-dir ../b-$1 -C Release -j 3 --timeout 90 --output-on-failure > ../$2.test.log 2>&1 || true
+            echo "== $2: first run"; sed -n '/tests passed/,$p' ../$2.test.log
+            ctest --test-dir ../b-$1 -C Release --rerun-failed --repeat until-pass:5 --timeout 90 --output-on-failure > ../$2.again.log 2>&1 || true
+            echo "== $2: the failed ones again, up to 5 times"; sed -n '/tests passed/,$p' ../$2.again.log | tee ../$2.sum
+            sed -n 's/^[[:space:]]*[0-9]* - \([^ ]*\) .*/\1/p' ../$2.sum | tr -d '\r' | sort > ../$2.bad
+          }
+          for n in old new; do
+            cmake -S ci/super -B ../b-$n "${x[@]}" "-DSRC=$(P ../$n)" "-DSKIP=$skip" "-DONLY=$only" > ../$n.cfg.log 2>&1 || { tail -30 ../$n.cfg.log; exit 1; }
+            cmake --build ../b-$n --config Release -j 4 "${k[@]}" > ../$n.build.log 2>&1 || grep -E "error|Undefined|ld: " ../$n.build.log | sort -u | head -40
+            run $n $n
+          done
+          export RECOMP_RASTER_SPANS=1 RECOMP_VSH_BATCH=1 RECOMP_GPU_REST=1
+          run new new-on
+          for n in new new-on; do echo "== $n: failing here and not on main"; comm -13 ../old.bad ../$n.bad; done
+          for n in new new-on; do comm -13 ../old.bad ../$n.bad | while read -r t; do grep -A60 -F "$t" ../$n.again.log | tail -80; done; done
