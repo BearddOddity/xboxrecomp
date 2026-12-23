@@ -26,6 +26,8 @@
  */
 #include "xbox_memory_layout.h"
 
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,6 +92,56 @@ static int read_byte_in_child(const unsigned char *addr, unsigned char *out)
     return 0;
 }
 
+/* A thread that maps a little memory at s_want whenever that address is free,
+ * and looks whether it is still there. An allocator or a new thread's stack
+ * does the same without meaning to. */
+static void *volatile s_want;
+static volatile int s_stop, s_lost;
+static void *neighbour(void *arg)
+{
+    const size_t len = 0x10000;
+
+    while (!s_stop) {
+        void *p = mmap(s_want, len, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED)
+            continue;
+        *(volatile unsigned char *)p = 0x3C;
+        sched_yield();
+        if (*(volatile unsigned char *)p != 0x3C)   /* faults when unmapped */
+            s_lost = 1;
+        munmap(p, len);
+    }
+    return arg;
+}
+
+/* Init, touch every window, shutdown, 200 times over, with the neighbour after
+ * the first mirror's place. Run in a child: what it finds is a crash. */
+static int run_with_neighbour(const unsigned char *xbe, size_t n)
+{
+    static const uint32_t windows[] = {
+        0x80000000u, 0xF0000000u, 0xFD000000u, 0xFE800000u, 0xFF000000u,
+    };
+    pthread_t t;
+
+    if (!freopen("/dev/null", "w", stderr) || pthread_create(&t, NULL, neighbour, NULL))
+        return 2;
+    for (int i = 0; i < 200; i++) {
+        if (!xbox_MemoryLayoutInit(xbe, n))
+            return 3;
+        volatile unsigned char *p = xbox_GetMemoryBase();
+        for (int m = 1; m <= XBOX_NUM_MIRRORS; m++)
+            (void)p[(size_t)m * xbox_GetMappedSize()];
+        for (size_t w = 0; w < sizeof windows / sizeof windows[0]; w++)
+            (void)p[windows[w]];
+        s_want = (void *)(p + xbox_GetMappedSize());
+        xbox_MemoryLayoutShutdown();
+    }
+    s_stop = 1;
+    pthread_join(t, NULL);
+    return s_lost;
+}
+
 /* The model parses section layout from an XBE header; the synthetic one from
  * tools/conformance/mkxbe.py is enough to get through init.
  *
@@ -144,6 +196,35 @@ int main(int argc, char **argv)
     long host_page = sysconf(_SC_PAGESIZE);
     printf("host page size %ld, %d mirrors expected\n\n",
            host_page, XBOX_NUM_MIRRORS);
+
+    /* Another thread that maps memory while the layout comes and goes. First,
+     * because the child runs the whole layout, and only a process with one
+     * thread can fork that safely.
+     *
+     * The reservation used to be opened again and again: a slice released and
+     * then mapped, and at shutdown window by window before the rest. Another
+     * thread's mmap could land in the hole. Then a window was missing, or
+     * shutdown unmapped the thread's memory: a malloc arena, about once in a
+     * thousand runs of this test, and the next fork crashed. */
+    {
+        int status = 0;
+        char d[64];
+        pid_t pid = fork();
+
+        if (pid == 0)
+            _exit(run_with_neighbour(xbe, n));
+        waitpid(pid, &status, 0);
+        snprintf(d, sizeof d, WIFSIGNALED(status) ? "signal %d" : "exit code %d",
+                 WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+        check(pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+              "nothing is lost while another thread maps memory", d);
+    }
+
+    /* What a library, a thread's stack or an open window leaves behind. Linux
+     * puts the next mapping right below it, so a reservation that stops short
+     * of a fixed window finds this in that window's place. The aperture checks
+     * after the second init are what notice. */
+    mmap(NULL, (size_t)1 << 30, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
     /* 1. The model must come up at all. */
     BOOL ok = xbox_MemoryLayoutInit(xbe, n);
@@ -205,6 +286,20 @@ int main(int argc, char **argv)
         }
     } else {
         check(0, "mapped region covers the 0x70000 probe", "region too small");
+    }
+
+    /* The whole 4 GB guest window is ours, also where nothing is mapped, and
+     * a read there still faults: a wild guest pointer has to be heard. */
+    {
+        unsigned char *gap = p + 0xC0000000u, got = 0;
+        void *taken = mmap(gap, (size_t)host_page, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        check(taken != (void *)gap, "nobody else is given a guest address",
+              "guest 0xC0000000 was free for any mmap in the process");
+        if (taken != MAP_FAILED)
+            munmap(taken, (size_t)host_page);
+        check(!read_byte_in_child(gap, &got), "an unmapped guest address faults",
+              "guest 0xC0000000 reads as if the console had memory there");
     }
 
     /* 4. Teardown has to give the addresses back, or nothing can re-init. */
