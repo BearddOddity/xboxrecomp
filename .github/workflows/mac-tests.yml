@@ -25,7 +25,14 @@ jobs:
       - name: The machine
         run: |
           uname -a; sw_vers || true; getconf PAGESIZE; cmake --version | head -1; cc --version | head -1
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev | tail -1; fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1; fi
+      - name: SDL2 from its source (Homebrew has no ready-made one for Intel)
+        if: runner.os == 'macOS'
+        run: |
+          git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
+          cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+          cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+          echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2" >> "$GITHUB_ENV"
       - name: OpenSSL only in its own folder, as a fresh Homebrew leaves it
         if: runner.os == 'macOS'
         run: |
@@ -72,7 +79,7 @@ jobs:
             echo "::group::$n $s"
             git worktree add -q --detach ../w-$n $s
             cmake -S ../super -B ../b-$n -DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF "-DSRC=$(cd ../w-$n && pwd)" \
-              "-DSKIP=cmake_d3d8_consumer|d3d8_smoke|new_game_template|input_xinput_imports" $ssl > ../$n.cfg.log 2>&1 || tail -30 ../$n.cfg.log
+              "-DSKIP=cmake_d3d8_consumer|d3d8_smoke|new_game_template|input_xinput_imports" $ssl > ../$n.cfg.log 2>&1 || { tail -30 ../$n.cfg.log; exit 1; }
             cmake --build ../b-$n -j 4 -- -k > ../$n.build.log 2>&1 || grep -E "error:|Undefined|ld: |\*\*\*" ../$n.build.log | head -40
             ctest --test-dir ../b-$n -j 3 --timeout 60 --output-on-failure > ../$n.test.log 2>&1 || true
             echo "::endgroup::"
