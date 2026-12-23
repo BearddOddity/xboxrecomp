@@ -921,8 +921,8 @@ static void group_run_op(const GroupOp *g, float *__restrict r, const float *a,
         static const uint8_t from[5][2] = {{6, 0}, {6, 1}, {6, 2}, {7, 1}, {7, 2}};
         const uint8_t *w = from[g->op - GR_LOGE];
         for (i = 0; i < NV2A_VSH_GROUP; i++) {
-            const vec4 s = {{a[i], b[i], 0.0f, c[i]}};
-            r[i] = run_ilu(w[0], s).v[w[1]];
+            const vec4 s = {{a[i], b[i], 0.0f, c[i]}}, o = run_ilu(w[0], s);
+            r[i] = o.v[w[1]];
         }
     }
     }

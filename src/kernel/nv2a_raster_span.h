@@ -933,7 +933,7 @@ static void span_texels(SpanCtx *C, const Texture *t, const SpanTex *x, const fl
 {
     const int taps = x->tent ? 4 : 1;
     const F4 half = f4(x->tent ? 0.5f : 0.0f), one = f4(1.0f);
-    static const SpanBlock none;
+    static const SpanBlock none = {0};
     const SpanBlock *in[4] = {&none, &none, &none, &none};   /* where each tap was last */
     int i, j, k;
 

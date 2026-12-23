@@ -87,7 +87,7 @@ static void run(const char *name, uint32_t prim, uint32_t n)
     p0 = s_gpu.xf_pixels; d0 = s_gpu.xf_depth_fail;
     draw(prim, n);
     p1 = s_gpu.xf_pixels - p0; d1 = s_gpu.xf_depth_fail - d0;
-    for (r = 0; r < 5; r++) { double t = now(); draw(prim, n); t = now() - t; if (t < best) best = t; }
+    for (r = 0; r < (getenv("ONCE") ? 0 : 5); r++) { double t = now(); draw(prim, n); t = now() - t; if (t < best) best = t; }
     printf("%-46s %8.2f ms  %8llu px  %6.1f ns/px  (zfail %llu)\n", name, best / 1e6, (unsigned long long)p1, best / (double)(p1 ? p1 : 1), (unsigned long long)d1);
 }
 static uint32_t crc(void) { uint32_t h = 2166136261u; uint32_t i; const uint32_t *p = (const uint32_t *)(s_mem + COLOR_AT); for (i = 0; i < W * H; i++) h = (h ^ p[i]) * 16777619u; return h; }
