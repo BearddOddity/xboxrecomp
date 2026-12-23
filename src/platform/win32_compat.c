@@ -2147,12 +2147,22 @@ LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow
     return p;
 }
 
+/* Address space for w32_map_over. Nothing can touch it, so it does not count
+ * as memory. VirtualAlloc's MEM_RESERVE is writable here, and Linux refuses a
+ * writable mapping larger than RAM and swap. Release it with VirtualFree and
+ * its size. */
+LPVOID w32_reserve(SIZE_T size)
+{
+    void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
 /* A read-write view of `mapping`, or zeroed memory when it is NULL, over part
- * of a reservation the caller holds. One mmap replaces the reservation there,
- * and one puts it back when the view is released. munmap would leave a hole
- * instead. Another thread's mmap can land in it, and then the caller misses a
- * view, or releases that thread's memory with the reservation. Only for the
- * caller's own range: MAP_FIXED replaces anything. */
+ * of a w32_reserve. One mmap replaces the reservation there, and one puts it
+ * back when the view is released. munmap would leave a hole instead. Another
+ * thread's mmap can land in it, and then the caller misses a view, or releases
+ * that thread's memory with the reservation. Only for the caller's own range:
+ * MAP_FIXED replaces anything. */
 LPVOID w32_map_over(HANDLE mapping, LPVOID address, SIZE_T size)
 {
     w32_object *o = mapping ? obj_from_handle(mapping) : NULL;
@@ -2163,7 +2173,6 @@ LPVOID w32_map_over(HANDLE mapping, LPVOID address, SIZE_T size)
              MAP_FIXED | (o ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS),
              o ? o->fd : -1, 0);
     if (p == MAP_FAILED) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
-    view_take(p);              /* the reservation's entry, when it starts here */
     view_add(p, size, 1);
     return p;
 }

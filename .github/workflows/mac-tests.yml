@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [xcode-27, macos-15-intel, ubuntu-24.04-arm]
+        os: [xcode-27, macos-26, macos-15, macos-15-intel, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -62,7 +62,7 @@ jobs:
           endforeach()
           CM
           ssl=; if command -v brew > /dev/null && [ "$RUNNER_OS" = macOS ]; then ssl=-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3); fi
-          for t in main:e71693bb all:${{ github.sha }} posix-guest-window:e256cf9c; do
+          for t in main:e71693bb all:${{ github.sha }} posix-guest-window:32ae0f1a1170; do
             n=${t%%:*}; s=${t##*:}
             echo "::group::$n $s"
             git worktree add -q --detach ../w-$n $s
@@ -80,13 +80,18 @@ jobs:
             echo "== $n: failing here and not on main"
             comm -13 ../main.bad ../$n.bad
           done
-      - name: The memory layout test, 400 times
+      - name: The memory layout test, again and again
         run: |
-          for n in posix-guest-window all; do
-            t=$(find ../b-$n -name memory_layout_posix_test -type f | head -1); test -x "$t"
-            seq 200 | xargs -P 3 -I{} sh -c '"$0" tools/conformance/test.xbe > ../many-{}.log 2>&1 || { echo "run {}: exit $?"; grep FAIL ../many-{}.log; }' "$t" > ../many-$n.txt || true
-            echo "== $n: $(grep -c "^run" ../many-$n.txt || true) of 200 failed"; head -20 ../many-$n.txt
-          done
+          many() {   # many LABEL BUILD TIMES: how many runs fail, and how long one takes
+            t=$(find ../b-$2 -name memory_layout_posix_test -type f | head -1); test -x "$t"; s=$(date +%s)
+            seq $3 | xargs -P 3 -I{} sh -c '"$0" tools/conformance/test.xbe > ../many-{}.log 2>&1 || { echo "run {}: exit $?"; grep FAIL ../many-{}.log; }' "$t" > ../many.txt || true
+            echo "== $1: $(grep -c "^run" ../many.txt || true) of $3 failed, $(( $(date +%s) - s )) s"; grep -v "^run" ../many.txt | sort | uniq -c | head -12
+          }
+          many posix-guest-window posix-guest-window 150
+          RECOMP_EXT_VMA=1 many "posix-guest-window with RECOMP_EXT_VMA" posix-guest-window 30
+          cp ../w-posix-guest-window/tests/memory_layout_posix/test_main.c ../w-main/tests/memory_layout_posix/
+          cmake --build ../b-main --target memory_layout_posix_test > /dev/null
+          many "main with the new test" main 30
       - name: Output of the tests that failed
         if: always()
         run: |

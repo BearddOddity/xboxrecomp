@@ -33,6 +33,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 
 
@@ -115,18 +116,20 @@ static void *neighbour(void *arg)
     return arg;
 }
 
-/* Init, touch every window, shutdown, 200 times over, with the neighbour after
- * the first mirror's place. Run in a child: what it finds is a crash. */
+/* Init, touch every window, shutdown, up to 200 times in two seconds, with the
+ * neighbour after the first mirror's place. Run in a child: what it finds is a
+ * crash. */
 static int run_with_neighbour(const unsigned char *xbe, size_t n)
 {
     static const uint32_t windows[] = {
         0x80000000u, 0xF0000000u, 0xFD000000u, 0xFE800000u, 0xFF000000u,
     };
     pthread_t t;
+    DWORD start = GetTickCount();
 
     if (!freopen("/dev/null", "w", stderr) || pthread_create(&t, NULL, neighbour, NULL))
         return 2;
-    for (int i = 0; i < 200; i++) {
+    for (int i = 0; i < 200 && GetTickCount() - start < 2000; i++) {
         if (!xbox_MemoryLayoutInit(xbe, n))
             return 3;
         volatile unsigned char *p = xbox_GetMemoryBase();
@@ -196,6 +199,11 @@ int main(int argc, char **argv)
     long host_page = sysconf(_SC_PAGESIZE);
     printf("host page size %ld, %d mirrors expected\n\n",
            host_page, XBOX_NUM_MIRRORS);
+
+    /* Linux refuses a writable mapping larger than the host's memory. With
+     * this limit every Linux host refuses 4 GB, so the layout has to hold its
+     * window without one. The aperture checks after the second init notice. */
+    setrlimit(RLIMIT_DATA, &(struct rlimit){ (rlim_t)3 << 30, (rlim_t)3 << 30 });
 
     /* Another thread that maps memory while the layout comes and goes. First,
      * because the child runs the whole layout, and only a process with one

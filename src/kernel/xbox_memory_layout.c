@@ -2893,10 +2893,10 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * 4 boots in 15 lost the contiguous window (guest 0x80000000) to a
          * neighbour, and the first pinned allocation would have faulted. Only
          * guest_vmem's range is handed over, just before guest_vmem_init.
-         * Address space only: nothing here is backed by memory until a window
-         * is mapped over it. */
+         * It takes no memory, and a wild guest access between the windows
+         * still faults. */
         g_span_size = (size_t)1 << 32;
-        g_span_base = VirtualAlloc(NULL, g_span_size, MEM_RESERVE, PAGE_NOACCESS);
+        g_span_base = w32_reserve(g_span_size);
         if (!g_span_base) {
             /* A host that limits address space: RAM and the mirrors alone.
              * Stop below the contiguous window: at 128 MB the span would
@@ -2904,14 +2904,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             g_span_size = g_memory_size * (size_t)(1 + XBOX_NUM_MIRRORS);
             if (g_span_size > XBOX_CONTIG_BASE)
                 g_span_size = XBOX_CONTIG_BASE;
-            g_span_base = VirtualAlloc(NULL, g_span_size, MEM_RESERVE, PAGE_NOACCESS);
+            g_span_base = w32_reserve(g_span_size);
         }
         if (g_span_base) {
-            DWORD old;
-            /* Off Windows, PAGE_NOACCESS on a bare reservation is not applied.
-             * The gaps between the windows have to fault: a wild guest access
-             * there would otherwise pass in silence. */
-            VirtualProtect(g_span_base, g_span_size, PAGE_NOACCESS, &old);
             g_memory_base = layout_map_view(g_mapping_handle, g_memory_size,
                                             g_span_base);
             if (!g_memory_base) {

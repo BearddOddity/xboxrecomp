@@ -534,7 +534,8 @@ LPVOID MapViewOfFile(HANDLE mapping, DWORD access,
 LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access,
                        DWORD offHigh, DWORD offLow, SIZE_T count, LPVOID baseAddr);
 BOOL   UnmapViewOfFile(LPCVOID baseAddr);
-/* Map over part of a reservation the caller holds; see the .c. */
+/* Hold address space, and map over part of it; see the .c. */
+LPVOID w32_reserve(SIZE_T size);
 LPVOID w32_map_over(HANDLE mapping, LPVOID address, SIZE_T size);
 #define CreateFileMapping CreateFileMappingA
 
