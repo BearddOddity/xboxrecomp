@@ -1,7 +1,8 @@
 # vblank_ack_test fails now and then on a Mac, on main too (first run of this
 # file: 2 of 20 rounds on main, 8 of 20 with the fixes, next to other tests).
 # Do the fixes make a wait end later, or was it the other tests' load? Measures
-# the waits, and runs the test alone and next to the same load. Work branch only.
+# the waits, and runs the timing tests alone and next to the same load. Work
+# branch only.
 name: Timing tests on a Mac
 on:
   push:
@@ -36,7 +37,7 @@ jobs:
             cc -O2 -I$src/src ci/mac-timing/probe.c $src/src/platform/win32_compat.c -o ../probe-$k
           done
           for load in 0 3; do
-            pids=(); for i in $(seq $load); do (while :; do :; done) & pids+=($!); done
+            pids=(); for ((i = 0; i < load; i++)); do (while :; do :; done) & pids+=($!); done
             for i in 1 2 3; do for k in old new; do echo "== load $load, $k"; ../probe-$k 150; done; done
             [ $load = 0 ] || kill "${pids[@]}"
           done
@@ -48,17 +49,23 @@ jobs:
           export CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2
           for n in old new; do
             [ $n = old ] && src=$(cd ../old && pwd) || src=$(pwd)
-            cmake -S ci/super -B ../b-$n -DCMAKE_BUILD_TYPE=Release "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" "-DSRC=$src" "-DSKIP=none" "-DONLY=vblank_ack" > ../$n.log 2>&1 || { tail -30 ../$n.log; exit 1; }
+            cmake -S ci/super -B ../b-$n -DCMAKE_BUILD_TYPE=Release "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" "-DSRC=$src" "-DSKIP=none" "-DONLY=vblank_ack|irq_safe_points|win32_waitable_timer_posix|guest_cpu" > ../$n.log 2>&1 || { tail -30 ../$n.log; exit 1; }
             cmake --build ../b-$n -j 4 > ../$n.log 2>&1 || { grep -E "error|Undefined" ../$n.log | head; exit 1; }
           done
-      - name: The test, 30 rounds each, alone and next to the same load
+      - name: The timing tests alone and next to the same load
         run: |
-          for load in 0 3; do
-            pids=(); for i in $(seq $load); do (while :; do :; done) & pids+=($!); done
-            for i in $(seq 30); do for k in old new; do
-              t=$(find ../b-$k/t_vblank_ack -type f -perm +111 -name vblank_ack_test | head -1)
-              "$t" > ../out 2>&1 && echo "load $load $k passed" >> ../sum || { echo "load $load $k failed" >> ../sum; grep "FAIL$" ../out | sed "s/^/load $load $k: /" >> ../why; }
+          one() { # one TEST ROUNDS LOAD: main and the fixes in turn
+            rm -f ../sum ../why; pids=(); for ((i = 0; i < $3; i++)); do (while :; do :; done) & pids+=($!); done
+            for i in $(seq $2); do for k in old new; do
+              t=$(find ../b-$k/t_* -maxdepth 1 -type f -perm +111 -name "$1" | head -1)
+              "$t" > ../out 2>&1 && echo "$k passed" >> ../sum || { echo "$k failed" >> ../sum; grep FAIL ../out | sed "s/^/$k: /" >> ../why || true; }
             done; done
-            [ $load = 0 ] || kill "${pids[@]}"
+            [ $3 = 0 ] || kill "${pids[@]}"
+            echo "== $1, $2 rounds, load $3"; sort ../sum | uniq -c; [ ! -f ../why ] || sort ../why | uniq -c | sort -rn | head -12
+          }
+          for load in 0 3; do
+            one vblank_ack_test 30 $load
+            one irq_safe_points_test 150 $load
+            one guest_cpu_test 60 $load
+            one win32_waitable_timer_posix_test 60 $load
           done
-          sort ../sum | uniq -c; echo "== why"; [ ! -f ../why ] || sort ../why | uniq -c
