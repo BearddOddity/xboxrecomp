@@ -57,9 +57,9 @@ These go in the game-specific repo, not in the generic xboxrecomp toolkit.
 
 ## POSIX hosts (macOS, Linux)
 
-The template's `main.c` is Win32: a vectored handler that calls
-`xbox_VehMmioFault` and a `WinMain`. A POSIX build needs the same two pieces
-in its own `main()`:
+The template's `main.c` runs on all three systems. A project made before it did
+has a Win32 one: a vectored handler that calls `xbox_VehMmioFault`, and a
+`WinMain`. It needs the same two pieces in its own `main()`:
 
 ```c
 #include <signal.h>
@@ -97,5 +97,6 @@ int main(void)
 }
 ```
 
-`xbox_PosixMmioFault` decodes the faulting instruction on arm64 hosts only;
-on x86-64 POSIX it always returns 0, and the traps are not armed there.
+`xbox_PosixMmioFault` decodes the faulting instruction on arm64 hosts and on
+x86-64 Linux. On an Intel Mac it always returns 0, and the traps are not armed
+there.

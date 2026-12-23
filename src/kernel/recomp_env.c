@@ -19,15 +19,18 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#elif defined(__APPLE__)
+#else
+#include <dirent.h>
+#include <strings.h>
+#ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <stdint.h>
 #else
 #include <unistd.h>
 #endif
+#endif
 
-/* Folder of the running executable, with a trailing separator. */
-static int exe_dir(char *out, size_t cap)
+int recomp_exe_dir(char *out, size_t cap)
 {
     size_t n = 0;
     char *slash;
@@ -43,7 +46,7 @@ static int exe_dir(char *out, size_t cap)
     n = strlen(out);
 #else
     ssize_t got = readlink("/proc/self/exe", out, cap - 1);
-    if (got <= 0)
+    if (got <= 0 || (size_t)got == cap - 1)   /* readlink cuts short silently */
         return 0;
     n = (size_t)got;
 #endif
@@ -59,6 +62,36 @@ static int exe_dir(char *out, size_t cap)
     if (!slash)
         return 0;
     slash[1] = 0;
+    return 1;
+}
+
+int recomp_find_file(char *path)
+{
+    FILE *f = fopen(path, "rb");
+#ifndef _WIN32
+    char *name = strrchr(path, '/');
+    struct dirent *e;
+    DIR *d;
+
+    if (!f && (name ? name[1] : path[0])) {
+        if (name)
+            *name = 0;
+        d = opendir(!name ? "." : name == path ? "/" : path);
+        if (name)
+            *name = '/';
+        name = name ? name + 1 : path;
+        while (d && !f && (e = readdir(d)) != NULL)
+            if (strcasecmp(e->d_name, name) == 0) {
+                strcpy(name, e->d_name);   /* same length: only case differs */
+                f = fopen(path, "rb");
+            }
+        if (d)
+            closedir(d);
+    }
+#endif
+    if (!f)
+        return 0;
+    fclose(f);
     return 1;
 }
 
@@ -109,7 +142,7 @@ int recomp_env_load(const char *path)
         if (override && *override) {
             path = override;
         } else {
-            if (!exe_dir(buf, sizeof buf - 16))
+            if (!recomp_exe_dir(buf, sizeof buf - 16))
                 return -1;
             strcat(buf, "recomp.env");
             path = buf;

@@ -21,6 +21,8 @@ OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
 #   OpenGL headers + libepoxy - GL loader for the d3d8 backend
 #   OpenSSL - crypto, replaces bcrypt
 #   ffmpeg  - video decode/demux/scale
+#   python venv - start.py keeps the tools' Python packages in one (Debian and
+#                 Ubuntu leave it out of python3)
 detect_family() {
     local id id_like
     [ -r "$OS_RELEASE" ] || return 1
@@ -38,7 +40,7 @@ detect_family() {
 family=$(detect_family) || {
     echo "Could not identify the distro from $OS_RELEASE." >&2
     echo "Install these by hand: a C toolchain, cmake, pkg-config, SDL2," >&2
-    echo "OpenGL headers, libepoxy, OpenSSL, and ffmpeg (all with headers)." >&2
+    echo "OpenGL headers, libepoxy, OpenSSL, and ffmpeg (all with headers), and Python's venv." >&2
     exit 1
 }
 
@@ -46,7 +48,7 @@ case "$family" in
     debian)
         PKGS=(cmake build-essential pkg-config libsdl2-dev libgl1-mesa-dev
               libepoxy-dev libssl-dev libavcodec-dev libavformat-dev
-              libavutil-dev libswscale-dev)
+              libavutil-dev libswscale-dev python3-venv)
         echo "Detected Debian/Ubuntu. Installing ${#PKGS[@]} packages..."
         sudo apt-get update
         sudo apt-get install -y "${PKGS[@]}"

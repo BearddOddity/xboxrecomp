@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent   # the xboxrecomp checkout
@@ -60,6 +61,12 @@ def _py():
     return "py -3" if os.name == "nt" else "python3"
 
 
+# One command that brings everything the native build needs (check_posix_libs).
+POSIX_FIX = {"Linux": "Run: bash tools/linux/install_deps.sh",
+             "Darwin": "Run: brew install cmake sdl2 libepoxy pkg-config openssl@3  "
+                       "(Homebrew itself: https://brew.sh)"}
+
+
 # --- individual checks ------------------------------------------------------
 
 def check_os(system):
@@ -90,14 +97,24 @@ def check_py_launcher(system, which=shutil.which):
                  "or type 'python' where the docs say 'py -3'.")
 
 
+def managed_python():
+    """True for a Python that refuses 'pip install' (PEP 668): those of most
+    Linux distributions and of Homebrew. One in a virtual environment takes it."""
+    return (sys.prefix == sys.base_prefix and
+            os.path.exists(os.path.join(sysconfig.get_path("stdlib"), "EXTERNALLY-MANAGED")))
+
+
 def check_module(name, required, why):
     try:
         mod = __import__(name)
     except ImportError:
+        fix = (f"Run: {_py()} -m pip install {name}  "
+               "(plain 'pip' can install into a different Python).")
+        if managed_python():
+            fix = (f"Run: {_py()} -m venv .venv && .venv/bin/python3 -m pip install {name}  "
+                   "and use .venv/bin/python3 from then on (this Python takes no packages itself).")
         return Check(FAIL if required else WARN, f"Python package: {name}",
-                     f"not installed ({why})",
-                     f"Run: {_py()} -m pip install {name}  "
-                     "(plain 'pip' can install into a different Python).")
+                     f"not installed ({why})", fix)
     ver = getattr(mod, "__version__", "") or ""
     return Check(PASS, f"Python package: {name}", f"{ver} ({why})".strip())
 
@@ -110,9 +127,9 @@ def check_git(which=shutil.which):
     return Check(PASS, "Git", (_run(["git", "--version"]) or "").strip())
 
 
-def check_cmake(which=shutil.which, run=_run):
+def check_cmake(system="Windows", which=shutil.which, run=_run):
     if not which("cmake"):
-        return Check(FAIL, "CMake", "not found",
+        return Check(FAIL, "CMake", "not found", POSIX_FIX.get(system) or
                      "Install CMake 3.20+ from cmake.org (tick 'add to PATH'). "
                      "Visual Studio's copy only works inside its Developer prompt.")
     v = parse_version(run(["cmake", "--version"]))
@@ -166,16 +183,33 @@ def check_test_compiler(system, which=shutil.which):
                  "none; the lifter tests will SKIP instead of run", fix)
 
 
-def check_posix_libs(system, which=shutil.which, run=_run):
+def openssl_keg(folders=None):
+    """Homebrew's own folder for openssl@3, or None. Homebrew leaves it out of the
+    folders pkg-config and CMake search. src/kernel/CMakeLists.txt has the same list."""
+    if folders is None:
+        folders = [os.environ.get("HOMEBREW_PREFIX"), "/opt/homebrew", "/usr/local"]
+    for folder in filter(None, folders):
+        keg = Path(folder, "opt", "openssl@3")
+        if (keg / "include" / "openssl").is_dir():
+            return keg
+    return None
+
+
+def check_posix_libs(system, which=shutil.which, run=_run, keg=openssl_keg):
     if system not in ("Linux", "Darwin"):
         return []
-    fix = ("Run: brew install sdl2 libepoxy pkg-config" if system == "Darwin"
-           else "Run: bash tools/linux/install_deps.sh")
-    if not which("pkg-config"):
-        return [Check(WARN, "SDL2 / libepoxy", "pkg-config not found, can't check", fix)]
+    fix = POSIX_FIX[system]
     out = []
-    for pkg in ("sdl2", "epoxy"):
+    if not (which("make") or which("ninja")):
+        out.append(Check(FAIL, "Build tool", "no make or ninja found",
+                         "Run: xcode-select --install" if system == "Darwin" else fix))
+    if not which("pkg-config"):     # the build itself looks libepoxy up with it
+        return out + [Check(FAIL, "SDL2 / libepoxy / OpenSSL", "pkg-config not found", fix)]
+    for pkg in ("sdl2", "epoxy", "openssl"):
         v = (run(["pkg-config", "--modversion", pkg]) or "").strip()
+        if pkg == "openssl" and system == "Darwin" and not parse_version(v) and keg():
+            v = (run(["pkg-config", "--modversion",
+                      str(keg() / "lib" / "pkgconfig" / "libcrypto.pc")]) or "").strip()
         if parse_version(v):
             out.append(Check(PASS, f"Library: {pkg}", v))
         else:
@@ -237,7 +271,7 @@ def run_checks(system=None, xbe=None):
         check_module("pefile", False, "needed by tools.fusion and its tests"),
         check_module("pytest", False, "needed only to run the test suite"),
         check_git(),
-        check_cmake(),
+        check_cmake(system),
         check_compiler(system),
         check_test_compiler(system),
         *check_posix_libs(system),

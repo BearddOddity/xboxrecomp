@@ -84,13 +84,14 @@ static void *g_mirror_views[XBOX_NUM_MIRRORS] = {0};
  * question. */
 static void *g_span_base = NULL;
 static size_t g_span_size = 0;
-/* POSIX, RECOMP_EXT_VMA only: the span holds the whole 4 GB guest window, and
- * every fixed-address window is carved out of it (layout_map_view,
- * layout_commit_at). See the span reservation in xbox_MemoryLayoutInit. */
+/* POSIX: the span holds the whole 4 GB guest window, and every fixed-address
+ * window is carved out of it (layout_map_view, layout_commit_at). 0 when the
+ * host would not reserve that much and the span covers RAM and the mirrors
+ * alone. See the span reservation in xbox_MemoryLayoutInit. */
 static int g_span_whole_window = 0;
 
 /* POSIX: hand back the part of our span reservation a fixed-address window is
- * about to take. Only when the span holds the whole window; the stock span
+ * about to take. Only when the span holds the whole window; the smaller span
  * covers RAM and the mirrors alone, whose loop frees its own slices. Not
  * atomic: the slice is unmapped, then mapped again with MAP_FIXED_NOREPLACE,
  * and another thread's mmap could land in between. The window's map then fails
@@ -3096,7 +3097,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             g_memory_base = win_reserve_guest_window(g_mapping_handle,
                                                      g_memory_size);
 #else
-        /* Reserve base + mirrors as one range, and map the base at its head.
+        /* Reserve one range, and map the base at its head.
          * VirtualFree releases just the slice about to be used, so each view
          * replaces our own reservation rather than racing for free space.
          *
@@ -3109,26 +3110,35 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * touch of the kernel page faults. Larger map sizes push the span
          * above 4 GB, which is why Half-Life 2 (768 MB) never saw it. Doing
          * this on Windows needs placeholder reservations (VirtualAlloc2),
-         * which is what RECOMP_WIN_PLACEHOLDER above does. */
-        g_span_size = g_memory_size * (size_t)(1 + XBOX_NUM_MIRRORS);
-        /* Stop below the contiguous window: at 128 MB the span would
-         * otherwise run to 0xE8000000 and hold 0x80000000 against it. */
-        if (g_span_size > XBOX_CONTIG_BASE)
-            g_span_size = XBOX_CONTIG_BASE;
-        /* RECOMP_EXT_VMA: hold the whole 4 GB guest window, as Windows does
-         * with its placeholder. Linux places mappings top-down, so the host
-         * range just above a fresh span is usually already taken: guest_vmem's
-         * fixed reservation there failed (ENOMEM), and a span grown only to
-         * GUEST_VMEM_TOP pushed the contiguous window onto the neighbour
-         * instead. Each fixed window is carved out of the span as it is
-         * mapped, and guest_vmem's range is handed over just before
-         * guest_vmem_init. Off by default; the stock span is unchanged. */
-        if (ext_vma_span(g_span_size)) {
-            g_span_size = (size_t)1 << 32;
-            g_span_whole_window = 1;
-        }
+         * which is what RECOMP_WIN_PLACEHOLDER above does.
+         *
+         * The range is the whole 4 GB guest window, as Windows does with its placeholder.
+         * Linux places mappings top-down, so the host range just above a
+         * smaller span is often taken: with a window open, 4 boots in 15 lost
+         * the contiguous window (guest 0x80000000) to a neighbour, and the
+         * first pinned allocation would have faulted. Each fixed window is
+         * carved out of the span as it is mapped, and guest_vmem's range is
+         * handed over just before guest_vmem_init. Address space only: nothing
+         * here is backed by memory until a window is mapped over it. */
+        g_span_size = (size_t)1 << 32;
+        g_span_whole_window = 1;
         g_span_base = VirtualAlloc(NULL, g_span_size, MEM_RESERVE, PAGE_NOACCESS);
+        if (!g_span_base) {
+            /* A host that limits address space: RAM and the mirrors alone.
+             * Stop below the contiguous window: at 128 MB the span would
+             * otherwise run to 0xE8000000 and hold 0x80000000 against it. */
+            g_span_whole_window = 0;
+            g_span_size = g_memory_size * (size_t)(1 + XBOX_NUM_MIRRORS);
+            if (g_span_size > XBOX_CONTIG_BASE)
+                g_span_size = XBOX_CONTIG_BASE;
+            g_span_base = VirtualAlloc(NULL, g_span_size, MEM_RESERVE, PAGE_NOACCESS);
+        }
         if (g_span_base) {
+            DWORD old;
+            /* Off Windows, PAGE_NOACCESS on a bare reservation is not applied.
+             * The gaps between the windows have to fault: a wild guest access
+             * there would otherwise pass in silence. */
+            VirtualProtect(g_span_base, g_span_size, PAGE_NOACCESS, &old);
             VirtualFree(g_span_base, g_memory_size, MEM_RELEASE);
             g_memory_base = MapViewOfFileEx(g_mapping_handle,
                                             FILE_MAP_ALL_ACCESS, 0, 0,
@@ -3139,8 +3149,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 g_span_size = 0;
                 g_span_whole_window = 0;
             }
-        } else {
-            g_span_whole_window = 0;
         }
 #endif
 
@@ -3974,8 +3982,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             }
             /* Inside the reservation this hands back the slice we are about
              * to use; outside it (no reservation) this is a no-op on an
-             * address we never held. When the span holds the whole window
-             * (RECOMP_EXT_VMA), layout_map_view releases the slice itself:
+             * address we never held. When the span holds the whole window,
+             * layout_map_view releases the slice itself:
              * freeing it here too would unmap it twice, and the second
              * munmap could take out another thread's mapping in the gap. */
             if (g_span_base && !g_span_whole_window)

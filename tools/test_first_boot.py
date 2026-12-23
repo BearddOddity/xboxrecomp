@@ -19,6 +19,29 @@ def test_seed_input_keeps_only_what_seed_from_log_reads(tmp_path):
     assert first_boot.seed_input(str(tmp_path / "missing")) == []
 
 
+def test_built_program_on_each_system(tmp_path):
+    build = tmp_path / "build"
+    (build / "Release").mkdir(parents=True)
+    assert first_boot.built_program(str(build)) is None
+    # make and Ninja: no ending, in build/ itself, named after the project
+    (build / "CMakeCache.txt").write_text("//Value Computed by CMake\n"
+                                          "CMAKE_PROJECT_NAME:STATIC=my_game_recomp\n")
+    assert first_boot.built_program(str(build)) is None
+    (build / "Makefile").write_text("")
+    (build / "my_game_recomp").write_text("")
+    assert first_boot.built_program(str(build)) == str(build / "my_game_recomp")
+    # Visual Studio: an .exe in the configuration's folder
+    (build / "Release" / "my_game_recomp.exe").write_text("")
+    assert first_boot.built_program(str(build)) == str(build / "Release" / "my_game_recomp.exe")
+
+
+def test_default_xbe_in_any_case(tmp_path):
+    assert first_boot.default_xbe(str(tmp_path)) == str(tmp_path / "default.xbe")
+    assert first_boot.default_xbe(str(tmp_path / "missing")) == str(tmp_path / "missing" / "default.xbe")
+    (tmp_path / "Default.xbe").write_text("")
+    assert first_boot.default_xbe(str(tmp_path)) == str(tmp_path / "Default.xbe")
+
+
 def test_new_seeds_reads_the_count_seed_from_log_added():
     assert first_boot.new_seeds("  + 0020FC4D  alias\nseeds: 4 (+4) -> x.json\n") == 4
     assert first_boot.new_seeds("seeds: 4 (+0) -> x.json\n") == 0

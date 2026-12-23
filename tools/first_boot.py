@@ -8,7 +8,8 @@ into the lifter. Each step has its own tool; this runs them in order:
      abi_analysis and recomp into the project's src/recomp/gen; with
      RECOMP_GUEST_LOCK=1 on in recomp.env, recomp lifts with
      --back-edge-yield (lift_args)
-  2. cmake configure, then tools.build_watch (stalled chunks go to /Od)
+  2. cmake configure, then tools.build_watch (a stalled chunk is built without
+     optimisation)
   3. tools.env_probe --lock from the project folder (keeps the switches that
      get the title further and writes them into recomp.env)
   4. tools.seed_from_log over every probe run's log: an indirect-call target
@@ -21,7 +22,8 @@ When step 4 adds a seed the loop runs again (--rounds, default 4). A probe
 that fails stops the loop with an error: one that dies at once (Windows has
 refused to start a process with 0xC0000142, DLL init failed, after a session
 restart) is tried once more first. Run it from
-the toolkit checkout (where tools/ lives), after tools.new_game:
+the toolkit checkout (where tools/ lives), after tools.new_game (python3
+instead of py -3 on Linux and macOS):
 
     py -3 -m tools.new_game ../my-game --xbe game_files/default.xbe
     py -3 -m tools.first_boot ../my-game --game-dir "D:/games/My Game"
@@ -45,6 +47,31 @@ import time
 
 _SEED_LINES = re.compile(r"Failed to resolve VA|PsCreateSystemThreadEx")
 _NEW_SEEDS = re.compile(r"seeds: \d+ \(\+(\d+)\)")
+
+
+def default_xbe(folder):
+    """The title's default.xbe in folder. Extractors write Default.xbe and
+    DEFAULT.XBE too, which Linux keeps apart."""
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if name.lower() == "default.xbe":
+            return os.path.join(folder, name)
+    return os.path.join(folder, "default.xbe")
+
+
+def built_program(build):
+    """The game program in a build folder, or None: the .exe on Windows, else
+    the file named after the CMake project (Linux and macOS add no ending)."""
+    names = ["*.exe"]
+    cache = os.path.join(build, "CMakeCache.txt")
+    if os.path.isfile(cache):
+        with open(cache, encoding="utf-8", errors="replace") as fh:
+            names += re.findall(r"^CMAKE_PROJECT_NAME:\w+=(.+)$", fh.read(), re.M)
+    for name in names:
+        for folder in (os.path.join(build, "Release"), build):
+            found = [p for p in glob.glob(os.path.join(folder, name)) if os.path.isfile(p)]
+            if found:
+                return found[0]
+    return None
 
 
 def seed_input(log_dir):
@@ -167,7 +194,8 @@ def main(argv=None):
                          " through (default: env_probe's own); a title that loads"
                          " for minutes needs 300")
     ap.add_argument("--stall", type=float, default=10,
-                    help="minutes before build_watch builds a chunk at /Od (10)")
+                    help="minutes before build_watch builds a chunk without"
+                         " optimisation (10)")
     args = ap.parse_args(argv)
     # Progress lines as they happen, also when the output goes to a file:
     # a run takes an hour, and a block-buffered log looks hung.
@@ -175,7 +203,7 @@ def main(argv=None):
 
     sdk = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     proj = os.path.abspath(args.project)
-    xbe = os.path.abspath(args.xbe or os.path.join(args.game_dir, "default.xbe"))
+    xbe = os.path.abspath(args.xbe or default_xbe(args.game_dir))
     seeds = os.path.join(proj, "config", "seed_functions.json")
     analysis = os.path.join(proj, "first_boot", "default_analysis.json")
     gen = os.path.join(proj, "src", "recomp", "gen")
@@ -210,15 +238,14 @@ def main(argv=None):
         if not ok:
             print("a step failed: see %s" % log)
             return 1
-        exe = (glob.glob(os.path.join(proj, "build", "Release", "*.exe"))
-               or glob.glob(os.path.join(proj, "build", "*.exe")))
+        exe = built_program(os.path.join(proj, "build"))
         if not exe:
-            print("the build made no .exe: see %s" % log)
+            print("the build made no program: see %s" % log)
             return 1
         out = os.path.join(proj, "first_boot", "round%d" % rnd)
         shutil.rmtree(out, ignore_errors=True)
         os.makedirs(out)
-        if not run_probe(py + probe_cmd(exe[0], args.secs, os.path.join(proj, "recomp.env"),
+        if not run_probe(py + probe_cmd(exe, args.secs, os.path.join(proj, "recomp.env"),
                                          os.path.join(out, "logs"), xbe, args.final_secs),
                          os.path.join(out, "probe.txt"), proj,
                          dict(env, RECOMP_GAME_DIR=args.game_dir)):

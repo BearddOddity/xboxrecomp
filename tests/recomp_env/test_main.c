@@ -1,7 +1,8 @@
 /*
  * recomp.env loader (recomp_env.c): KEY=VALUE lines become environment
  * variables, the shell wins over the file, bad lines are skipped, and a
- * missing file is reported, not fatal. Cross-platform.
+ * missing file is reported, not fatal. Also finding a file whatever the case
+ * of its name, and the program's own folder. Cross-platform.
  */
 #include "recomp_env.h"
 
@@ -102,6 +103,32 @@ int main(int argc, char **argv)
                 remove(beside);
             }
         }
+    }
+
+    /* The game's XBE is found in any spelling, as on the console; a name that
+     * is not there at all is not. */
+    {
+        char p[64] = "recomp_env_test.ENV", gone[64] = "no_such_file.env";
+        char bare[1024];
+
+        CHECK(recomp_find_file(p));
+#ifndef _WIN32
+        f = fopen(p, "rb");    /* the path now opens as it stands */
+        CHECK(f != NULL);
+        if (f) fclose(f);
+        snprintf(p, sizeof p, "./Recomp_Env_Test.env");
+        CHECK(recomp_find_file(p));
+        f = fopen(p, "rb");
+        CHECK(f != NULL);
+        if (f) fclose(f);
+#endif
+        CHECK(!recomp_find_file(gone));
+        CHECK(strcmp(gone, "no_such_file.env") == 0);
+
+        /* The folder of this program, ready to put a file name after. */
+        CHECK(recomp_exe_dir(bare, sizeof bare));
+        CHECK(strlen(bare) > 1 && strchr("/\\", bare[strlen(bare) - 1]));
+        CHECK(!recomp_exe_dir(bare, 2));
     }
 
     remove(path);

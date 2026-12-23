@@ -9,6 +9,7 @@ stuck in.
 ## Start Here
 
 - [Getting Started](GETTING_STARTED.md) — End-to-end walkthrough from XBE to a running title
+- [Game Repo Workflow](GAME_REPO_WORKFLOW.md) — Three ways to start your game's own repo, and how SDK fixes go back
 - [Decompilation Guide](DECOMP.md) — Using the toolkit as a function splitter instead: one byte-exact `.s` per function, with signatures and the call graph
 - [Runtime Implementation Guide](runtime/README.md) — The four pillars every title needs: memory layout, kernel, graphics, input
 - [Environment Variables](runtime/environment-variables.md) — Every `RECOMP_*` switch: default, effect, and the source file that reads it
