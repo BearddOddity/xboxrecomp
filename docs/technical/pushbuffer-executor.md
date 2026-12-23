@@ -59,6 +59,15 @@ the thread that would otherwise answer.
   whole rendered frame, so a level load — thousands of kickoffs — looked
   frozen. The walker now clears them every 256 words
   (`xbox_Nv2aAckBusyBits`).
+- **No work.** Between passes the thread polls without a pause: a register is
+  plain memory, so a store to it wakes nobody. That takes a whole host core, in
+  a menu or a loading screen as much as in a game. `RECOMP_GPU_REST=1` lets the
+  thread sleep. After a millisecond without GPU work it makes the register pages
+  it answers read-only; the next store to one of them faults, wakes the thread,
+  waits until it polls again and then runs, so the title sees no other
+  difference (`nv2a_gpu_rest.h`). An idle runtime went from 100 % of a core to
+  1 % on Linux, and the first kickoff after a sleep took about 70 µs instead
+  of 1.
 - **Fence mirrors.** A project that registers `xbox_Nv2aMirrorFence` has the
   poll thread copy the title's "submitted" fence into its "consumed" one. The
   walk now follows every CALL and JUMP, so a pass can be long, and a mirror
@@ -96,24 +105,6 @@ remembered "set" ran `getenv` on every pass of the default path, where neither
 survey's and the unhandled-method ranking) are indexed by method instead of
 searched: the survey's search was about 40% of the thread in a *X-Men Legends*
 level.
-
-## Log Writes
-
-The title waits on the poll thread: D3D spins on `DMA_GET`, which moves as the
-walk goes. stderr has no buffer, so every line the executor prints is a write
-the title waits for. In a log opened with `2> file` a write takes about
-0.01 ms. PowerShell's `Start-Process -RedirectStandardError` opens the file
-write-through. There it takes 0.05 to 0.2 ms, and 0.3 to 1.3 ms while other
-programs keep the PC busy: 30 ms and more for the 90 lines of a periodic
-report.
-
-So the report is collected and goes out in one write, and the `[GPU] draw #N`
-line every 200 batches needs `RECOMP_PB_EXEC_VERBOSE`; the report has the same
-count. Every other line still goes out at once, so the last one before a crash
-arrives. `tests/nv2a_log_writes` checks all three.
-
-To log a run from a PowerShell script without that cost, let `cmd` open the
-file: `cmd /c "my_game.exe 2> stderr.txt"`.
 
 ## Fixed-Function Transform
 
@@ -239,26 +230,6 @@ triangles, but a triangle with clipped near corners far off the surface took
 its colour from the far corner alone: light beams coloured at the window and
 black at their far end came out black. `tests/nv2a_persp_color` checks it.
 
-## Shared Vertices
-
-An indexed mesh names most vertices more than once: a grid vertex sits in six
-triangles, a strip repeats each one two or three times. Within one batch every
-use of an index gives the same result (the batch is transformed at `END`, with
-one program, one set of constants and matrices, and the same vertex memory), so
-`transform_vertex()` runs the program or the fixed-function transform once per
-index and copies that output for the later uses: the same bytes, without the
-work. The exception is a program that writes `c[]`
-(`_PROGRAM_CXT_WRITE_EN`, `0x1E98`), where each vertex sees what the ones
-before it wrote; such a batch runs every index, as before. The periodic report
-shows the split:
-
-```
-[GPU] vertices: 81 transformed, 303 copied from an earlier use in the same batch
-```
-
-`tests/nv2a_vertex_reuse` draws indexed grids against expanded copies of the
-same triangles and requires identical pixels.
-
 ## Render Back Ends
 
 `nv2a_backend.h` is the interface. A game project registers `clear`, `draw` and
@@ -308,10 +279,12 @@ when it matters rather than adding callbacks.
 | `RECOMP_PB_WALK=dma` | walk the pushbuffer like the DMA engine (JUMPs, wraps, GET per command, the `0x0310` latch) instead of scanning each submitted segment; see [The DMA Walk Is Opt-In](#the-dma-walk-is-opt-in) |
 | `RECOMP_PB_EXEC_VERBOSE` | per-batch trace |
 | `RECOMP_FFP_TRACE` | composite matrix and sample vertices of the first fixed-function batches |
+| `RECOMP_RASTER_SPANS` | the CPU rasteriser gathers a triangle's visible pixels, up to 64 of them, and takes them through each step together (interpolation, textures, combiners, tests, blending), instead of one pixel at a time through all of it. The combiner words are turned into a short list of operations once per change. The same picture, to the last bit on x86-64, several times faster. A batch it does not know is drawn the usual way: stencil test, bump-mapping stages, no combiners, a texture that is the surface being drawn to. Off by default |
 | `RECOMP_TEX_BILINEAR` | the CPU rasteriser blends the four nearest texels of every textured pixel instead of taking the nearest one, whatever `SET_TEXTURE_FILTER` asked for. All three sampling paths: pixel-position batches, the perspective path and the register-combiner stages. Off by default: nearest texel. No mip levels, so a minified texture is not blurred by level. A GPU back end has its own filtering and is not affected |
 | `RECOMP_TEX_ANISO` | `8` or `16`: anisotropic filtering on the CPU rasteriser, implies `RECOMP_TEX_BILINEAR`. Up to that many bilinear taps along the longer of a pixel's two texel gradients, so a floor or wall seen at a slant averages along its stretched axis instead of aliasing. Any other value leaves it off. Gradients are exact per triangle for pixel-position batches and taken one pixel over on the perspective path, which costs two more texture-coordinate evaluations per pixel, so it is slower. No mip levels. Off by default |
 | `RECOMP_FFP_FLIP_NORMALS` | light the side of a fixed-function mesh that faces the viewer, even when the title left two-sided lighting off. Not hardware behaviour: a compatibility option for a game project to turn on, off by default |
 | `RECOMP_STRIP_ALT_WINDING` | emit every odd triangle of a triangle strip with its first two vertices swapped, so all of a strip's triangles wind the same way, as a strip does on hardware. Off by default: the executor emits `(i, i+1, i+2)` for every `i`. A back end that culls, or lights two-sided, from the winding drops or back-lights every second strip triangle without it |
+| `RECOMP_VSH_BATCH=1` | run a batch's vertex program for 8 vertices at a time instead of one. The program is turned into a list of operations on single channels, each done for all 8 before the next, so swizzles, masks and `MOV`s cost nothing and what no output needs is left out. An index that occurs again takes the vertex the first one made. The vertices are the same to the bit; a program that may write `c[]` still runs one vertex at a time. Off by default |
 
 ## The DMA Walk Is Opt-In
 
@@ -331,19 +304,3 @@ enough. Burnout 3 did, at its Crash Nav menu, with the main thread in
 
 Turn the walk on for a project that delivers the GPU's software-method
 interrupt, or to bring up a title the segment scan draws wrongly.
-
-## Frame Times in the Report
-
-The periodic `[GPU]` report (`RECOMP_PB_REPORT_MS`) gives frames per second
-as an average, which hides single long frames: a title at 30 fps that stops
-for a quarter of a second every few seconds still reads close to 30. So the
-same line also gives the longest host time between two flips since the last
-report, and how many frames went past 50, 100 and 250 ms:
-
-```
-[GPU] 29.80 fps (12034 flips); longest frame 262 ms, over 50/100/250 ms: 3/1/1
-```
-
-A frame still open when the report prints counts towards the longest, so a
-stall shows in the report it happens in. Every number on the line is host
-time. `tests/nv2a_frame_time` checks them against a test clock.

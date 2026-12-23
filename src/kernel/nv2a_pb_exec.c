@@ -25,7 +25,6 @@
  * <prefix>NNN.bmp, so the result can be looked at without a display.
  */
 #include <math.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -51,66 +50,6 @@
 #else
 #define NV_TLS __thread
 #endif
-
-/* The periodic report goes out in one write.
- *
- * stderr has no buffer, so every print is a write of its own, and the title
- * waits for this thread. A log can make a write slow: PowerShell's
- * Start-Process -RedirectStandardError opens the file write-through, and on a
- * busy PC the report's 90 lines then took 30 ms and more. So what this file
- * prints on the reporting thread is collected until report_end. Any other line
- * goes straight out: the last one before a crash has to arrive. */
-static char s_report[32768];
-static size_t s_report_len;
-static XBOX_THREAD_LOCAL int t_in_report;
-
-static void report_write(void)
-{
-    fwrite(s_report, 1, s_report_len, stderr);
-    s_report_len = 0;
-}
-
-#if defined(__GNUC__)
-__attribute__((format(printf, 2, 3)))
-#endif
-static int log_printf(FILE *f, const char *fmt, ...)
-{
-    va_list ap;
-    int n;
-
-    if (t_in_report && f == stderr) {
-        size_t room = sizeof s_report - s_report_len;
-
-        va_start(ap, fmt);
-        n = vsnprintf(s_report + s_report_len, room, fmt, ap);
-        va_end(ap);
-        if (n >= 0 && (size_t)n < room) {
-            s_report_len += (size_t)n;
-            return n;
-        }
-        report_write();         /* no room: what is there first, then this */
-    }
-    va_start(ap, fmt);
-    n = vfprintf(f, fmt, ap);
-    va_end(ap);
-    return n;
-}
-#undef fprintf
-#undef fputc
-#define fprintf log_printf
-#define fputc(c, f) log_printf(f, "%c", c)
-
-static void report_begin(void)
-{
-    t_in_report = 1;
-}
-
-static void report_end(void)
-{
-    t_in_report = 0;
-    report_write();
-    fflush(stderr);
-}
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
@@ -2317,21 +2256,6 @@ static int s_drawn_dumps;
 
 static void dump_surface_bmp(void);
 
-/* A dump outside a flip: the report's, and the few just after a draw.
- *
- * A back end that registered present_sync keeps the surface on the host GPU
- * until it is read back into guest memory, which the flip asks for before
- * its own dump. These dumps read the same surface at other times, so they
- * ask too; without it they wrote whatever guest memory last held there --
- * black, or a frame long gone. Only when a dump will be written: the read
- * back waits for the host GPU. */
-static void dump_surface_synced(void)
-{
-    if (s_backend_present_sync && getenv("RECOMP_FB_DUMP"))
-        s_backend_present_sync();
-    dump_surface_bmp();
-}
-
 /* A fixed-function batch without texture coordinates is drawn untextured, as
  * the screen-space path does, whatever stale texture the stage still holds. */
 static int s_xf_no_tex;
@@ -2950,6 +2874,8 @@ static void xf_uv_step(const XfTri *T, float l0, float l1, float l2, int axis,
     *v = (m0 * T->uv[0][1] + m1 * T->uv[1][1] + m2 * T->uv[2][1]) / pw;
 }
 
+#include "nv2a_raster_span.h"
+
 /* Rows y0, y0+step, ... < maxy of triangle T. */
 static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
 {
@@ -2958,6 +2884,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
     int x, y, k, bilinear, aniso;
 
     tex_filter_config(&bilinear, &aniso);
+    if (span_rows(T, y0, step, cnt))          /* RECOMP_RASTER_SPANS */
+        return;
     for (y = y0; y < T->maxy; y += step) {
         for (x = T->minx; x < T->maxx; x++) {
             float px = (float)x + 0.5f, py = (float)y + 0.5f;
@@ -3626,6 +3554,133 @@ static void raster_xf_clipped(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
  * carried in every build that never turns the executor on. */
 static Nv2aVshOutput *s_xf;
 
+/* RECOMP_VSH_BATCH=1 runs a batch's vertex program for NV2A_VSH_GROUP vertices
+ * at a time (nv2a_vsh_group_run) instead of one, and once for an index that
+ * occurs again. The vertices come out the same. */
+static int s_vsh_batch = -1;
+
+#define EACH_VERTEX for (i = 0; i < NV2A_VSH_GROUP; i++)
+
+/* Attribute a of a group's vertices as fetch_attr reads it, a row for each
+ * channel. The elements' words are collected first, inside bounds checked once
+ * for all of them, so that converting them is a plain loop. */
+static void fetch_attr_group(const VertexAttr *a, const uint32_t *idx,
+                             float (*out)[NV2A_VSH_GROUP])
+{
+    const uint32_t words = (attr_elem_bytes(a) + 3) / 4;
+    const uint32_t n = a->type == 0 ? 4 : a->type == 6 ? 3 : a->size < 4 ? a->size : 4;
+    uint32_t w[4][NV2A_VSH_GROUP], lo = idx[0], hi = idx[0], i, k;
+    const uint8_t *p;
+    uint64_t at, bytes;
+
+    EACH_VERTEX {
+        lo = idx[i] < lo ? idx[i] : lo;
+        hi = idx[i] > hi ? idx[i] : hi;
+    }
+    at = (uint64_t)a->offset + (uint64_t)lo * a->stride;
+    bytes = (uint64_t)(hi - lo) * a->stride + words * 4;
+    if (s_gpu.inline_active || !a->offset || !a->stride || a->type == 3 || a->type > 6
+        || bytes > XBOX_CONTIG_SIZE || !guest_span_ok(at, (uint32_t)bytes)) {
+        EACH_VERTEX {                         /* no array in memory, or not all of it */
+            float v[4];
+            fetch_attr(a, idx[i], v);
+            for (k = 0; k < 4; k++)
+                out[k][i] = v[k];
+        }
+        return;
+    }
+    p = (const uint8_t *)xbox_GetMemoryOffset() + at;
+    for (k = 0; k < words; k++)
+        EACH_VERTEX
+            memcpy(&w[k][i], p + (size_t)(idx[i] - lo) * a->stride + k * 4, 4);
+    for (k = 0; k < 4; k++) {
+        float *o = out[k];
+        const uint32_t *v = w[a->type == 2 ? k : k / 2];
+
+        if (k >= n) {
+            EACH_VERTEX o[i] = k == 3 ? 1.0f : 0.0f;
+        } else if (a->type == 2) {
+            memcpy(o, v, sizeof *out);
+        } else if (a->type == 0 || a->type == 4) {
+            const uint32_t shift = a->type == 0 && k < 3 ? 16 - k * 8 : k * 8;
+            EACH_VERTEX o[i] = (float)(int)(w[0][i] >> shift & 255) / 255.0f;
+        } else if (a->type == 6) {
+            const uint32_t shift = k == 0 ? 21 : k == 1 ? 10 : 0;
+            const uint32_t keep = k == 2 ? 22 : 21;
+            const float most = k == 2 ? 511.0f : 1023.0f;
+            EACH_VERTEX o[i] = (float)((int32_t)(w[0][i] << shift) >> keep) / most;
+        } else {
+            const uint32_t shift = k & 1 ? 0 : 16;
+            const float most = a->type == 1 ? 32767.0f : 1.0f;
+            EACH_VERTEX o[i] = (float)((int32_t)(v[i] << shift) >> 16) / most;
+        }
+    }
+}
+
+/* Vertices at[0] to at[n - 1] of the batch, into s_xf. */
+static void vsh_batch_group(const uint32_t *at, uint32_t n, uint32_t inputs)
+{
+    Nv2aVshOutput *out[NV2A_VSH_GROUP];
+    uint32_t idx[NV2A_VSH_GROUP], a, i, k;
+
+    EACH_VERTEX {                             /* the last one again to the end */
+        out[i] = &s_xf[at[i < n ? i : n - 1]];
+        idx[i] = s_gpu.idx[at[i < n ? i : n - 1]];
+    }
+    for (a = 0; a < NV2A_VSH_INPUTS; a++) {
+        float (*in)[NV2A_VSH_GROUP] = nv2a_vsh_group_input(a);
+
+        if (!(inputs >> a & 1))
+            continue;
+        if (s_gpu.attr[a].size)
+            fetch_attr_group(&s_gpu.attr[a], idx, in);
+        else                                  /* as in transform_vertex */
+            for (k = 0; k < 4; k++)
+                EACH_VERTEX in[k][i] = s_gpu.imm_attr[a][k];
+    }
+    nv2a_vsh_group_run(n, out);
+}
+#undef EACH_VERTEX
+
+/* Is `out`, a vertex in s_xf, done? The first one of a batch runs them all. */
+static int vsh_batch(const Nv2aVshOutput *out)
+{
+    static uint32_t first[1024], from[NV_MAX_INDICES];
+    static int ran;
+    const uint32_t *idx = s_gpu.idx;
+    uint32_t at[NV2A_VSH_GROUP], i, m = 0, inputs;
+
+    if (out != s_xf)
+        return ran;
+    if (s_vsh_batch < 0) {
+        const char *e = getenv("RECOMP_VSH_BATCH");
+        s_vsh_batch = e && e[0] && e[0] != '0';
+    }
+    ran = s_vsh_batch && nv2a_vsh_group_begin(s_gpu.idx_count, &inputs);
+    if (!ran)
+        return 0;
+    for (i = 0; i < s_gpu.idx_count; i++) {
+        /* Where such an index was last, in this batch or an older one: only a
+         * hint. from[i] is the vertex before i with the same index, or i. */
+        uint32_t *hint = &first[idx[i] % 1024];
+
+        from[i] = (*hint < i && idx[*hint] == idx[i]) ? *hint : i;
+        if (from[i] != i)
+            continue;
+        at[m++] = *hint = i;
+        if (m == NV2A_VSH_GROUP) {
+            vsh_batch_group(at, m, inputs);
+            m = 0;
+        }
+    }
+    if (m)
+        vsh_batch_group(at, m, inputs);
+    for (i = 0; i < s_gpu.idx_count; i++)
+        if (from[i] != i)
+            s_xf[i] = s_xf[from[i]];
+    return 1;
+}
+
 /* Does this batch run the title's vertex program? RECOMP_NO_VSH turns the
  * interpreter off (the batch then falls to the screen-space heuristics). */
 static int batch_uses_program(void)
@@ -3637,79 +3692,13 @@ static int batch_uses_program(void)
     return (s_gpu.xf_mode & 3) == 2 && !no_vsh;
 }
 
-/* A vertex used more than once in a batch is transformed once.
- *
- * Indexed meshes name most vertices several times (a grid vertex sits in six
- * triangles; a strip of an indexed mesh repeats each one two or three times),
- * and the transform of one index is the same every time within a batch: the
- * batch is transformed at END, after its last index arrived, so every vertex
- * sees the same program, constants, matrices and current values; its inputs
- * come from the same vertex memory; and the interpreter starts each vertex
- * from the same registers. So the first output of an index is copied for the
- * later ones -- the same bytes, without running the program again.
- *
- * The one exception is a program that writes c[] (_PROGRAM_CXT_WRITE_EN):
- * there each vertex sees what the ones before it wrote, so every index is run
- * every time, as before.
- *
- * Direct-mapped by the low bits of the index; an entry belongs to one batch
- * (stamp) and points at that batch's output in s_xf, which lives until the
- * next batch. */
-#define XF_REUSE_SLOTS 1024u
-static struct {
-    uint32_t index, stamp;
-    const Nv2aVshOutput *out;
-} s_xf_reuse[XF_REUSE_SLOTS];
-static uint32_t s_xf_stamp;
-
-/* A new batch: forget the last one's outputs. */
-static void xf_reuse_begin(void)
-{
-    if (++s_xf_stamp == 0) {                   /* wrapped: no stale stamp may match */
-        memset(s_xf_reuse, 0, sizeof s_xf_reuse);
-        s_xf_stamp = 1;
-    }
-}
-
-/* Vertices handed to transform_vertex since start-up, and how many of them
- * were copies of an earlier one in their batch: the [GPU] report, and tests. */
-static uint64_t s_xf_asked, s_xf_reused;
-
-void nv2a_vertex_reuse_counts(uint64_t *asked, uint64_t *reused)
-{
-    *asked = s_xf_asked;
-    *reused = s_xf_reused;
-}
-
-static int transform_vertex_run(uint32_t index, Nv2aVshOutput *out);
-
 static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
-{
-    uint32_t slot = index & (XF_REUSE_SLOTS - 1u);
-    int reuse = !(batch_uses_program() && nv2a_vsh_cxt_write());
-
-    s_xf_asked++;
-    if (reuse && s_xf_reuse[slot].stamp == s_xf_stamp
-        && s_xf_reuse[slot].index == index) {
-        *out = *s_xf_reuse[slot].out;
-        s_xf_reused++;
-        return 1;
-    }
-    if (!transform_vertex_run(index, out))
-        return 0;
-    if (reuse) {
-        s_xf_reuse[slot].index = index;
-        s_xf_reuse[slot].stamp = s_xf_stamp;
-        s_xf_reuse[slot].out = out;
-    }
-    return 1;
-}
-
-static int transform_vertex_run(uint32_t index, Nv2aVshOutput *out)
 {
     float in[NV2A_VSH_INPUTS][4];
     uint32_t a;
 
+    if (batch_uses_program() && vsh_batch(out))
+        goto placed;
     if (!batch_uses_program())
         return ffp_vertex(index, out);
     for (a = 0; a < NV2A_VSH_INPUTS; a++) {
@@ -3727,6 +3716,7 @@ static int transform_vertex_run(uint32_t index, Nv2aVshOutput *out)
     }
     if (!nv2a_vsh_run((const float (*)[4])in, out))
         return 0;
+placed:
     /* oPos.w == 0 comes from a program that never divided by w: x, y and z
      * are already surface units. The hardware draws such a vertex (xemu
      * clamps w away from zero, in front of the eye), but raster_xf_clipped
@@ -3908,7 +3898,6 @@ static void raster_batch(void)
     if (s_gpu.idx_count < 3)
         return;
     if (batch_uses_program() || batch_is_ffp()) {
-        xf_reuse_begin();
         raster_batch_program();
         return;
     }
@@ -3995,7 +3984,7 @@ static void raster_batch(void)
     if (s_gpu.tris_drawn != before && s_drawn_dumps < FB_DUMP_AFTER_DRAW
         && !s_flip_dumping) {
         s_drawn_dumps++;
-        dump_surface_synced();
+        dump_surface_bmp();
     }
 }
 
@@ -4059,7 +4048,7 @@ static void draw_primitive(void)
     if (!s_gpu.prim || !s_gpu.idx_count)
         return;
     s_gpu.draws++;
-    if ((s_gpu.draws % 200) == 0 && exec_verbose())
+    if ((s_gpu.draws % 200) == 0)
         fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
     s_gpu.verts += s_gpu.idx_count;
 
@@ -4529,52 +4518,6 @@ uint32_t nv2a_pb_exec_flip_count(void)
     return *(volatile uint32_t *)&s_gpu.flips;
 }
 
-/* Frame times for the periodic [GPU] report: host time between the flips
- * the executor reaches, the longest since the last report, and how many
- * went past 50, 100 and 250 ms. A frame rate that looks fine as an average
- * can hide single frames that stall for a quarter of a second; this line
- * shows them. Written by the executor thread, read and reset by the report;
- * a torn read is a diagnostic one report off, nothing more. */
-static const uint64_t k_frame_over_ns[3] = {
-    50000000ull, 100000000ull, 250000000ull
-};
-static struct {
-    uint64_t last_ns, longest_ns;
-    uint32_t over[3];
-} s_frame_time;
-
-static void frame_time_flip(uint64_t now_ns)
-{
-    if (s_frame_time.last_ns && now_ns > s_frame_time.last_ns) {
-        uint64_t d = now_ns - s_frame_time.last_ns;
-        int i;
-        if (d > s_frame_time.longest_ns)
-            s_frame_time.longest_ns = d;
-        for (i = 0; i < 3; i++)
-            s_frame_time.over[i] += d > k_frame_over_ns[i];
-    }
-    s_frame_time.last_ns = now_ns;
-}
-
-/* The longest frame since the last call and the frames over 50, 100 and
- * 250 ms, then reset. The frame still open counts towards the longest, so a
- * stall shows in the report it happens in rather than after it ends. */
-void nv2a_pb_exec_frame_times(uint64_t *longest_ns, uint32_t over[3])
-{
-    uint64_t now = xbox_HostNowNs(), longest = s_frame_time.longest_ns;
-    int i;
-
-    if (s_frame_time.last_ns && now > s_frame_time.last_ns
-        && now - s_frame_time.last_ns > longest)
-        longest = now - s_frame_time.last_ns;
-    *longest_ns = longest;
-    for (i = 0; i < 3; i++) {
-        over[i] = s_frame_time.over[i];
-        s_frame_time.over[i] = 0;
-    }
-    s_frame_time.longest_ns = 0;
-}
-
 /* RECOMP_FLIP_PACING: unset or 0 off (flips complete at once and frame
  * counters are bumped on every flip, as before), edge (D3D's rule: a late
  * frame waits for the next vblank), anything else on. Opt-in: it holds the
@@ -5020,7 +4963,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                          ? (s_gpu.flip_write + 1) % s_gpu.flip_modulo
                          : s_gpu.flip_write + 1;
         s_gpu.flips++;
-        frame_time_flip(xbox_HostNowNs());
         frame_trace_flip();
         return;
 
@@ -5416,23 +5358,17 @@ void nv2a_pb_exec_report(void)
     }
     int i, j;
 
-    report_begin();
     {
-        /* Frames per second of host time, from flips between reports. Not
-         * clock(): outside Windows that is the CPU time of every thread. */
+        /* Frames per second of guest time, from flips between reports. */
         static uint32_t last_flips;
-        static uint64_t last_ns;
-        uint64_t now = xbox_HostNowNs();
-        uint64_t longest;
-        uint32_t over[3];
-        nv2a_pb_exec_frame_times(&longest, over);
-        if (last_ns && now > last_ns)
-            fprintf(stderr, "[GPU] %.2f fps (%u flips); longest frame %.0f ms,"
-                    " over 50/100/250 ms: %u/%u/%u%c",
-                    (s_gpu.flips - last_flips) * 1e9 / (double)(now - last_ns),
-                    s_gpu.flips, longest / 1e6, over[0], over[1], over[2], 10);
+        static unsigned long last_ms;
+        unsigned long now = (unsigned long)(clock() * 1000.0 / CLOCKS_PER_SEC);
+        if (last_ms && now > last_ms)
+            fprintf(stderr, "[GPU] %.2f fps (%u flips)%c",
+                    (s_gpu.flips - last_flips) * 1000.0 / (now - last_ms),
+                    s_gpu.flips, 10);
         last_flips = s_gpu.flips;
-        last_ns = now;
+        last_ms = now;
     }
     flip_hold_report();
     fprintf(stderr, "[GPU] surface 0x%08X pitch %u clip %ux%u+%u+%u"
@@ -5447,7 +5383,7 @@ void nv2a_pb_exec_report(void)
     /* One picture per report rather than per clear: a title clears hundreds of
      * times a second and nobody wants that many files. */
     if (!s_flip_dumping)
-        dump_surface_synced();
+        dump_surface_bmp();
 
     /* Drawn and skipped separately: "nothing appeared" and "every batch needed
      * a vertex program we do not run" look identical on screen, and only one
@@ -5468,11 +5404,6 @@ void nv2a_pb_exec_report(void)
     if (s_gpu.batches_ffp)
         fprintf(stderr, "[GPU] fixed-function transform: %u batches\n",
                 s_gpu.batches_ffp);
-    if (s_xf_asked)
-        fprintf(stderr, "[GPU] vertices: %llu transformed, %llu copied from an"
-                        " earlier use in the same batch\n",
-                (unsigned long long)(s_xf_asked - s_xf_reused),
-                (unsigned long long)s_xf_reused);
     fprintf(stderr, "[GPU]   of the rest: %u degenerate/NaN, %u off-surface,"
                     " %u drawn; pixels %llu written, %llu depth-failed;"
                     " x %.0f..%.0f y %.0f..%.0f z %g..%g\n",
@@ -5553,5 +5484,5 @@ void nv2a_pb_exec_report(void)
     }
     for (i = 0; i < s_unhandled_count; i++)       /* the sort moved them */
         s_unhandled_slot[(s_unhandled[i].method & 0x1FFC) / 4] = (uint16_t)(i + 1);
-    report_end();
+    fflush(stderr);
 }

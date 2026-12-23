@@ -20,6 +20,7 @@
 #include "guest_vmem.h"
 #include "kernel_missing.h"
 #include "nv2a_flip_hold.h"
+#include "nv2a_gpu_rest.h"        /* RECOMP_GPU_REST */
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,6 +85,27 @@ static void *g_mirror_views[XBOX_NUM_MIRRORS] = {0};
  * question. */
 static void *g_span_base = NULL;
 static size_t g_span_size = 0;
+/* POSIX, RECOMP_EXT_VMA only: the span holds the whole 4 GB guest window, and
+ * every fixed-address window is carved out of it (layout_map_view,
+ * layout_commit_at). See the span reservation in xbox_MemoryLayoutInit. */
+static int g_span_whole_window = 0;
+
+/* POSIX: hand back the part of our span reservation a fixed-address window is
+ * about to take. Only when the span holds the whole window; the stock span
+ * covers RAM and the mirrors alone, whose loop frees its own slices. Not
+ * atomic: the slice is unmapped, then mapped again with MAP_FIXED_NOREPLACE,
+ * and another thread's mmap could land in between. The window's map then fails
+ * and says so, as it did before the span held it. */
+static void span_release_for(void *addr, size_t size)
+{
+#if !defined(_WIN32)
+    uintptr_t a = (uintptr_t)addr, lo = (uintptr_t)g_span_base;
+    if (g_span_whole_window && a >= lo && a + size <= lo + g_span_size)
+        VirtualFree(addr, size, MEM_RELEASE);
+#else
+    (void)addr; (void)size;
+#endif
+}
 static void *g_tiled_view = NULL;
 
 /* Contiguous / physical memory window (see MemoryLayoutInit).
@@ -153,9 +175,9 @@ static HANDLE g_contig_mapping = NULL;
  * looks for a free 4 GB hole and maps into it without holding it (see
  * win_reserve_guest_window).
  *
- * POSIX hosts do not use any of this. They hold the window with one plain
- * reservation in xbox_MemoryLayoutInit, which works there because mmap can
- * replace part of a mapping. */
+ * POSIX hosts do not use any of this. They keep the base + mirrors span in
+ * xbox_MemoryLayoutInit, which works there because munmap can release part of
+ * a mapping. */
 #if defined(_WIN32)
 #ifndef MEM_REPLACE_PLACEHOLDER
 #define MEM_REPLACE_PLACEHOLDER  0x00004000
@@ -240,20 +262,22 @@ static void win_settle_placeholders(void)
         a = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
     }
 }
+#endif /* _WIN32 */
 
 /* RECOMP_EXT_VMA (guest_vmem): the guest range from the top of the
  * RAM mirrors to GUEST_VMEM_TOP, or 0 when the switch is off or the mirrors
- * already reach past it. */
+ * already reach past it. Only when this is non-zero does the layout below
+ * differ from the stock one. */
 static uint64_t ext_vma_span(uint64_t mirror_top)
 {
     if (!getenv("RECOMP_EXT_VMA") || mirror_top >= GUEST_VMEM_TOP)
         return 0;
     return GUEST_VMEM_TOP - mirror_top;
 }
-#endif /* _WIN32 */
 
-/* Map a view of `mapping` at a fixed host address. Inside the window we hold,
- * the view replaces the placeholder (Windows) or the reservation there. */
+/* Map a view of `mapping` at a fixed host address. On Windows, inside the
+ * reserved window, the view replaces the placeholder there. Elsewhere this is
+ * the MapViewOfFileEx call it always was. */
 static void *layout_map_view(HANDLE mapping, size_t size, void *addr)
 {
 #if defined(_WIN32)
@@ -264,6 +288,7 @@ static void *layout_map_view(HANDLE mapping, size_t size, void *addr)
                                 NULL, 0);
     }
 #endif
+    span_release_for(addr, size);
     return MapViewOfFileEx(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size, addr);
 }
 
@@ -283,6 +308,7 @@ static void *layout_commit_at(void *addr, size_t size)
         return VirtualAlloc(addr, size, MEM_COMMIT, PAGE_READWRITE);
     }
 #endif
+    span_release_for(addr, size);
     return VirtualAlloc(addr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 }
 
@@ -1715,6 +1741,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * its segment and the two are the same; a segment carrying two
          * flips paces only the last. */
         extern int nv2a_pb_exec_flip_poll(void);
+        gpu_rest();
         int flip_held = nv2a_pb_exec_flip_poll();
         nv2a_ack_busy_bits(flip_held);
         for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
@@ -1907,6 +1934,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 static void xbox_Nv2aAckStart(void)
 {
     dsp_ack_init();
+    gpu_rest_init(g_nv2a_memory);
     poke_init();
     g_nv2a_ack_stop = 0;
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
@@ -2855,48 +2883,51 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             g_memory_base = win_reserve_guest_window(g_mapping_handle,
                                                      g_memory_size);
 #else
-        /* Reserve one range, and map the base at its head. Each view replaces
-         * its slice of our own reservation in one step (w32_reserve) rather
-         * than racing for free space.
+        /* Reserve base + mirrors as one range, and map the base at its head.
+         * VirtualFree releases just the slice about to be used, so each view
+         * replaces our own reservation rather than racing for free space.
          *
-         * POSIX only. Win32 cannot map over a plain reservation or release
-         * part of one (VirtualFree MEM_RELEASE with a nonzero size is
-         * ERROR_INVALID_PARAMETER), so the base view never maps, and the whole
-         * span stays reserved. For RAM and the mirrors at a 64 MB map that was
-         * 1.8 GB the OS tends to place at 0x80000000 -- exactly the host range
-         * the contiguous window (guest 0x80000000) needs, which then fails
-         * with error 487 and the first touch of the kernel page faults. Larger
-         * map sizes push the span above 4 GB, which is why Half-Life 2
-         * (768 MB) never saw it. Doing this on Windows needs placeholder
-         * reservations (VirtualAlloc2), which is what RECOMP_WIN_PLACEHOLDER
-         * above does.
-         *
-         * The range is the whole 4 GB guest window, as RECOMP_WIN_PLACEHOLDER
-         * holds it on Windows. Linux places mappings top-down, so the host
-         * range just above a smaller span is often taken: with a window open,
-         * 4 boots in 15 lost the contiguous window (guest 0x80000000) to a
-         * neighbour, and the first pinned allocation would have faulted. It
-         * takes no memory, and a wild guest access between the windows still
-         * faults. */
-        g_span_size = (size_t)1 << 32;
-        g_span_base = w32_reserve(g_span_size);
-        if (!g_span_base) {
-            /* A host that limits address space: RAM and the mirrors alone.
-             * Stop below the contiguous window: at 128 MB the span would
-             * otherwise run to 0xE8000000 and hold 0x80000000 against it. */
-            g_span_size = g_memory_size * (size_t)(1 + XBOX_NUM_MIRRORS);
-            if (g_span_size > XBOX_CONTIG_BASE)
-                g_span_size = XBOX_CONTIG_BASE;
-            g_span_base = w32_reserve(g_span_size);
+         * POSIX only. Win32 VirtualFree cannot release part of a reservation:
+         * MEM_RELEASE with a nonzero size is ERROR_INVALID_PARAMETER, so both
+         * frees below fail, the base view never maps, and the whole span stays
+         * reserved. At a 64 MB map that is 1.8 GB the OS tends to place at
+         * 0x80000000 -- exactly the host range the contiguous window (guest
+         * 0x80000000) needs, which then fails with error 487 and the first
+         * touch of the kernel page faults. Larger map sizes push the span
+         * above 4 GB, which is why Half-Life 2 (768 MB) never saw it. Doing
+         * this on Windows needs placeholder reservations (VirtualAlloc2),
+         * which is what RECOMP_WIN_PLACEHOLDER above does. */
+        g_span_size = g_memory_size * (size_t)(1 + XBOX_NUM_MIRRORS);
+        /* Stop below the contiguous window: at 128 MB the span would
+         * otherwise run to 0xE8000000 and hold 0x80000000 against it. */
+        if (g_span_size > XBOX_CONTIG_BASE)
+            g_span_size = XBOX_CONTIG_BASE;
+        /* RECOMP_EXT_VMA: hold the whole 4 GB guest window, as Windows does
+         * with its placeholder. Linux places mappings top-down, so the host
+         * range just above a fresh span is usually already taken: guest_vmem's
+         * fixed reservation there failed (ENOMEM), and a span grown only to
+         * GUEST_VMEM_TOP pushed the contiguous window onto the neighbour
+         * instead. Each fixed window is carved out of the span as it is
+         * mapped, and guest_vmem's range is handed over just before
+         * guest_vmem_init. Off by default; the stock span is unchanged. */
+        if (ext_vma_span(g_span_size)) {
+            g_span_size = (size_t)1 << 32;
+            g_span_whole_window = 1;
         }
+        g_span_base = VirtualAlloc(NULL, g_span_size, MEM_RESERVE, PAGE_NOACCESS);
         if (g_span_base) {
-            g_memory_base = layout_map_view(g_mapping_handle, g_memory_size,
-                                            g_span_base);
+            VirtualFree(g_span_base, g_memory_size, MEM_RELEASE);
+            g_memory_base = MapViewOfFileEx(g_mapping_handle,
+                                            FILE_MAP_ALL_ACCESS, 0, 0,
+                                            g_memory_size, g_span_base);
             if (!g_memory_base) {
                 VirtualFree(g_span_base, g_span_size, MEM_RELEASE);
                 g_span_base = NULL;
                 g_span_size = 0;
+                g_span_whole_window = 0;
             }
+        } else {
+            g_span_whole_window = 0;
         }
 #endif
 
@@ -3724,6 +3755,14 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                         m + 1, (unsigned)XBOX_NV2A_BASE);
                 continue;
             }
+            /* Inside the reservation this hands back the slice we are about
+             * to use; outside it (no reservation) this is a no-op on an
+             * address we never held. When the span holds the whole window
+             * (RECOMP_EXT_VMA), layout_map_view releases the slice itself:
+             * freeing it here too would unmap it twice, and the second
+             * munmap could take out another thread's mapping in the gap. */
+            if (g_span_base && !g_span_whole_window)
+                VirtualFree((LPVOID)mirror_base, g_memory_size, MEM_RELEASE);
             g_mirror_views[m] = layout_map_view(g_mapping_handle,
                                                 g_memory_size,
                                                 (LPVOID)mirror_base);
@@ -3744,23 +3783,26 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      * mirrors, while a fixed host address is still likely to be free. */
     {
         uint64_t mirror_top = (uint64_t)g_memory_size * (1u + XBOX_NUM_MIRRORS);
-#if defined(_WIN32)
         uint64_t ext = ext_vma_span(mirror_top);
 
         /* guest_vmem reserves its range itself, with a plain fixed-address
          * reservation, and only where the host reports it free. Our own hold
-         * on that range has to go first: the 4 GB placeholder window covers
-         * it. (On POSIX the span above does, and there such a reservation
-         * takes its slice of it: w32_reserve.) Nothing happens here with the
-         * switch off. */
+         * on that range has to go first: on Windows the 4 GB placeholder
+         * window covers it, on POSIX the span above. Nothing happens here
+         * with the switch off. */
         if (ext) {
             uintptr_t host = (uintptr_t)(mirror_top + (uint64_t)g_memory_offset);
+#if defined(_WIN32)
             if (win_in_window(host, (size_t)ext)) {
                 win_split_placeholder(host, (size_t)ext);
                 VirtualFree((LPVOID)host, 0, MEM_RELEASE);
             }
-        }
+#else
+            if (g_span_base && host >= (uintptr_t)g_span_base
+                    && host + ext <= (uintptr_t)g_span_base + g_span_size)
+                VirtualFree((LPVOID)host, (SIZE_T)ext, MEM_RELEASE);
 #endif
+        }
         guest_vmem_init(g_memory_offset, g_memory_size, mirror_top);
     }
 
@@ -3934,10 +3976,12 @@ void xbox_MemoryLayoutShutdown(void)
         VirtualFree(g_contig_memory, 0, MEM_RELEASE);
         g_contig_memory = NULL;
     }
+#if defined(_WIN32)
     if (g_contig_mapping) {
         CloseHandle(g_contig_mapping);
         g_contig_mapping = NULL;
     }
+#endif
     if (g_mcpx_memory) {
         VirtualFree(g_mcpx_memory, 0, MEM_RELEASE);
         g_mcpx_memory = NULL;
@@ -3955,12 +3999,13 @@ void xbox_MemoryLayoutShutdown(void)
 
     guest_vmem_shutdown();
 
-    /* The reservation itself. A view released above turned back into it, so
-     * this takes nothing but our own range. */
+    /* Whatever is left of the base+mirrors reservation. The views carved out
+     * of it are already unmapped above; this releases the range itself. */
     if (g_span_base) {
         VirtualFree(g_span_base, g_span_size, MEM_RELEASE);
         g_span_base = NULL;
         g_span_size = 0;
+        g_span_whole_window = 0;
     }
 #if defined(_WIN32)
     /* The rest of the Windows guest window: the leftover placeholders and
@@ -4101,6 +4146,21 @@ static int heap_insert_free(int at, uint32_t addr, uint32_t size)
                          g_heap_blocks[j].addr < addr; j++)
         g_heap_blocks[j].addr = addr;
     return 1;
+}
+
+/* Free block `at` has joined its neighbour: take its slot out of the table.
+ * Without RECOMP_HEAP_RECLAIM the slot stays, empty, because it decides which
+ * later frees merge and so which addresses a title gets. It keeps its address
+ * then: heap_block_at binary-searches the table by address. */
+static void heap_drop_slot(int at)
+{
+    if (!xbox_HeapReclaimEnabled()) {
+        g_heap_blocks[at].size = 0;
+        return;
+    }
+    g_heap_block_count--;
+    memmove(&g_heap_blocks[at], &g_heap_blocks[at + 1],
+            (size_t)(g_heap_block_count - at) * sizeof g_heap_blocks[0]);
 }
 
 /* Take exactly `size` bytes, aligned, out of free block `i`; what is left in
@@ -4973,15 +5033,9 @@ uint32_t xbox_HeapBlockSize(uint32_t xbox_va)
     if (!xbox_va)
         return 0;
     AcquireSRWLockShared(&g_heap_lock);
-    for (i = 0; i < g_heap_block_count; i++) {
-        if (g_heap_blocks[i].free)
-            continue;
-        if (xbox_va >= g_heap_blocks[i].addr &&
-            xbox_va <  g_heap_blocks[i].addr + g_heap_blocks[i].size) {
-            r = g_heap_blocks[i].size - (xbox_va - g_heap_blocks[i].addr);
-            break;
-        }
-    }
+    i = heap_block_at(xbox_va);
+    if (i >= 0 && !g_heap_blocks[i].free)
+        r = g_heap_blocks[i].size - (xbox_va - g_heap_blocks[i].addr);
     ReleaseSRWLockShared(&g_heap_lock);
     return r;
 }
@@ -5000,10 +5054,8 @@ void xbox_HeapFree(uint32_t xbox_va)
                 frees, xbox_va, g_heap_block_count);
         fflush(stderr);
     }
-    for (int i = 0; i < g_heap_block_count; i++) {
-        if (g_heap_blocks[i].addr != xbox_va || g_heap_blocks[i].free) {
-            continue;
-        }
+    int i = heap_block_at(xbox_va);
+    if (i >= 0 && g_heap_blocks[i].addr == xbox_va && !g_heap_blocks[i].free) {
         g_heap_blocks[i].free = 1; g_heap_blocks[i].named = 0;
         if (++matched % 512 == 0) {
             fprintf(stderr, "  [HEAP] frees=%d matched=%d blocks=%d\n",
@@ -5014,27 +5066,21 @@ void xbox_HeapFree(uint32_t xbox_va)
         /* Coalesce with neighbours. Blocks are recorded in bump order, so
          * index order is address order and adjacency is a simple end==start
          * test. Keeps large contiguous requests satisfiable after a lot of
-         * small churn. Under RECOMP_HEAP_RECLAIM the neighbour search steps
-         * over the empty slots (size 0) earlier merges leave behind; without
-         * that, one merge stops every later one dead.
-         *
-         * An emptied slot keeps its address: heap_block_at binary-searches
-         * the table by address. */
+         * small churn. RECOMP_HEAP_RECLAIM takes a merged block's slot out of
+         * the table (heap_drop_slot). Left behind empty, one merge stops every
+         * later one dead, and the table fills up over a long session: from
+         * then on nothing that is allocated can be freed. */
         {
             int n = i + 1, p = i - 1, m = i;
-            if (xbox_HeapReclaimEnabled()) {
-                while (n < g_heap_block_count && g_heap_blocks[n].size == 0) n++;
-                while (p >= 0 && g_heap_blocks[p].size == 0) p--;
-            }
             if (n < g_heap_block_count && g_heap_blocks[n].free &&
                 g_heap_blocks[i].addr + g_heap_blocks[i].size == g_heap_blocks[n].addr) {
                 g_heap_blocks[i].size += g_heap_blocks[n].size;
-                g_heap_blocks[n].size = 0;
+                heap_drop_slot(n);
             }
             if (p >= 0 && g_heap_blocks[p].free &&
                 g_heap_blocks[p].addr + g_heap_blocks[p].size == g_heap_blocks[i].addr) {
                 g_heap_blocks[p].size += g_heap_blocks[i].size;
-                g_heap_blocks[i].size = 0;
+                heap_drop_slot(i);
                 m = p;
             }
             /* After the merge, so a page this block shared with a neighbour
