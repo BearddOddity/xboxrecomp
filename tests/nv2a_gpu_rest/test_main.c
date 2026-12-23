@@ -126,6 +126,7 @@ static int until_closed(void)
 
 static void steps(void)
 {
+    volatile char *cell;    /* or the compiler moves the store past the check */
     DWORD old;
     uint64_t t;
     size_t i;
@@ -178,8 +179,9 @@ static void steps(void)
     gpu_rest();
     until_closed();
     VirtualProtect(s_foreign, 0x10000, PAGE_NOACCESS, &old);
-    s_foreign[0x1234] = 1;
-    check(s_foreign_faults == 1 && s_foreign[0x1234] == 1 && !s_rest.rung,
+    cell = s_foreign + 0x1234;
+    *cell = 1;
+    check(s_foreign_faults == 1 && *cell == 1 && !s_rest.rung,
           "a fault elsewhere goes to the title's handler");
 
     *reg(DMA_PUT) = 0x2000;

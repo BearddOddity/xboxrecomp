@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel, ubuntu-24.04-arm, windows-2025]
+        os: [macos-15, macos-15-intel, ubuntu-24.04-arm]   # Windows and the rest of arm64 passed at a63f20b5
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -21,7 +21,7 @@ jobs:
     env:
       RECOMP_MUTE: 1
       HOMEBREW_NO_AUTO_UPDATE: 1
-      NEW: 60380ddb7f9aac076e4d6c3cf7f646222abeca88
+      NEW: 6059407111a6b3a3b68ba4adde6236527f26a571
       OLD: e71693bb389e604cefd2f39dc35cc18b1a8ff5c2
     steps:
       - uses: actions/checkout@v4
@@ -73,12 +73,13 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then x=(-A x64); skip="$skip|input_keyboard_sdl|.*_posix|input_sdl_hotplug|kernel_fd_limit"; else x=(-DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF); fi
           [ "$RUNNER_OS" = macOS ] && x+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
           only=; k=(-- -k); [ "$RUNNER_OS" = Windows ] && { only="fb_present|nv2a_raster_span|nv2a_vsh"; k=(); }   # Windows ran all of them before
+          [ "$RUNNER_OS" = Linux ] && only="nv2a_gpu_rest"
           run() { # run BUILD LABEL: ctest, then the failed ones again up to 5 times
             ctest --test-dir ../b-$1 -C Release -j 3 --timeout 90 --output-on-failure > ../$2.test.log 2>&1 || true
             echo "== $2: first run"; sed -n '/tests passed/,$p' ../$2.test.log
             ctest --test-dir ../b-$1 -C Release --rerun-failed --repeat until-pass:5 --timeout 90 --output-on-failure > ../$2.again.log 2>&1 || true
             echo "== $2: the failed ones again, up to 5 times"; sed -n '/tests passed/,$p' ../$2.again.log | tee ../$2.sum
-            sed -n 's/^[[:space:]]*[0-9]* - \(.*\)/\1/p' ../$2.sum | tr -d '\r' | sort > ../$2.bad
+            sed -n 's/^[[:space:]]*[0-9]* - \([^ ]*\) .*/\1/p' ../$2.sum | tr -d '\r' | sort > ../$2.bad
           }
           for n in old new; do
             cmake -S ci/super -B ../b-$n "${x[@]}" "-DSRC=$(P ../$n)" "-DSKIP=$skip" "-DONLY=$only" > ../$n.cfg.log 2>&1 || { tail -30 ../$n.cfg.log; exit 1; }
