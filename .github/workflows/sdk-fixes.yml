@@ -1,0 +1,85 @@
+# All SDK gap fixes together on real Windows (MSVC), a Mac and arm64 Linux: every
+# C test on upstream main and on the fixes, the Python tests, and the lifter's
+# conformance run with MSVC. Only on this work branch; not part of any pull request.
+name: SDK fixes together
+on:
+  push:
+    branches: [claude/project-thread-ode86u]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RECOMP_MUTE: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      PYTHONDONTWRITEBYTECODE: 1
+      OLD: e71693bb389e604cefd2f39dc35cc18b1a8ff5c2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The machine
+        run: |
+          uname -a; cmake --version | head -1; git worktree add -q --detach ../old $OLD
+          python -m pip install -q capstone pytest pytest-xdist numpy 2>&1 | tail -2
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q > /dev/null
+            sudo apt-get install -y -q libssl-dev libsdl2-dev libepoxy-dev libegl1 libgl1-mesa-dri | tail -1
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            sysctl -n machdep.cpu.brand_string
+            brew install -q libepoxy pkgconf 2>&1 | tail -3
+            git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
+            cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+            echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2" >> "$GITHUB_ENV"
+          fi
+      - name: Every C test
+        if: always()
+        run: |
+          P() { (cd "$1" && { pwd -W 2> /dev/null || pwd; }); }
+          skip="cmake_d3d8_consumer|d3d8_smoke|new_game_template|input_xinput_imports"
+          if [ "$RUNNER_OS" = Windows ]; then
+            x=(-A x64); k=(); skip="$skip|input_keyboard_sdl|.*_posix|input_sdl_hotplug|kernel_fd_limit"
+          else
+            x=(-DCMAKE_BUILD_TYPE=Release); k=(-- -k); skip="$skip|kernel_cs_wakeup"
+          fi
+          [ "$RUNNER_OS" = macOS ] && x+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
+          run() { # run BUILD: ctest, then the failed ones again up to 5 times
+            ctest --test-dir ../b-$1 -C Release -j 3 --timeout 90 --output-on-failure > ../$1.test.log 2>&1 || true
+            echo "== $1: first run"; sed -n '/tests passed/,$p' ../$1.test.log
+            ctest --test-dir ../b-$1 -C Release --rerun-failed --repeat until-pass:5 --timeout 90 --output-on-failure > ../$1.again.log 2>&1 || true
+            echo "== $1: the failed ones again, up to 5 times"; sed -n '/tests passed/,$p' ../$1.again.log | tee ../$1.sum
+            sed -n 's/^[[:space:]]*[0-9]* - \([^ ]*\) .*/\1/p' ../$1.sum | tr -d '\r' | sort > ../$1.bad
+          }
+          for n in old new; do
+            [ $n = old ] && src=../old || src=.
+            cmake -S ci/super -B ../b-$n "${x[@]}" "-DSRC=$(P $src)" "-DSKIP=$skip" > ../$n.cfg.log 2>&1 || { tail -30 ../$n.cfg.log; exit 1; }
+            [ $n = old ] && grep -h "compiler identification" ../$n.cfg.log
+            cmake --build ../b-$n --config Release -j 4 "${k[@]}" > ../$n.build.log 2>&1 || grep -E "error|Undefined|ld: " ../$n.build.log | sort -u | head -40
+            grep -iE "warning" ../$n.build.log | sed -E 's/\([0-9,]+\)|:[0-9]+:[0-9]+//; s/ \[[^]]*vcxproj\]//' | sort | uniq -c | sort > ../$n.warn
+            echo "== $n: $(wc -l < ../$n.warn) different warnings"
+            run $n
+          done
+          echo "== warnings that main does not have"
+          comm -13 <(sed -E 's/^ *[0-9]+ //; s#.*(src|tests)[/\\]#\1/#' ../old.warn | sort -u) <(sed -E 's/^ *[0-9]+ //; s#.*(src|tests)[/\\]#\1/#' ../new.warn | sort -u) | head -40
+          echo "== failing here and not on main"; comm -13 ../old.bad ../new.bad | tee ../worse
+          while read -r t; do grep -A60 -F "$t" ../new.again.log | tail -80; done < ../worse
+          [ ! -s ../worse ]
+      - name: Python tests
+        if: always()
+        run: python -m pytest -q -p no:cacheprovider -n 4 tools 2>&1 | tail -30; exit ${PIPESTATUS[0]}
+      - name: Conformance with MSVC
+        if: always() && runner.os == 'Windows'
+        run: python -m tools.conformance 2>&1 | tail -40; exit ${PIPESTATUS[0]}
