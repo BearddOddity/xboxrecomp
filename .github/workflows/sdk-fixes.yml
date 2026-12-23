@@ -5,6 +5,7 @@ name: SDK fixes together
 on:
   push:
     branches: [claude/project-thread-ode86u]
+    paths-ignore: ['.github/workflows/mac-timing.yml']
 permissions:
   contents: read
 jobs:
