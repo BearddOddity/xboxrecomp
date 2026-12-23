@@ -25,6 +25,7 @@
  * <prefix>NNN.bmp, so the result can be looked at without a display.
  */
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -50,6 +51,67 @@
 #else
 #define NV_TLS __thread
 #endif
+
+/* stderr has no buffer, so the C runtime can split a line into many small
+ * writes, and the thread that executes the pushbuffer waits for each. Format
+ * first and write once: a line at a time, or everything from report_begin to
+ * report_end together. fprintf and fputc below this point come here. */
+static char s_report[32768];
+static size_t s_report_len;
+static XBOX_THREAD_LOCAL int t_in_report;
+
+static void report_write(void)
+{
+    fwrite(s_report, 1, s_report_len, stderr);
+    s_report_len = 0;
+}
+
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
+static int log_printf(FILE *f, const char *fmt, ...)
+{
+    char line[1024];
+    int in_report = t_in_report && f == stderr;
+    char *to = in_report ? s_report + s_report_len : line;
+    size_t room = in_report ? sizeof s_report - s_report_len : sizeof line;
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vsnprintf(to, room, fmt, ap);
+    va_end(ap);
+    if (n >= 0 && (size_t)n < room) {
+        if (in_report)
+            s_report_len += (size_t)n;
+        else
+            fwrite(line, 1, (size_t)n, f);
+        return n;
+    }
+    /* No room: what is there goes out first, then this text the slow way. */
+    if (in_report)
+        report_write();
+    va_start(ap, fmt);
+    n = vfprintf(f, fmt, ap);
+    va_end(ap);
+    return n;
+}
+#undef fprintf
+#undef fputc
+#define fprintf log_printf
+#define fputc(c, f) log_printf(f, "%c", c)
+
+static void report_begin(void)
+{
+    t_in_report = 1;
+}
+
+static void report_end(void)
+{
+    t_in_report = 0;
+    report_write();
+    fflush(stderr);
+}
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
@@ -5355,6 +5417,7 @@ void nv2a_pb_exec_report(void)
     }
     int i, j;
 
+    report_begin();
     {
         /* Frames per second of host time, from flips between reports. Not
          * clock(): outside Windows that is the CPU time of every thread. */
@@ -5491,5 +5554,5 @@ void nv2a_pb_exec_report(void)
     }
     for (i = 0; i < s_unhandled_count; i++)       /* the sort moved them */
         s_unhandled_slot[(s_unhandled[i].method & 0x1FFC) / 4] = (uint16_t)(i + 1);
-    fflush(stderr);
+    report_end();
 }
