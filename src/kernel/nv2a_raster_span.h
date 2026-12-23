@@ -13,11 +13,12 @@
  * into a short list of operations once per change (span_decode).
  *
  * The picture stays the same. Every step does xf_rows' arithmetic in xf_rows'
- * order, so on x86-64 a pixel comes out the same to the last bit, which
+ * order, so a pixel comes out the same to the last bit, which
  * tests/nv2a_raster_span checks. (Only a vertex whose numbers are infinite or
  * not numbers at all may differ: what is multiplied by zero is left out here.)
- * Other processors' compilers may fuse a multiply and an add, and not the same
- * ones in both, which can move a colour by one step of 255.
+ * On arm64 that takes -ffp-contract=off, which src/kernel/CMakeLists.txt gives
+ * nv2a_pb_exec.c: a multiply and an add that the compiler fuses round once, and
+ * it would not fuse the same ones in both.
  *
  * span_rows() returns 0 for a triangle whose state it does not know, before it
  * has drawn any of it, and xf_rows draws that one as ever: the stencil test,

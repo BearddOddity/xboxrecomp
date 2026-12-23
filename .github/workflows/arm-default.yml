@@ -1,0 +1,28 @@
+# What the rounding option of two files costs an arm64 build that leaves the new
+# switches off. Only on this work branch; not part of any pull request.
+name: arm64 without the switches
+on:
+  push:
+    branches: [claude/project-thread-1o2gsm]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      NEW: 8867b5bdbceab7b5bbfea41c9203bc08526d61d9
+      OLD: e71693bb389e604cefd2f39dc35cc18b1a8ff5c2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Measure
+        run: |
+          sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1; lscpu | grep "Model name"
+          git worktree add -q --detach ../old $OLD; git worktree add -q --detach ../new $NEW
+          cmake -S ci -B ../cb -DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF "-DOLD=$PWD/../old" "-DNEW=$PWD/../new" > ../cb.log 2>&1 || { tail -30 ../cb.log; exit 1; }
+          cmake --build ../cb -j 4 --target rb_old rb_new vx_old vx_new > ../cb.log 2>&1 || { tail -30 ../cb.log; exit 1; }
+          for n in 1 2 3 4; do
+            for t in old new; do echo "== $t"; ../cb/rb_$t 2> /dev/null; RECOMP_TEX_ANISO=8 ../cb/rb_$t 2> /dev/null | tail -2; ../cb/vx_$t 2> /dev/null | grep "one by one"; done
+          done
