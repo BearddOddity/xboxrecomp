@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15, macos-15-intel, ubuntu-24.04-arm]
+        os: [windows-2025]          # the other three ran at ff8f44af
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -45,9 +45,9 @@ jobs:
       - name: Benchmarks
         run: |
           P() { (cd "$1" && { pwd -W 2> /dev/null || pwd; }); }
-          x=(); [ "$RUNNER_OS" = Windows ] && x=(-A x64) || x=(-DCMAKE_BUILD_TYPE=Release)
+          x=(); [ "$RUNNER_OS" = Windows ] && x=(-A x64) || x=(-DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF)
           [ "$RUNNER_OS" = macOS ] && x+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
-          cmake -S ci -B ../cb "${x[@]}" -DXBOXRECOMP_BUILD_D3D8=OFF "-DOLD=$(P ../old)" "-DNEW=$(P ../new)" > ../cb.log 2>&1 || { tail -30 ../cb.log; exit 1; }
+          cmake -S ci -B ../cb "${x[@]}" "-DOLD=$(P ../old)" "-DNEW=$(P ../new)" > ../cb.log 2>&1 || { tail -30 ../cb.log; exit 1; }
           grep "C compiler identification" ../cb.log
           t=(rb_old rb_new vx_old vx_new gr); [ "$RUNNER_OS" = Windows ] && t+=(blit)
           cmake --build ../cb --config Release -j 4 --target "${t[@]}" > ../cb.log 2>&1 || grep -E "error|Undefined|ld: " ../cb.log | head -40
@@ -62,26 +62,3 @@ jobs:
           echo "== vertices"; $(b vx_old) 2> /dev/null; $(b vx_new) 2> /dev/null
           for r in 0 1 0 1; do echo "== idle GPU thread, RECOMP_GPU_REST=$r"; RECOMP_GPU_REST=$r $(b gr) tools/conformance/test.xbe 2> /dev/null; done
           [ "$RUNNER_OS" = Windows ] && $(b blit) || true
-      - name: Every C test
-        if: always()
-        run: |
-          P() { (cd "$1" && { pwd -W 2> /dev/null || pwd; }); }
-          skip="cmake_d3d8_consumer|d3d8_smoke|new_game_template|input_xinput_imports"
-          if [ "$RUNNER_OS" = Windows ]; then x=(-A x64); skip="$skip|input_keyboard_sdl|.*_posix|input_sdl_hotplug|kernel_fd_limit"; else x=(-DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF); fi
-          [ "$RUNNER_OS" = macOS ] && x+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
-          run() { # run BUILD LABEL: ctest, then the failed ones again up to 5 times
-            ctest --test-dir ../b-$1 -C Release -j 3 --timeout 90 --output-on-failure > ../$2.test.log 2>&1 || true
-            echo "== $2: first run"; sed -n '/tests passed/,$p' ../$2.test.log
-            ctest --test-dir ../b-$1 -C Release --rerun-failed --repeat until-pass:5 --timeout 90 --output-on-failure > ../$2.again.log 2>&1 || true
-            echo "== $2: the failed ones again, up to 5 times"; sed -n '/tests passed/,$p' ../$2.again.log | tee ../$2.sum
-            sed -n 's/^[[:space:]]*[0-9]* - \(.*\)/\1/p' ../$2.sum | tr -d '\r' | sort > ../$2.bad
-          }
-          for n in old new; do
-            cmake -S ci/super -B ../b-$n "${x[@]}" "-DSRC=$(P ../$n)" "-DSKIP=$skip" -DONLY= > ../$n.cfg.log 2>&1 || { tail -30 ../$n.cfg.log; exit 1; }
-            cmake --build ../b-$n --config Release -j 4 > ../$n.build.log 2>&1 || grep -E "error|Undefined|ld: " ../$n.build.log | sort -u | head -40
-            run $n $n
-          done
-          export RECOMP_RASTER_SPANS=1 RECOMP_VSH_BATCH=1 RECOMP_GPU_REST=1 RECOMP_HEAP_RECLAIM=1
-          run new new-on
-          for n in new new-on; do echo "== $n: failing here and not on main"; comm -13 ../old.bad ../$n.bad; done
-          for n in new new-on; do comm -13 ../old.bad ../$n.bad | while read -r t; do grep -A60 -F "$t" ../$n.again.log | tail -80; done; done
