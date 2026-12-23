@@ -145,6 +145,12 @@ int main(int argc, char **argv)
     printf("host page size %ld, %d mirrors expected\n\n",
            host_page, XBOX_NUM_MIRRORS);
 
+    /* What a library, a thread's stack or an open window leaves behind. Linux
+     * puts the next mapping right below it, so a reservation that stops short
+     * of a fixed window finds this in that window's place. The aperture checks
+     * after the second init are what notice. */
+    mmap(NULL, (size_t)1 << 30, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
     /* 1. The model must come up at all. */
     BOOL ok = xbox_MemoryLayoutInit(xbe, n);
     check(ok, "xbox_MemoryLayoutInit succeeds",
@@ -205,6 +211,20 @@ int main(int argc, char **argv)
         }
     } else {
         check(0, "mapped region covers the 0x70000 probe", "region too small");
+    }
+
+    /* The whole 4 GB guest window is ours, also where nothing is mapped, and
+     * a read there still faults: a wild guest pointer has to be heard. */
+    {
+        unsigned char *gap = p + 0xC0000000u, got = 0;
+        void *taken = mmap(gap, (size_t)host_page, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        check(taken != (void *)gap, "nobody else is given a guest address",
+              "guest 0xC0000000 was free for any mmap in the process");
+        if (taken != MAP_FAILED)
+            munmap(taken, (size_t)host_page);
+        check(!read_byte_in_child(gap, &got), "an unmapped guest address faults",
+              "guest 0xC0000000 reads as if the console had memory there");
     }
 
     /* 4. Teardown has to give the addresses back, or nothing can re-init. */
