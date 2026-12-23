@@ -101,11 +101,10 @@ level.
 
 The title waits on the poll thread: D3D spins on `DMA_GET`, which moves as the
 walk goes. stderr has no buffer, so every line the executor prints is a write
-the title waits for. In a log opened with `2> file` a write takes about
+the title waits for. In a log opened with `2> file` a write takes less than
 0.01 ms. PowerShell's `Start-Process -RedirectStandardError` opens the file
-write-through. There it takes 0.1 ms, and a millisecond or more while a game
-keeps the PC busy: the 90 lines of a periodic report held one title for a
-quarter of a second.
+write-through. There it takes 0.05 ms, and 0.3 to 0.7 ms while other programs
+keep the PC busy: 30 ms and more for the 90 lines of a periodic report.
 
 So the report is collected and goes out in one write, and the `[GPU] draw #N`
 line every 200 batches needs `RECOMP_PB_EXEC_VERBOSE`; the report has the same

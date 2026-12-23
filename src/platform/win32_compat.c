@@ -1540,6 +1540,7 @@ static void *mach_map_fixed(void *address, size_t size, int prot)
  * munmap cannot be called at all. */
 void view_register(void *addr, size_t len);
 size_t view_take(const void *addr);
+static BOOL view_unmap(void *addr);
 
 LPVOID VirtualAlloc(LPVOID address, SIZE_T size, DWORD allocationType, DWORD protect)
 {
@@ -1594,9 +1595,8 @@ BOOL VirtualFree(LPVOID address, SIZE_T size, DWORD freeType)
          * TRUE without unmapping -- as this used to -- made every release a
          * silent no-op: the caller believed the address was free, the next
          * allocation there failed, and nothing connected the two. */
-        size_t len = view_take(address);
-        if (size == 0) size = len;
-        if (size == 0) return FALSE;
+        if (size == 0) return view_unmap(address);
+        view_take(address);
         return munmap(address, size) == 0;
     }
     if (freeType & MEM_DECOMMIT)
@@ -1961,18 +1961,21 @@ int WideCharToMultiByte(UINT cp, DWORD flags, LPCWSTR wide, int wideCount,
 /* ===================================================================== */
 
 /* Registry of active views: UnmapViewOfFile takes no length, so we must
- * recover the mapping length here for munmap. */
-typedef struct { void *addr; size_t len; } w32_view;
+ * recover the mapping length here for munmap. `over`: lies over a reservation,
+ * see w32_map_over. */
+typedef struct { void *addr; size_t len; int over; } w32_view;
 static w32_view        s_views[512];
 static pthread_mutex_t s_views_lock = PTHREAD_MUTEX_INITIALIZER;
 
-void view_register(void *addr, size_t len)
+static void view_add(void *addr, size_t len, int over)
 {
     pthread_mutex_lock(&s_views_lock);
     for (int i = 0; i < 512; i++)
-        if (!s_views[i].addr) { s_views[i].addr = addr; s_views[i].len = len; break; }
+        if (!s_views[i].addr) { s_views[i] = (w32_view){ addr, len, over }; break; }
     pthread_mutex_unlock(&s_views_lock);
 }
+
+void view_register(void *addr, size_t len) { view_add(addr, len, 0); }
 
 /* Non-destructive counterpart to view_take, and interior-aware: VirtualQuery
  * is asked about addresses *within* a region at least as often as about its
@@ -2022,6 +2025,22 @@ size_t view_take(const void *addr)
         if (s_views[i].addr == addr) { len = s_views[i].len; s_views[i].addr = NULL; break; }
     pthread_mutex_unlock(&s_views_lock);
     return len;
+}
+
+/* Unmap the view that starts at addr, FALSE when there is none. */
+static BOOL view_unmap(void *addr)
+{
+    w32_view v = {0};
+
+    pthread_mutex_lock(&s_views_lock);
+    for (int i = 0; i < 512; i++)
+        if (s_views[i].addr == addr) { v = s_views[i]; s_views[i].addr = NULL; break; }
+    pthread_mutex_unlock(&s_views_lock);
+    if (!addr || !v.len) return FALSE;
+    if (v.over)            /* reservation again, in one step: w32_map_over */
+        return mmap(addr, v.len, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS,
+                    -1, 0) == addr;
+    return munmap(addr, v.len) == 0;
 }
 
 /* An unnamed file descriptor that ftruncate and mmap both accept. Linux has
@@ -2128,6 +2147,27 @@ LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow
     return p;
 }
 
+/* A read-write view of `mapping`, or zeroed memory when it is NULL, over part
+ * of a reservation the caller holds. One mmap replaces the reservation there,
+ * and one puts it back when the view is released. munmap would leave a hole
+ * instead. Another thread's mmap can land in it, and then the caller misses a
+ * view, or releases that thread's memory with the reservation. Only for the
+ * caller's own range: MAP_FIXED replaces anything. */
+LPVOID w32_map_over(HANDLE mapping, LPVOID address, SIZE_T size)
+{
+    w32_object *o = mapping ? obj_from_handle(mapping) : NULL;
+    void *p;
+
+    if (mapping && (!o || o->kind != K_FILEMAP)) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    p = mmap(address, size, PROT_READ | PROT_WRITE,
+             MAP_FIXED | (o ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS),
+             o ? o->fd : -1, 0);
+    if (p == MAP_FAILED) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    view_take(p);              /* the reservation's entry, when it starts here */
+    view_add(p, size, 1);
+    return p;
+}
+
 LPVOID MapViewOfFile(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow, SIZE_T count)
 {
     return MapViewOfFileEx(mapping, access, offHigh, offLow, count, NULL);
@@ -2135,9 +2175,7 @@ LPVOID MapViewOfFile(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow, 
 
 BOOL UnmapViewOfFile(LPCVOID baseAddr)
 {
-    size_t len = view_take(baseAddr);
-    if (len == 0) return FALSE;
-    return munmap((void *)baseAddr, len) == 0;
+    return view_unmap((void *)baseAddr);
 }
 
 /* ===================================================================== */

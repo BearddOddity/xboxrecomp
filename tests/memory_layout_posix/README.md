@@ -33,8 +33,8 @@ MSVC generator and fails under Ninja or Unix Makefiles.
 
 The model maps 64 MB at a base address and then 28 mirror views of the same
 pages at 64 MB intervals, because the console's 26-bit address bus wraps: guest
-`0x04070000` has to read what `0x00070000` holds. Six properties, each naming a
-distinct way that went wrong on arm64 macOS or, for the last one, on Linux:
+`0x04070000` has to read what `0x00070000` holds. Seven properties, each naming
+a distinct way that went wrong on arm64 macOS or, for the last two, on Linux:
 
 1. **`xbox_MemoryLayoutInit` succeeds.** Every entry in `try_bases[]` sits below
    4 GB, which on Apple Silicon is inside `__PAGEZERO` and unmappable, and the
@@ -62,6 +62,13 @@ distinct way that went wrong on arm64 macOS or, for the last one, on Linux:
    the layout came up without its contiguous window: 4 of 15 boots with a window
    open. The test maps 1 GB first, which makes it happen every time. Held but
    readable would hide wild pointers, so a read in a gap has to fault.
+7. **Another thread can map memory meanwhile.** The reservation used to be
+   opened window by window, at init and again at shutdown. Another thread's
+   `mmap` could land in such a hole: then a window was missing, or shutdown
+   unmapped that thread's memory. About one run in a thousand of this test
+   crashed that way, because the memory was a malloc arena. The test now does
+   200 inits and shutdowns next to a thread that asks for the first mirror's
+   address, which caught it in every run.
 
 Deliberately not asserted: the tiled aperture at `0xF0000000`. That is a
 specific architectural alias the layout protects by sacrificing a wrap mirror,

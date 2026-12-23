@@ -1,6 +1,6 @@
 # The prepared branches on real Macs and on arm64 Linux: every C test on
-# upstream main, on all branches merged, and on the two that change the Linux
-# and macOS build alone. Only on this work branch; not part of any pull request.
+# upstream main, on all branches merged, and on the one that changes the guest
+# window alone. Only on this work branch; not part of any pull request.
 name: Mac and arm64 tests
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15, xcode-27, macos-15-intel, ubuntu-24.04-arm]
+        os: [xcode-27, macos-15-intel, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -33,18 +33,6 @@ jobs:
           cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
           cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
           echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2" >> "$GITHUB_ENV"
-      - name: OpenSSL only in its own folder, as a fresh Homebrew leaves it
-        if: runner.os == 'macOS'
-        run: |
-          brew info openssl@3 | head -12 || true
-          brew unlink openssl@3 || true
-          brew unlink openssl || true
-          for t in e71693bb 3ff5706e; do
-            git worktree add -q --detach ../ssl-$t $t
-            echo "== $t"
-            cmake -S ../ssl-$t -B ../ssl-b-$t -DXBOXRECOMP_BUILD_D3D8=OFF > ../ssl-$t.log 2>&1 && echo "configures" || { echo "stops:"; grep -A4 "CMake Error" ../ssl-$t.log | head -8; }
-          done
-          cmake --build ../ssl-b-3ff5706e -j 4 2>&1 | tail -1
       - name: Every C test
         run: |
           mkdir -p ../super && cat > ../super/CMakeLists.txt <<'CM'
@@ -74,7 +62,7 @@ jobs:
           endforeach()
           CM
           ssl=; if command -v brew > /dev/null && [ "$RUNNER_OS" = macOS ]; then ssl=-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3); fi
-          for t in main:e71693bb all:${{ github.sha }} posix-guest-window:3dd4c57b drop-openssl:3ff5706e; do
+          for t in main:e71693bb all:${{ github.sha }} posix-guest-window:e256cf9c; do
             n=${t%%:*}; s=${t##*:}
             echo "::group::$n $s"
             git worktree add -q --detach ../w-$n $s
@@ -88,13 +76,20 @@ jobs:
             echo "== $n: the failed ones again, up to 5 times"; sed -n '/tests passed/,$p' ../$n.again.log | tee ../$n.sum
             sed -n 's/^[[:space:]]*[0-9]* - \(.*\)/\1/p' ../$n.sum | sort > ../$n.bad
           done
-          for n in all posix-guest-window drop-openssl; do
+          for n in all posix-guest-window; do
             echo "== $n: failing here and not on main"
             comm -13 ../main.bad ../$n.bad
+          done
+      - name: The memory layout test, 400 times
+        run: |
+          for n in posix-guest-window all; do
+            t=$(find ../b-$n -name memory_layout_posix_test -type f | head -1); test -x "$t"
+            seq 200 | xargs -P 3 -I{} sh -c '"$0" tools/conformance/test.xbe > ../many-{}.log 2>&1 || { echo "run {}: exit $?"; grep FAIL ../many-{}.log; }' "$t" > ../many-$n.txt || true
+            echo "== $n: $(grep -c "^run" ../many-$n.txt || true) of 200 failed"; head -20 ../many-$n.txt
           done
       - name: Output of the tests that failed
         if: always()
         run: |
-          for n in main all posix-guest-window drop-openssl; do
+          for n in main all posix-guest-window; do
             echo "== $n"; grep -hE "^FAIL|FAILED|Assertion|not ok" ../$n.again.log | head -40 || true
           done

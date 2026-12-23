@@ -56,10 +56,10 @@
  *
  * stderr has no buffer, so every print is a write of its own, and the title
  * waits for this thread. A log can make a write slow: PowerShell's
- * Start-Process -RedirectStandardError opens the file write-through, and the
- * report's 90 lines then held a busy title for a quarter of a second. So what
- * this file prints on the reporting thread is collected until report_end. Any
- * other line goes straight out: the last one before a crash has to arrive. */
+ * Start-Process -RedirectStandardError opens the file write-through, and on a
+ * busy PC the report's 90 lines then took 30 ms and more. So what this file
+ * prints on the reporting thread is collected until report_end. Any other line
+ * goes straight out: the last one before a crash has to arrive. */
 static char s_report[32768];
 static size_t s_report_len;
 static XBOX_THREAD_LOCAL int t_in_report;
