@@ -62,7 +62,7 @@ jobs:
           endforeach()
           CM
           ssl=; if command -v brew > /dev/null && [ "$RUNNER_OS" = macOS ]; then ssl=-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3); fi
-          for t in main:e71693bb all:${{ github.sha }} posix-guest-window:32ae0f1a1170; do
+          for t in main:e71693bb all:${{ github.sha }} posix-guest-window:98274a532a61; do
             n=${t%%:*}; s=${t##*:}
             echo "::group::$n $s"
             git worktree add -q --detach ../w-$n $s
@@ -82,16 +82,38 @@ jobs:
           done
       - name: The memory layout test, again and again
         run: |
-          many() {   # many LABEL BUILD TIMES: how many runs fail, and how long one takes
+          one="perl -e 'alarm shift; exec @ARGV' 60"      # a run that hangs ends after a minute, and counts as failed
+          many() {   # many LABEL BUILD TIMES: how many runs fail, and how long all of them take
             t=$(find ../b-$2 -name memory_layout_posix_test -type f | head -1); test -x "$t"; s=$(date +%s)
-            seq $3 | xargs -P 3 -I{} sh -c '"$0" tools/conformance/test.xbe > ../many-{}.log 2>&1 || { echo "run {}: exit $?"; grep FAIL ../many-{}.log; }' "$t" > ../many.txt || true
+            seq $3 | xargs -P 3 -I{} sh -c "$one"' "$0" tools/conformance/test.xbe > ../many-{}.log 2>&1 || { echo "run {}: exit $?"; grep FAIL ../many-{}.log; }' "$t" > ../many.txt || true
             echo "== $1: $(grep -c "^run" ../many.txt || true) of $3 failed, $(( $(date +%s) - s )) s"; grep -v "^run" ../many.txt | sort | uniq -c | head -12
           }
+          if [ "$RUNNER_OS" = Linux ]; then          # what a core of a child that faults on purpose costs
+            cat /proc/sys/kernel/core_pattern; ulimit -c
+            m=$(find ../b-main -name memory_layout_posix_test -type f | head -1)
+            for c in "" "prlimit --core=1"; do s=$(date +%s%N); $c $m tools/conformance/test.xbe > /dev/null 2>&1; echo "main's own test, '$c': exit $?, $(( ($(date +%s%N) - s) / 1000000 )) ms"; done
+          fi
           many posix-guest-window posix-guest-window 150
           RECOMP_EXT_VMA=1 many "posix-guest-window with RECOMP_EXT_VMA" posix-guest-window 30
+          many "all merged" all 60
           cp ../w-posix-guest-window/tests/memory_layout_posix/test_main.c ../w-main/tests/memory_layout_posix/
           cmake --build ../b-main --target memory_layout_posix_test > /dev/null
           many "main with the new test" main 30
+      - name: The two tests of time that failed once, 40 rounds of main and the branches side by side
+        if: always()
+        run: |
+          for t in vblank_ack_test win32_waitable_timer_posix_test; do
+            for n in main all posix-guest-window; do eval "e_$(echo $n | tr - _)=$(find ../b-$n -name $t -type f | head -1)"; done
+            rm -f ../side-*; s=$(date +%s)
+            for i in $(seq 40); do
+              for n in main all posix-guest-window; do
+                eval "e=\$e_$(echo $n | tr - _)"
+                ( perl -e 'alarm shift; exec @ARGV' 60 $e > ../side-$n-$i.log 2>&1 || echo $i >> ../side-$n.bad ) &
+              done; wait
+            done
+            for n in main all posix-guest-window; do echo "== $t $n: $(cat ../side-$n.bad 2>/dev/null | wc -l | tr -d ' ') of 40 failed"; cat ../side-$n-*.log | grep -E "FAIL" | sort | uniq -c | sort -rn | head -5; done
+            echo "($t: $(( $(date +%s) - s )) s)"
+          done
       - name: Output of the tests that failed
         if: always()
         run: |

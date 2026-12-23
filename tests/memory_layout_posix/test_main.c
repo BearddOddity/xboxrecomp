@@ -74,6 +74,10 @@ static int read_byte_in_child(const unsigned char *addr, unsigned char *out)
 
     if (pid == 0) {
         close(fd[0]);
+        /* A fault here is an answer, so leave no core: it is 2 GB, and a crash
+         * reporter like Ubuntu's, which a limit of 0 does not stop, takes
+         * seconds over it. */
+        setrlimit(RLIMIT_CORE, &(struct rlimit){ 1, 1 });
         unsigned char v = *addr;          /* faults here, or does not */
         ssize_t n = write(fd[1], &v, 1);
         _exit(n == 1 ? 0 : 1);
