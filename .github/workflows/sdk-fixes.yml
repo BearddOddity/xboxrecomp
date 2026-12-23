@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]   # the Mac and arm64 Linux ran at afff49b4
+        os: [macos-15, macos-26, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -32,6 +32,7 @@ jobs:
           python-version: '3.12'
       - name: The machine
         run: |
+          if [ "$RUNNER_OS" = Windows ]; then powershell -c '(Get-CimInstance Win32_Processor).Name'; fi
           uname -a; cmake --version | head -1; git worktree add -q --detach ../old $OLD
           python -m pip install -q capstone pefile pytest pytest-xdist numpy 2>&1 | tail -2
           if [ "$RUNNER_OS" = Linux ]; then
@@ -86,7 +87,7 @@ jobs:
           (cd ../old && python -m tools.conformance > ../old.conf 2>&1) || true
           python -m tools.conformance > ../new.conf 2>&1 || true
           for n in old new; do
-            echo "== $n"; grep "vectors," ../$n.conf; grep -o "^FAIL [^ ]*" ../$n.conf | sort | tee ../$n.fail
+            echo "== $n"; grep "vectors," ../$n.conf; { grep -o "^FAIL [^ ]*" ../$n.conf || true; } | sort | tee ../$n.fail
           done
           echo "== failing here and not on main"; comm -13 ../old.fail ../new.fail | tee ../worse.conf
           [ ! -s ../worse.conf ]
