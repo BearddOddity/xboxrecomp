@@ -32,7 +32,7 @@ static int failures;
 
 #define G16(va) (*(uint16_t *)(memory + (va)))
 #define G32(va) (*(uint32_t *)(memory + (va)))
-#define TEXT(va) ((char *)memory + (va))
+#define CHARS(va) ((char *)memory + (va))
 
 /* Exports 260 to 364 sit in the thunk table at their own distance from 260. */
 static uint32_t call_n(unsigned ordinal, const uint32_t *args, size_t n)
@@ -72,7 +72,7 @@ static uint32_t wide(uint32_t va, const char *text, unsigned max)
     return va;
 }
 
-static uint32_t cstr(uint32_t va, const char *text) { strcpy(TEXT(va), text); return va; }
+static uint32_t cstr(uint32_t va, const char *text) { strcpy(CHARS(va), text); return va; }
 
 /* The buffer of the wide string at va holds text and, with nul, its end. */
 static int is_wide(uint32_t va, const char *text, int nul)
@@ -96,13 +96,13 @@ static void test_conversions(void)
     CHECK(CALL(260, wide(DST, "", 8), ansi(SRC, "\xE9\x83", 2), 0) == 0 && is_wide(DST, "\xE9\x83", 1));
 
     CHECK(CALL(308, ansi(DST, "", 4), wide(SRC, "abc", 6), 0) == 0
-          && G16(DST) == 3 && !strcmp(TEXT(DST + 8), "abc"));
+          && G16(DST) == 3 && !strcmp(CHARS(DST + 8), "abc"));
     CHECK(CALL(308, ansi(DST, "", 4), wide(SRC, "abcdef", 12), 0) == TOO_SMALL
-          && G16(DST) == 3 && !strcmp(TEXT(DST + 8), "abc"));
-    CHECK(CALL(308, ansi(DST, "zz", 4), wide(SRC, "", 0), 0) == 0 && G16(DST) == 0 && TEXT(DST)[8] == 0);
+          && G16(DST) == 3 && !strcmp(CHARS(DST + 8), "abc"));
+    CHECK(CALL(308, ansi(DST, "zz", 4), wide(SRC, "", 0), 0) == 0 && G16(DST) == 0 && CHARS(DST)[8] == 0);
     wide(SRC, "x", 2);
     G16(SRC + 8) = 0x20AC;
-    CHECK(CALL(308, ansi(DST, "", 4), SRC, 0) == 0 && !strcmp(TEXT(DST + 8), "?"));
+    CHECK(CALL(308, ansi(DST, "", 4), SRC, 0) == 0 && !strcmp(CHARS(DST + 8), "?"));
 
     /* 299/300 and 310/311/315: cut to fit, never an error */
     wide(DST, "", 0);
@@ -114,8 +114,8 @@ static void test_conversions(void)
 
     memset(memory + DST, GUARD, 1024);
     wide(SRC, "hello", 10);
-    CHECK(CALL(310, DST, 3, RESULT, SRC + 8, 10) == 0 && G32(RESULT) == 3 && !memcmp(TEXT(DST), "hel\xA5", 4));
-    CHECK(CALL(315, DST, 9, RESULT, SRC + 8, 10) == 0 && G32(RESULT) == 5 && !memcmp(TEXT(DST), "HELLO\xA5", 6));
+    CHECK(CALL(310, DST, 3, RESULT, SRC + 8, 10) == 0 && G32(RESULT) == 3 && !memcmp(CHARS(DST), "hel\xA5", 4));
+    CHECK(CALL(315, DST, 9, RESULT, SRC + 8, 10) == 0 && G32(RESULT) == 5 && !memcmp(CHARS(DST), "HELLO\xA5", 6));
     CHECK(CALL(310, DST, 9, RESULT, SRC + 8, 0) == 0 && G32(RESULT) == 0);
     CHECK(CALL(311, RESULT, SRC + 8, 10) == 0 && G32(RESULT) == 5);
 }
@@ -168,9 +168,9 @@ static void test_numbers(void)
 {
     /* 292: base 0 is ten, zeros only on demand, a terminator only with room */
     memset(memory + DST, GUARD, 1024);
-    CHECK(CALL(292, 255, 16, 8, DST) == 0 && !strcmp(TEXT(DST), "FF"));
-    CHECK(CALL(292, 1234, 0, 4, DST) == 0 && !memcmp(TEXT(DST), "1234\xA5", 5));
-    CHECK(CALL(292, 255, 16, (uint32_t)-6, DST + 16) == 0 && !memcmp(TEXT(DST + 16), "0000FF\xA5", 7));
+    CHECK(CALL(292, 255, 16, 8, DST) == 0 && !strcmp(CHARS(DST), "FF"));
+    CHECK(CALL(292, 1234, 0, 4, DST) == 0 && !memcmp(CHARS(DST), "1234\xA5", 5));
+    CHECK(CALL(292, 255, 16, (uint32_t)-6, DST + 16) == 0 && !memcmp(CHARS(DST + 16), "0000FF\xA5", 7));
     CHECK(CALL(292, 12345, 10, 4, DST) == TOO_SMALL);
     CHECK(CALL(292, 5, 7, 4, DST) == INVALID);
 
@@ -198,33 +198,33 @@ static void test_printf(void)
     memset(memory + DST, GUARD, 1024);
 
     /* a 64-bit argument starts at the next slot, whatever its address */
-    CHECK(CALL(362, DST, cstr(fmt, "%I64d %d"), 5, 1, 7) == 12 && !strcmp(TEXT(DST), "4294967301 7"));
-    CHECK(CALL(362, DST, cstr(fmt, "%d %I64d %d"), 3, 5, 1, 7) == 14 && !strcmp(TEXT(DST), "3 4294967301 7"));
-    CHECK(CALL(362, DST, cstr(fmt, "%.2f %s"), d[0], d[1], s) == 9 && !strcmp(TEXT(DST), "1.50 text"));
-    CHECK(CALL(362, DST, cstr(fmt, "%u %g"), 9, d[0], d[1]) == 5 && !strcmp(TEXT(DST), "9 1.5"));
+    CHECK(CALL(362, DST, cstr(fmt, "%I64d %d"), 5, 1, 7) == 12 && !strcmp(CHARS(DST), "4294967301 7"));
+    CHECK(CALL(362, DST, cstr(fmt, "%d %I64d %d"), 3, 5, 1, 7) == 14 && !strcmp(CHARS(DST), "3 4294967301 7"));
+    CHECK(CALL(362, DST, cstr(fmt, "%.2f %s"), d[0], d[1], s) == 9 && !strcmp(CHARS(DST), "1.50 text"));
+    CHECK(CALL(362, DST, cstr(fmt, "%u %g"), 9, d[0], d[1]) == 5 && !strcmp(CHARS(DST), "9 1.5"));
 
     CHECK(CALL(362, DST, cstr(fmt, "%*.*d|%-5s|%%|%p"), 8, 5, 42, s, 0x12FF78) == 25
-          && !strcmp(TEXT(DST), "   00042|text |%|0012FF78"));
-    CHECK(CALL(362, DST, cstr(fmt, "a%cb"), 0) == 3 && !memcmp(TEXT(DST), "a\0b", 4));
+          && !strcmp(CHARS(DST), "   00042|text |%|0012FF78"));
+    CHECK(CALL(362, DST, cstr(fmt, "a%cb"), 0) == 3 && !memcmp(CHARS(DST), "a\0b", 4));
 
     /* the destination as its own argument, which old code likes to do */
     CHECK(CALL(362, DST, cstr(fmt, "%s-%d"), s, 1) == 6);
-    CHECK(CALL(362, DST, fmt, DST, 2) == 8 && !strcmp(TEXT(DST), "text-1-2"));
+    CHECK(CALL(362, DST, fmt, DST, 2) == 8 && !strcmp(CHARS(DST), "text-1-2"));
 
     /* no limit of its own on one conversion */
     memset(memory + longest, 'x', 700);
-    TEXT(longest)[700] = 0;
-    CHECK(CALL(362, DST, cstr(fmt, "%s!"), longest) == 701 && TEXT(DST)[700] == '!');
+    CHARS(longest)[700] = 0;
+    CHECK(CALL(362, DST, cstr(fmt, "%s!"), longest) == 701 && CHARS(DST)[700] == '!');
 
     /* 361, 363: -1 for a text that was cut, and nothing behind the buffer */
     memset(memory + DST, GUARD, 1024);
-    CHECK(CALL(361, DST, 5, cstr(fmt, "%s"), s) == 4 && !strcmp(TEXT(DST), "text"));
-    CHECK(CALL(361, DST, 4, fmt, s) == 0xFFFFFFFFu && !strcmp(TEXT(DST), "tex"));
-    CHECK(CALL(361, DST, 4, cstr(fmt, "12345")) == 0xFFFFFFFFu && !strcmp(TEXT(DST), "123"));
-    CHECK((uint8_t)TEXT(DST)[5] == GUARD);
+    CHECK(CALL(361, DST, 5, cstr(fmt, "%s"), s) == 4 && !strcmp(CHARS(DST), "text"));
+    CHECK(CALL(361, DST, 4, fmt, s) == 0xFFFFFFFFu && !strcmp(CHARS(DST), "tex"));
+    CHECK(CALL(361, DST, 4, cstr(fmt, "12345")) == 0xFFFFFFFFu && !strcmp(CHARS(DST), "123"));
+    CHECK((uint8_t)CHARS(DST)[5] == GUARD);
     G32(RESULT) = 42;
     G32(RESULT + 4) = s;
-    CHECK(CALL(363, DST, 64, cstr(fmt, "%d %s"), RESULT) == 7 && !strcmp(TEXT(DST), "42 text"));
+    CHECK(CALL(363, DST, 64, cstr(fmt, "%d %s"), RESULT) == 7 && !strcmp(CHARS(DST), "42 text"));
     CHECK(CALL(364, DST, fmt, RESULT) == 7);
 }
 
