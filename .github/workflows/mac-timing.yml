@@ -1,0 +1,65 @@
+# guest_cpu_test and vblank_ack_test failed once on the first Mac run with the
+# fixes and passed when repeated. Do the fixes cause that, or the machine's load?
+# Ten full rounds each: main, the fixes, the fixes without the test that starts
+# 40000 threads, and main while that test runs next to it. Work branch only.
+name: Timing tests on a Mac
+on:
+  push:
+    branches: [claude/project-thread-ode86u]
+permissions:
+  contents: read
+jobs:
+  timing:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      RECOMP_MUTE: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      OLD: e71693bb389e604cefd2f39dc35cc18b1a8ff5c2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build main and the fixes
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          git worktree add -q --detach ../old $OLD
+          brew install -q libepoxy pkgconf 2>&1 | tail -3
+          git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
+          cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+          export CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2
+          skip="cmake_d3d8_consumer|d3d8_smoke|new_game_template|input_xinput_imports|kernel_cs_wakeup"
+          for n in old new; do
+            [ $n = old ] && src=$(cd ../old && pwd) || src=$(pwd)
+            cmake -S ci/super -B ../b-$n -DCMAKE_BUILD_TYPE=Release "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" "-DSRC=$src" "-DSKIP=$skip" > ../$n.log 2>&1 || { tail -30 ../$n.log; exit 1; }
+            cmake --build ../b-$n -j 4 > ../$n.log 2>&1 || { grep -E "error|Undefined" ../$n.log | head; exit 1; }
+          done
+      - name: Ten full rounds of each kind, in turn
+        run: |
+          threads=$(find ../b-new/t_win32_thread_posix -type f -perm +111 -name 'win32_thread_posix*' | head -1); echo "$threads"; test -x "$threads"
+          round() { # round KIND BUILD ctest arguments...
+            k=$1 b=$2; shift 2
+            ctest --test-dir ../b-$b -j 3 --timeout 90 --output-on-failure "$@" > ../r.log 2>&1 || true
+            sed -n 's/^[[:space:]]*[0-9]* - \([^ ]*\) (.*/\1/p' ../r.log | sort | while read -r t; do echo "$k $t" >> ../failed; done
+            grep -E "FAIL$|FAIL |\(worst|\*\*\*" ../r.log | grep -v "tests failed" | sed "s/^/$k: /" >> ../lines || true
+            sed -n "s/^Total Test time (real) = */$k seconds /p" ../r.log >> ../times
+          }
+          touch ../failed ../lines
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            round main old
+            round fixes new
+            round fixes-without-threads new -E '^win32_thread_posix'
+            while :; do "$threads" > /dev/null 2>&1; done & bg=$!
+            round main-next-to-threads old
+            kill $bg; wait $bg 2> /dev/null || true
+          done
+          echo "== failures in ten rounds (skipped tests are listed too)"; grep -vE "fb_present|mmio_decode|usb_ohci_posix|xaudio2" ../failed | sort | uniq -c || true
+          echo "== what failed"; sort ../lines | uniq -c | sort -rn | head -60
+          echo "== time"; awk '{s[$1]+=$3; n[$1]++} END {for (k in s) printf "%s %.1f s a round\n", k, s[k]/n[k]}' ../times
