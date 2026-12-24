@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# After another push, nobody needs the answer for the one before it.
+concurrency:
+  group: wiki-steps-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   follow:
     name: ${{ matrix.version }}, a game that ${{ matrix.game }}
