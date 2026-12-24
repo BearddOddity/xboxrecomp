@@ -1,0 +1,110 @@
+# One-off, work branch only: every fix by itself on upstream main, on real Windows
+# (MSVC), macOS and arm64 Linux. For each branch: all C tests, and all Python tests
+# where it changes tools/. What fails on main too is not counted.
+name: Each fix alone
+on:
+  push:
+    branches: [claude/project-thread-ode86u]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        part: [0, 1]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      RECOMP_MUTE: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      PYTHONDONTWRITEBYTECODE: 1
+      OLD: e71693bb389e604cefd2f39dc35cc18b1a8ff5c2
+      FIXES: >-
+        kernel-arg-sizes kernel-data-exports kernel-silent-stubs unwind-worker-stacks
+        rtl-strings import-report lift-lock-prefix lift-flags carry-only-flags lift-dropped
+        switch-tables-rdata tools-no-title-addresses posix-waits posix-file-offset
+        posix-thread-stacks gl-device-gaps nv2a-game-leftovers
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The machine
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then powershell -c '(Get-CimInstance Win32_Processor).Name'; fi
+          uname -a; cmake --version | head -1
+          python -m pip install -q capstone pefile pytest pytest-xdist numpy 2>&1 | tail -2
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q > /dev/null
+            sudo apt-get install -y -q libssl-dev libsdl2-dev libepoxy-dev libegl1 libgl1-mesa-dri | tail -1
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            sysctl -n machdep.cpu.brand_string
+            brew install -q libepoxy pkgconf 2>&1 | tail -3
+            git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
+            cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+            echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2" >> "$GITHUB_ENV"
+          fi
+      - name: Each fix by itself
+        run: |
+          P() { (cd "$1" && { pwd -W 2> /dev/null || pwd; }); }
+          cp -r ci/super ../super
+          git worktree add -q --detach ../t $OLD
+          skip="cmake_d3d8_consumer|d3d8_smoke|new_game_template|input_xinput_imports"
+          if [ "$RUNNER_OS" = Windows ]; then
+            x=(-A x64); k=(); skip="$skip|input_keyboard_sdl|.*_posix|input_sdl_hotplug|kernel_fd_limit"
+          else
+            x=(-DCMAKE_BUILD_TYPE=Release); k=(-- -k); skip="$skip|kernel_cs_wakeup"
+          fi
+          [ "$RUNNER_OS" = macOS ] && x+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
+          c() { # c NAME: build ../t, ctest, the failed ones again up to 5 times
+            cmake -S ../super -B ../b "${x[@]}" "-DSRC=$(P ../t)" "-DSKIP=$skip" > ../$1.cfg.log 2>&1 || { tail -30 ../$1.cfg.log; echo CONFIGURE >> ../$1.bad; return; }
+            cmake --build ../b --config Release -j 4 "${k[@]}" > ../$1.build.log 2>&1 || { grep -E "error|Undefined|ld: " ../$1.build.log | sort -u | head -20; echo BUILD >> ../$1.bad; }
+            ctest --test-dir ../b -C Release -j 3 --timeout 90 --output-on-failure > ../$1.test.log 2>&1 && cp ../$1.test.log ../$1.again.log ||
+              ctest --test-dir ../b -C Release --rerun-failed --repeat until-pass:5 --timeout 90 --output-on-failure > ../$1.again.log 2>&1 || true
+            echo "$1: C first run: $(grep 'tests passed' ../$1.test.log)"
+            grep -q 'tests passed' ../$1.test.log || echo CTEST >> ../$1.bad
+            sed -n '/(Skipped)\|(Disabled)/d; s/^[[:space:]]*[0-9]* - \([^ ]*\) .*/\1/p' ../$1.again.log | tr -d '\r' >> ../$1.bad
+            echo "$1: C not run here: $(grep -E '\((Skipped|Disabled)\)' ../$1.test.log | awk '{print $3}' | sort | tr '\n\r' '  ')"
+          }
+          p() { # p NAME: the Python tests
+            (cd ../t && python -m pytest -q -p no:cacheprovider -n 4 tools) > ../$1.py.log 2>&1 || true
+            echo "$1: Python: $(tail -1 ../$1.py.log)"
+            tail -1 ../$1.py.log | grep -q ' passed' || echo PYTEST >> ../$1.bad
+            sed -n 's/^\(FAILED\|ERROR\) \([^ ]*\).*/\2/p' ../$1.py.log | tr -d '\r' >> ../$1.bad
+          }
+          c main; p main; sort -u ../main.bad -o ../main.bad
+          echo "== failing on main itself:"; cat ../main.bad
+          i=0; worse=0
+          for n in $FIXES; do
+            i=$((i + 1)); [ $((i % 2)) = ${{ matrix.part }} ] || continue
+            git -C ../t checkout -q --detach origin/pr/$n
+            echo; echo "== $n $(git -C ../t log -1 --format=%h), commits on main: $(git rev-list --count $OLD..origin/pr/$n)"
+            : > ../$n.bad; c $n
+            if git diff --name-only $OLD origin/pr/$n | grep -q '^tools/'; then p $n; fi
+            sort -u ../$n.bad -o ../$n.bad
+            comm -13 ../main.bad ../$n.bad > ../$n.worse
+            if [ -s ../$n.worse ]; then
+              worse=1; echo "RESULT $n: WORSE than main:"; cat ../$n.worse
+              while read -r t; do grep -A40 -F "$t" ../$n.again.log ../$n.py.log 2> /dev/null | tail -60; done < ../$n.worse
+            else echo "RESULT $n: nothing fails that passes on main"; fi
+          done
+          exit $worse
+      - name: Conformance with the real processor, main and each instruction fix
+        if: always() && runner.os == 'Windows' && matrix.part == 1
+        run: |
+          for n in main lift-lock-prefix lift-flags carry-only-flags lift-dropped; do
+            [ $n = main ] && r=$OLD || r=origin/pr/$n
+            git -C ../t checkout -q --detach $r
+            (cd ../t && python -m tools.conformance > ../$n.conf 2>&1) || true
+            { grep -o "^FAIL [^ ]*" ../$n.conf || true; } | tr -d '\r' | sort -u > ../$n.fail
+            echo "== $n: $(grep 'vectors,' ../$n.conf)"; comm -13 ../main.fail ../$n.fail | tee -a ../worse.conf
+          done
+          [ ! -s ../worse.conf ]
