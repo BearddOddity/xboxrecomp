@@ -21,6 +21,9 @@ How a page is read:
   <!-- append: PATH -->  they go at the end of the file.
   <!-- run: PATH -->     the script PATH is started, like with a double-click.
   <!-- see: TEXT -->     TEXT must have been printed, like in a text block.
+  <!-- again: PATH -->   if the text block below doesn't match, the script PATH is
+                         started once more, up to five times. For a page that says
+                         "is this missing? Try again".
   <!-- skip: WHY -->     the block below isn't tried.
   <!-- swap: A => B -->  in the commands below, B is used where the page says A
                          (the page's example path => the test's own file).
@@ -41,7 +44,7 @@ import threading
 from pathlib import Path
 
 FENCE = re.compile(r"^(\s*)```(\w*)\s*$")
-MARK = re.compile(r"^\s*<!--\s*(file|edit|insert|append|run|see|skip|swap)(?::\s*(.*?))?\s*-->\s*$")
+MARK = re.compile(r"^\s*<!--\s*(file|edit|insert|append|run|see|again|skip|swap)(?::\s*(.*?))?\s*-->\s*$")
 WHERE = re.compile(r'^(.*?)(?:, (?:the line|below) "(.*)")?$')
 
 
@@ -202,6 +205,8 @@ def follow(page, reader, more_swaps):
             ok = reader.type_in(body)
         elif kind in ("text", "see"):
             ok = reader.saw(body)
+            for script in marks.get("again", []) * 5:
+                ok = ok or reader.double_click(script) and reader.saw(body)
             if ok:
                 print("    as promised")
         else:
