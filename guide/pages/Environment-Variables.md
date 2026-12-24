@@ -14,36 +14,38 @@ Full list (70+), with defaults and source files: [environment-variables.md](http
 | PowerShell | `$env:RECOMP_WAIT_LOG=1` (lasts until you close the window; clear with `$env:RECOMP_WAIT_LOG=$null`) |
 | Git Bash / Linux / macOS | `RECOMP_WAIT_LOG=1 ./mygame` |
 
+**To turn a switch off, remove it.** That works for every switch. Some only check that the name is there, so write `=0` only where a table on this page shows it. cmd: `set RECOMP_WAIT_LOG=` · Git Bash / Linux / macOS: `unset RECOMP_WAIT_LOG`.
+
 Saving a log? Use PowerShell 7 or cmd. **Windows PowerShell 5.1** saves `2>` as UTF-16, which the log tools can't read. See [Which shell](Common-Issues#which-shell-should-i-use).
 
-## Let the toolkit pick them
+## Which ones does my game need?
 
-You don't have to guess. Two tools do it for you (new: on their way upstream as pull requests; until then on the fork's `contribution` branch). Want the whole first boot done for you, build included? Use `py -3 -m tools.first_boot` (see [[Tools]]).
+Try them one at a time. Keep a switch only if the game gets further with it: it runs longer, opens more files, or draws more.
 
-| Step | What to do |
+Some switches show nothing alone and only work **together**:
+
+| What you see | Turn on together |
 |---|---|
-| 1 | Keep the game's switches in **`recomp.env`** in your game project folder: one `KEY=VALUE` per line. The exe reads it at start (a copy beside the `.exe` wins). `tools.new_game` makes one with every switch commented out |
-| 2 | From the project folder, run `py -3 -m tools.env_probe build\Release\my_game.exe --lock`. It tries the switches one by one (30 s each), keeps what gets the game further, and writes them into `recomp.env` |
-| 3 | Rebuild or re-run: the same switches apply every time, no shell setup |
-| 4 | Look at `best_frame.bmp` in the probe's log folder *: the last frame of the best run. Is it the title screen? |
+| Black window, no frames | `RECOMP_PB_EXEC=1` + `RECOMP_AC97_READY=1`. Still nothing, and the watchdog shows addresses in the `D3D` section? See the [GPU wait row](Common-Issues#5-hangs-and-black-screens) |
+| LOADING screen that never ends | `RECOMP_PB_WALK=dma` + `RECOMP_TITLE_KEVENTS=1` + `RECOMP_PGRAPH_TRAP=1` + `RECOMP_VBLANK=1` |
 
-Long intro (minutes of movies)? Give each run more time: add `--secs 300`. Menu shows only after minutes of loading? Add `--final-secs 300` * (the last run, which makes `best_frame.bmp`, is 90 s by default).
+**Give it time.** Some games show their menu only after a minute or more. A black window at 30 s is not a failure yet.
 
-**Which switches go together?** See the recipes on [[What 17 Games Taught Us]]: symptom → switches, from 17 real games.
+**Tired of typing them?** Put them in a small script in your game folder and start the game with that. Windows example, `play.cmd`:
 
-**Black window, no frames?** This set took two retail games from a black window to their intro (2,000+ frames in 25 s):
-
-`RECOMP_PB_EXEC=1` + `RECOMP_D3D_DEVICE=<va>` + `RECOMP_AC97_READY=1`
-
-Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds the address and tries it for you.
-
-**Stuck on a black screen during the intro movie?** Add `RECOMP_SKIP_MOVIES=1` *. Two test games went from there to their title screen (Press START, main menu).
+```bat
+@echo off
+set RECOMP_FB_WINDOW=1
+set RECOMP_PB_EXEC=1
+set RECOMP_AC97_READY=1
+build\Release\my_game.exe 2> stderr.txt
+```
 
 ## First run
 
 | Variable | What it does |
 |---|---|
-| `RECOMP_FB_WINDOW=1` | Opens a window showing the frame buffer. **Off by default: no window without it.** On Windows *any* value turns it on, even `0`. To turn it off, remove it |
+| `RECOMP_FB_WINDOW=1` | Opens a window showing the frame buffer. **Off by default: no window without it.** To turn it off, remove it |
 | `RECOMP_WATCHDOG_SECS=10` | Good starting value while bringing a game up (see below) |
 
 ## Finding why it's stuck
@@ -51,7 +53,7 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 | Variable | What it does |
 |---|---|
 | `RECOMP_WATCHDOG_SECS=N` | Dumps registers + guest stack if no progress for N seconds. Names the wait |
-| `RECOMP_WAIT_LOG=1` | Logs every wait that timed out or took 500 ms+. With `RECOMP_WATCHDOG_SECS` it also lists threads **still** stuck in a wait (`[WAIT] still blocked`) * |
+| `RECOMP_WAIT_LOG=1` | Logs every wait that timed out or took 500 ms+. The line comes once the wait returns |
 | `RECOMP_STUB_LOG=1` | Logs each unresolved stub the first time it runs |
 | `RECOMP_UNIMPL_TRAP=1` | Stops at the first untranslated instruction reached |
 | `RECOMP_WATCH=<va>` | Shows which guest code writes that address |
@@ -65,55 +67,37 @@ Get `<va>` with `py -3 -m tools.d3d_wait game\default.xbe`. `env_probe` finds th
 |---|---|
 | `RECOMP_AC97_READY=1` | Says the audio chip is ready. Fixes games that skip init when audio fails |
 | `RECOMP_ETH_LINK=0` | Reports no network cable. Skips DHCP waits |
-| `RECOMP_DVD_STRUCTURE=1` * | Answers the disc checks a real drive answers. Fixes games that reboot at 0 s (`[EXIT] HalReturnToFirmware routine=2`) |
 | `RECOMP_ASYNC_IO=1` | Reports a disc read as still in progress, as a real drive does. Fixes games that show "There's a problem with the disc you're using" |
-| `RECOMP_IO_APC_DEFER=1` * | Runs a read's "done" callback at the game's next wait, as a real Xbox does, not inside the read. Fixes loading or a movie that stops right after a file read |
-| `RECOMP_SKIP_MOVIES=1` * | Tells the game its movie files (`.xmv` `.bik` `.sfd` `.wmv`) are missing, so it skips them. Fixes a black screen during an intro movie. For bring-up only: you lose the movies. Leave it off if the game's menu is itself a movie. **To play instead:** `RECOMP_SKIP_MOVIES=hold` * keeps the movies, and holding A for 1 s ends the one playing ("HOLD A TO SKIP" shows in the window). With `RECOMP_PB_EXEC`, a menu over a background movie keeps its movie. `hold:<ms>` sets the time |
 | `RECOMP_HEAP_RECLAIM=1` | Reuses memory the game freed. Fixes a title screen that stays black because a big allocation (the title art) was refused |
 | `RECOMP_CMDLINE=<text>` | Passes a command line to the game |
 | `RECOMP_SAVE_DIR=<dir>` | Where saves go (absolute path) |
-| `RECOMP_EXT_VMA=1` | Lets the game use memory above the normal RAM mirrors. If every file open then fails (`[FILE] ?`), update your SDK *: the fix is on `contribution` |
+| `RECOMP_EXT_VMA=1` | Lets the game use memory above the normal RAM mirrors |
 
 ## Graphics
 
 | Variable | What it does |
 |---|---|
 | `RECOMP_PB_EXEC=1` | Runs the game's GPU pushbuffer (for titles with static XDK D3D) |
-| `RECOMP_D3D_DEVICE=<va>` * | Answers D3D's "wait for the GPU" loop. Fixes a black window with 0 frames. `<va>` comes from `py -3 -m tools.d3d_wait game\default.xbe`. Game has its own D3D and `d3d_wait` finds nothing? Use `<va>:<put>:<get>` * with the two offsets its spin loop compares |
-| `RECOMP_D3D_CAUGHT_UP=1` * | With `RECOMP_D3D_DEVICE` + `RECOMP_PB_EXEC`: the GPU always reads as finished. Try it if the set above still shows nothing |
-| `RECOMP_D3D_CAUGHT_UP_FILL=1` * | With `RECOMP_D3D_DEVICE` + `RECOMP_PB_EXEC`: when the GPU has done all the work sent, moves D3D's "GPU has read up to here" word forward. Fixes a loading screen or title card that freezes after the movies. `0` turns it off |
-| `RECOMP_GPU_BACKEND=d3d11` * | Windows. Your graphics card draws, through Direct3D 11, instead of the CPU rasteriser. Much faster in busy 3D scenes. If the device can't be made, the CPU draws as before. Add `RECOMP_FLIP_PACING=1` |
-| `RECOMP_PVIDEO=1` * | With `RECOMP_FB_WINDOW`: shows movies drawn on the video overlay and hands each frame back to the game. Not yet proven on a real game |
 | `RECOMP_NV2A_TRACE` | Shows whether the GPU queue moves at all |
 | `RECOMP_PGRAPH_TRAP=1` | Needed for D3D8 3925 flips (Windows) |
 | `RECOMP_VBLANK[=paced]` | Raises vblank interrupts |
-| `RECOMP_PB_WALK=dma` | Walks the pushbuffer as the GPU's DMA engine does, so D3D's "signal me" interrupt arrives. Part of the LOADING-screen set (with `RECOMP_TITLE_KEVENTS`, `RECOMP_PGRAPH_TRAP`, `RECOMP_VBLANK`, `RECOMP_IO_APC_DEFER`) |
-| `RECOMP_FLIP_PACING[=edge]` | Holds each flip to the vblank count, so the game doesn't run too fast. Needs `RECOMP_VBLANK=paced`. Turn it on with `RECOMP_GPU_BACKEND`: a game that counts frames otherwise runs too fast |
+| `RECOMP_PB_WALK=dma` | Walks the pushbuffer as the GPU's DMA engine does, so D3D's "signal me" interrupt arrives. Part of the [LOADING-screen set](#which-ones-does-my-game-need) |
+| `RECOMP_FLIP_PACING[=edge]` | Holds each flip to the vblank count, so the game doesn't run too fast |
 | `RECOMP_FB_DUMP=<prefix>` | Saves the screen as BMP at each report |
 | `RECOMP_TEX_DUMP=<prefix>` | Saves each texture as BMP |
 | `RECOMP_RASTER_TEST` | Draws a magenta triangle to prove the renderer works |
-
-## Sound
-
-| Variable | What it does |
-|---|---|
-| `RECOMP_APU_SSL_ADVANCE=1` | A streamed sound (music, movie sound) goes on to its next piece when one arrives late, instead of replaying the last one. Fixes music that slows, garbles or repeats |
-| `RECOMP_AUDIO_BUF_COUNT=<n>` + `RECOMP_AUDIO_BUF_SAMPLES=<n>` | Size of the PC's sound queue. Bigger (for example 8 and 1024) may help with crackle; the range is 2–8 buffers of 128–4096 samples |
 
 ## Threads
 
 | Variable | What it does |
 |---|---|
-| `RECOMP_GUEST_LOCK=1` | Only one guest thread runs at a time. Good for race bugs. A loop that makes no kernel call hands over only in code lifted with `--back-edge-yield`; `tools.first_boot` * adds it when this is on |
-| `RECOMP_GUEST_CPUS=<n>` | Pins the game to one core. `one` keeps all its threads on the same core, as on the one-CPU console |
+| `RECOMP_GUEST_LOCK=1` | Only one guest thread runs at a time. Good for race bugs |
+| `RECOMP_GUEST_CPUS=<n>` | Pins the game to one core |
 | `RECOMP_DISPATCH_GATE=1` | One-CPU gate; interrupts only at safe points. Helped about half of our test games |
-| `RECOMP_TITLE_KEVENTS=1` | Makes events the game builds by hand (not through the kernel) work as real events. Part of the LOADING-screen set |
+| `RECOMP_TITLE_KEVENTS=1` | Makes events the game builds by hand (not through the kernel) work as real events. Part of the [LOADING-screen set](#which-ones-does-my-game-need) |
 
 ## Input
 
 | Variable | What it does |
 |---|---|
-| `RECOMP_HID=<profiles>` * | Windows. Reads controllers XInput cannot see. A list of profiles, each off until you name it: `generic` (or `1`) for plain USB gamepads, `triton` for the Steam Controller 2026 (codename Triton) without Steam Input, `all` for every profile. Example: `RECOMP_HID=generic,triton` |
 | `RECOMP_KEYBOARD=1` | Keyboard acts as controller 1 |
-
-\* New: not in upstream `main` yet. It is on its way upstream as its own pull request; until it merges, get it from the [fork's `contribution` branch](https://github.com/BearddOddity/xboxrecomp/tree/contribution).

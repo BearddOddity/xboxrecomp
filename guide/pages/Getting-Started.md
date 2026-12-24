@@ -25,13 +25,13 @@ Also:
 
 ## Before you start
 
-New? Do [[Set Up Your PC]] and [[Your First Run]] first. Not sure your PC is ready? Run `py -3 -m tools.setup_check` ([[Check Your PC]]).
+New? Do [[Set Up Your PC]] and [[Your First Run]] first. Not sure your PC is ready? See [Check that it all works](Set-Up-Your-PC#check-that-it-all-works).
 
 Then set up your game repo: [[Game Repo Workflow]]. The examples below call it `../mygame`.
 
 ## The steps
 
-Run 1–6 from the xboxrecomp folder.
+Run 1–7 from the xboxrecomp folder.
 
 1. **Get the XBE.** Extract `default.xbe` and the game data from your disc image (`extract-xiso` or `xdvdfs`). Put them in `game_files/`. See [disc-image.md](https://github.com/sp00nznet/xboxrecomp/blob/main/docs/formats/disc-image.md).
 2. **Parse it.** `--json` is required; the next step reads it.

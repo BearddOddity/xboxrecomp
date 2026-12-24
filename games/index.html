@@ -7,7 +7,7 @@
 <meta name="description" content="Original Xbox games ported with xboxrecomp, and how well each one works. Add your own port.">
 <meta property="og:title" content="Games built with xboxrecomp">
 <meta property="og:description" content="Which original Xbox games run with xboxrecomp today, and how to list your own port.">
-<meta property="og:image" content="https://bearddoddity.github.io/xboxrecomp/social-card.png">
+<meta property="og:image" content="https://sp00nznet.github.io/xboxrecomp/social-card.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="../icon.svg">
 <link rel="stylesheet" href="../style.css?v=202612151103">
@@ -428,8 +428,9 @@ function update() {
 ${row}
 \`\`\`
 
-_Sent from the [xboxrecomp Games page](https://bearddoddity.github.io/xboxrecomp/games/)._`;
-  send.href = 'https://github.com/sp00nznet/xboxrecomp/issues/new?title=' + encodeURIComponent(`[Review] Add game: ${g.game} (${NAME[level]})`) + '&body=' + encodeURIComponent(body);
+_Sent from the [xboxrecomp Games page](https://sp00nznet.github.io/xboxrecomp/games/)._`;
+  // The add-game issue form labels it "game listing", so moderators can find every request in one place.
+  send.href = 'https://github.com/sp00nznet/xboxrecomp/issues/new?template=add-game.yml&title=' + encodeURIComponent(`[Review] Add game: ${g.game} (${NAME[level]})`) + '&details=' + encodeURIComponent(body);
   nav();
 }
 

@@ -41,7 +41,7 @@ A real game shows many sections (`.text`, `.rdata`, `.data`, D3D, DSOUND…) and
 ## 3. Find the functions
 
 ```
-py -3 -m tools.disasm practice/default.xbe --text-only -v
+py -3 -m tools.disasm practice/default.xbe -v
 ```
 
 **You should see** it end with:

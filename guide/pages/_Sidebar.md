@@ -5,7 +5,6 @@
 **Start**
 - [[Is This For Me]]
 - [[Set Up Your PC]]
-- [[Check Your PC]]
 - [[Your First Run]]
 - [[Game Repo Workflow]]
 - [[Getting Started]]
@@ -15,7 +14,6 @@
 - [[Debugging]]
 - [[Crash Address Cheat Sheet]]
 - [[Road to the Title Screen]]
-- [[What 17 Games Taught Us]]
 - [[Asking for Help]]
 
 **Learn**

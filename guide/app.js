@@ -34,11 +34,11 @@ const ICONS = {
   pin: '<path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/>',
 };
 const PAGE_ICON = {
-  'Home': 'list', 'Is-This-For-Me': 'compass', 'Set-Up-Your-PC': 'wrench', 'Check-Your-PC': 'check', 'Your-First-Run': 'play',
+  'Home': 'list', 'Is-This-For-Me': 'compass', 'Set-Up-Your-PC': 'wrench', 'Your-First-Run': 'play',
   'Game-Repo-Workflow': 'folder', 'Getting-Started': 'rocket', 'Common-Issues': 'alert', 'Debugging': 'bug', 'Crash-Address-Cheat-Sheet': 'pin',
   'Road-to-the-Title-Screen': 'flag', 'Asking-for-Help': 'chat', 'How-It-Works': 'gear', 'Choosing-a-Game': 'target',
   'Environment-Variables': 'sliders', 'Tools': 'box', 'xboxrecomp-CLI': 'terminal', 'Glossary': 'book', 'FAQ': 'help',
-  'Contributing': 'heart', 'What-17-Games-Taught-Us': 'level',
+  'Contributing': 'heart',
 };
 const icon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.doc}</svg>`;
 const pageIcon = page => icon(PAGE_ICON[page] || 'doc');

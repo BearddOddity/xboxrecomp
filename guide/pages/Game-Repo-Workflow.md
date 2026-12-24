@@ -15,14 +15,14 @@
   YOU/xboxrecomp         (your fork)
           ^
           |  git submodule at xboxrecomp/
-  YOU/my-game-recomp     (your game repo: template + generated code)
+  YOU/my-game-recomp     (your game repo: template + your own code)
 ```
 
 ## What goes where
 
 | In your game repo | In xboxrecomp (via your fork) |
 |---|---|
-| Generated C (`src/recomp/gen/`) | Lifter fixes |
+| Generated C (`src/recomp/gen/`): stays on your PC, git skips it | Lifter fixes |
 | `recomp_manual.c` overrides | New kernel imports |
 | Game-only patches and notes | Runtime fixes (D3D, audio, input) |
 | Anything that names your game | Docs and tests that help every game |
@@ -47,8 +47,11 @@ Never upload game files (XBEs, disc images, assets). You must own the game.
    git init
    git submodule add https://github.com/YOU/xboxrecomp.git xboxrecomp
    git remote add origin https://github.com/YOU/my-game-recomp.git
-   git add -A && git commit -m "init" && git push -u origin HEAD
+   git add -A
+   git status
+   git commit -m "init" && git push -u origin HEAD
    ```
+   **Read what `git status` prints before you commit.** No game files may be in that list. Keep them in `game/`: git skips that folder, and `*.xbe` and `*.iso` too.
 5. **Point CMake at it.** In `CMakeLists.txt`, set the project name and `XBOXRECOMP_DIR` to `${CMAKE_CURRENT_SOURCE_DIR}/xboxrecomp`.
 
 ## Using xboxrecomp-cli?

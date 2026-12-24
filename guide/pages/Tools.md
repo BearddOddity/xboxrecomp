@@ -14,25 +14,11 @@
 | 4 | `abi_analysis` | Recovers calling conventions | `abi_functions.json` |
 | 5 | `recomp` | Lifts x86 to C | `recomp_*.c`, dispatch, headers |
 
-## First boot, automated
-
-New, not in upstream `main` yet: each is on its way upstream as its own pull request (`first_boot` follows once `env_probe` and `build_watch` are in). Until then, get them from the [fork's `contribution` branch](https://github.com/BearddOddity/xboxrecomp/tree/contribution). Run each from the xboxrecomp folder.
-
-| Tool | Does |
-|---|---|
-| `first_boot` | **One command, start to finish:** lift, build, try switches, add missed functions, repeat, all for one game. `py -3 -m tools.first_boot ..\my-game --game-dir "D:\games\My Game"`. Ran unattended on a retail game in 55 min and picked the right switches |
-| `env_probe` | Tries the runtime switches (30 s each), keeps what gets the game further, writes them into `recomp.env` with `--lock`. Ends with one 150 s run with every pick and saves its last frame as `best_frame.bmp` (`--final-secs 300` for slow loaders). If that run freezes, it tries the late switches again on long runs. See [[Environment Variables]] |
-| `build_watch` | Builds your project. A file still compiling after 10 min, or a compiler using over 6 GB of memory, is rebuilt at `/Od` (fast, small) automatically |
-| `d3d_wait` | Finds the D3D device pointer for `RECOMP_D3D_DEVICE` (fixes a black window with 0 frames) |
-
-What these did on 17 real games: [[What 17 Games Taught Us]].
-
 ## Helpers
 
 | Tool | Does |
 |---|---|
 | `new_game` | `--toml` writes a `game.toml` (copies the template first if the folder is new). Prefer `xbr new`, see [[xboxrecomp CLI]] |
-| `setup_check` | Checks your PC has everything; a fix for each problem. See [[Check Your PC]] |
 | `doctor.py` | Bring-up health report |
 | `stackwalk.py`, `symbolize.py` | Crash backtraces |
 | `seed_from_log` | Adds functions seen at runtime but missed by disasm. Needs a **UTF-8** log; try `--dry-run` first. See [ICALL fix loop](Debugging#the-icall-fix-loop) |
