@@ -1,0 +1,29 @@
+# One-off, work branch only: the two changed PRs on real Windows (MSVC).
+name: PR comment fixes
+on:
+  push:
+    branches: [claude/project-thread-dnn7ak]
+permissions:
+  contents: read
+jobs:
+  gpu-rest:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          cmake -S tests/nv2a_gpu_rest -B b -A x64 > c.log && cmake --build b --config Release -j 4 > m.log || { tail -30 m.log; exit 1; }
+          for i in 1 2 3; do ctest --test-dir b -C Release --output-on-failure || exit 1; done
+          $(find b -name nv2a_gpu_rest_test.exe) steps
+  gpu-rest-without-timer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          perl -0pi -e 's/if \(SetWaitableTimer\(s_rest\.timer.*?INFINITE\);/WaitForSingleObject(s_rest.bell, GPU_REST_NAP_MS);/s' src/kernel/nv2a_gpu_rest.h
+          git diff
+          cmake -S tests/nv2a_gpu_rest -B b -A x64 > c.log && cmake --build b --config Release -j 4 > m.log || { tail -30 m.log; exit 1; }
+          $(find b -name nv2a_gpu_rest_test.exe) steps || echo "fails, as it should"
