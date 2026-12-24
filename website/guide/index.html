@@ -7,7 +7,7 @@
 <meta name="description" content="Turn an original Xbox game you own into a program that runs on your PC. Every step, in plain words.">
 <link rel="icon" type="image/svg+xml" href="../icon.svg">
 <link rel="stylesheet" href="../style.css?v=dev">
-<script>document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
+<script>{ let t; try { t = localStorage.getItem('theme'); } catch {} document.documentElement.dataset.theme = t || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); }</script>
 </head>
 <body class="wiki">
 <header class="topbar">

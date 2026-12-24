@@ -255,7 +255,7 @@ async function route() {
       pager(page, next && slug(next[1]));
     }
     if (v !== versions.find(x => x !== DRAFT)) root.insertAdjacentHTML('afterbegin', v === DRAFT
-      ? `<div class="callout note">${icon('info')}<div class="ttl">This is a draft</div><p>It describes the next update of xboxrecomp. Nobody else can see it on the website yet.</p></div>`
+      ? `<div class="callout note">${icon('info')}<div class="ttl">This is a draft</div><p>It describes the next update of xboxrecomp. Nobody else can see it on the website yet. vNEXT stands for that update's version number.</p></div>`
       : `<div class="callout warning">${icon('info')}<div class="ttl">These pages are for an older version, ${v}</div><p>The newest one is ${versionName(versions.find(x => x !== DRAFT))}: <a href="${link('Home', '', versions.find(x => x !== DRAFT))}">go to its pages</a>.</p></div>`);
     document.title = `${$('#content h1').textContent} · ${page === 'Home' ? 'xboxrecomp' : 'xboxrecomp Wiki'}`;
     document.querySelectorAll('.sidebar a').forEach(a => a.classList.toggle('active', a.dataset.page === page));
