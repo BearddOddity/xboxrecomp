@@ -3,98 +3,66 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Games · xboxrecomp</title>
+<title>Which Xbox games work today · xboxrecomp</title>
 <meta name="description" content="Original Xbox games ported with xboxrecomp, and how well each one works. Add your own port.">
-<meta property="og:title" content="Games built with xboxrecomp">
+<meta property="og:title" content="Which original Xbox games work today">
 <meta property="og:description" content="Which original Xbox games run with xboxrecomp today, and how to list your own port.">
 <meta property="og:image" content="https://sp00nznet.github.io/xboxrecomp/social-card.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="../icon.svg">
-<link rel="stylesheet" href="../style.css?v=202612151103">
+<link rel="stylesheet" href="../style.css?v=dev">
 <style>
-  main { max-width: 1100px; margin: 0 auto; }
-  .page-head { margin: 10px 0 18px; }
-  .page-head h1 { margin: 0 0 8px; font-size: clamp(30px, 4vw, 46px); text-transform: uppercase; letter-spacing: .04em; line-height: 1.05; }
-  .page-head h1 span { color: var(--accent); text-shadow: var(--glow); }
-  .page-head p { margin: 0; color: var(--muted); font-size: 17px; max-width: 700px; }
-  .note { margin: 0 0 24px; padding: 12px 16px; border-left: 3px solid var(--accent-2); background: var(--bg-2); color: var(--muted); font-size: 14.5px; }
-  .note b { color: var(--text); }
-
   /* Status levels: one colour each, plus a 6-step meter, so colour is never the only signal. */
   .lv-complete { --lv: var(--accent); } .lv-playable { --lv: #6fbf3a; } .lv-ingame { --lv: #d6c22b; }
   .lv-menus { --lv: var(--accent-2); } .lv-booting { --lv: #d9792b; } .lv-early { --lv: var(--muted); }
-  .st { display: inline-flex; align-items: center; gap: 8px; padding: 2px 9px; font: 700 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; border: 1px solid var(--lv); color: var(--lv); white-space: nowrap; }
+  [data-theme="light"] { .lv-playable { --lv: #3c7d16; } .lv-ingame { --lv: #857400; } .lv-booting { --lv: #b4530f; } }
+  .st { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 132px; padding: 2px 9px; border: 1px solid var(--lv);
+    font: 700 11px/1.6 var(--mono); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; color: var(--lv); }
   .st.lv-complete { background: var(--lv); color: var(--on-accent); }
   .meter { display: inline-flex; gap: 2px; }
   .meter i { width: 5px; height: 10px; background: currentColor; opacity: .22; }
   .meter i.on { opacity: 1; }
 
-  .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; margin: 0 0 18px; }
-  .seg { display: flex; flex-wrap: wrap; gap: 6px; }
-  .seg button { height: 36px; padding: 0 12px; border: 1px solid var(--line); background: var(--bg-2); color: var(--muted); font: 700 12px var(--mono); letter-spacing: .06em; cursor: pointer; }
-  .seg button b { margin-left: 6px; color: var(--lv, var(--accent)); }
+  /* Seven equal buttons across the page, one for each status. */
+  .seg { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin: 0 0 var(--gap); }
+  .seg button { display: flex; justify-content: space-between; align-items: center; height: 42px; padding: 0 12px; border: 1px solid var(--line); background: var(--bg-2); color: var(--muted);
+    font: 700 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; cursor: pointer; }
+  .seg button b { color: var(--lv, var(--accent)); }
   .seg button:hover { color: var(--text); border-color: var(--accent); }
   .seg button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   .seg button[aria-pressed="true"] b { color: inherit; }
   .seg button:disabled { opacity: .4; cursor: default; }
-  .filter { position: relative; width: min(280px, 100%); }
-  .filter input { width: 100%; height: 36px; padding: 0 12px 0 36px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); font: inherit; }
-  .filter input:focus { outline: none; border-color: var(--accent); box-shadow: var(--glow); }
-  .filter svg { position: absolute; left: 10px; top: 8px; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; color: var(--muted); }
+  .page > #games { margin-bottom: var(--gap); }
 
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
-  .game { display: grid; grid-template-columns: 104px 1fr; gap: 16px; padding: 16px; border: 1px solid var(--line); background: var(--bg-2);
-    clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); transition: border-color .15s, box-shadow .15s; }
-  .game:hover { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 24px var(--accent-soft); }
-  .cover { width: 104px; aspect-ratio: 104 / 148; display: grid; place-items: center; overflow: hidden; background: var(--bg-3); border: 1px solid var(--line);
-    clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px); text-decoration: none; }
+  .game { display: grid; grid-template: 1fr auto / 104px minmax(0, 1fr); gap: 16px; }
+  .cover { width: 104px; height: 148px; display: grid; place-items: center; overflow: hidden; background: var(--bg-3); border: 1px solid var(--line);
+    clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px); }
+  .cover:hover { text-decoration: none; }
   .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .cover .ph { padding: 6px; text-align: center; font: 700 22px var(--mono); color: var(--accent); text-shadow: var(--glow); line-height: 1.1; }
+  .cover .ph { padding: 6px; text-align: center; font: 700 22px/1.1 var(--mono); color: var(--accent); text-shadow: var(--glow); }
   .cover .ph small { display: block; margin-top: 8px; font-size: 9px; letter-spacing: .12em; color: var(--muted); text-shadow: none; }
   .info { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-  .game h3 { margin: 0; font-size: 19px; line-height: 1.25; }
-  .sum { margin: 0; font-size: 14px; line-height: 1.5; color: var(--text); }
-  .by { display: flex; align-items: center; gap: 9px; font: 13px var(--mono); color: var(--muted); }
+  .info .st { align-self: flex-start; }
+  .game h3 { margin: 0; font-size: 18px; line-height: 1.3; }
+  .sum { margin: 0; font-size: 14px; line-height: 1.5; }
+  .by { display: flex; align-items: center; gap: 9px; font: 13px var(--mono); }
   .by img { width: 22px; height: 22px; flex: none; background: var(--bg-3); }
-  .by a { color: var(--muted); } .by a:hover { color: var(--accent); }
-  .meta { display: flex; flex-wrap: wrap; gap: 6px; }
-  .meta span { padding: 2px 8px; font-size: 12.5px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); }
-  .meta .ver { font-family: var(--mono); color: var(--text); }
-  .meta .off { border-color: var(--accent-2); color: var(--accent-2); }
-  .foot-row { margin-top: auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; }
-  .go { font: 700 12px var(--mono); letter-spacing: .1em; text-transform: uppercase; }
-  .src { font: 11px var(--mono); color: var(--muted); }
-  .live { display: flex; flex-wrap: wrap; gap: 10px; font: 11px var(--mono); color: var(--muted); padding-top: 8px; border-top: 1px dashed var(--line); }
+  .by a { color: var(--muted); overflow: hidden; text-overflow: ellipsis; } .by a:hover { color: var(--accent); }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tags span { padding: 2px 8px; font-size: 12.5px; line-height: 1.5; border: 1px solid var(--line); background: var(--bg); color: var(--muted); }
+  .tags .ver { font-family: var(--mono); color: var(--text); }
+  .tags .off { border-color: var(--accent-2); color: var(--accent-2); }
+  /* Two lines at the bottom of every card, so they stand level in a row. */
+  .end { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding-top: 12px; border-top: 1px dashed var(--line); font: 11px/1.7 var(--mono); color: var(--muted); }
+  .end .go { font-weight: 700; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
+  .live { grid-column: 1 / -1; display: flex; justify-content: space-between; min-height: 19px; }
   .live .flag { color: var(--accent-2); }
-  .empty { color: var(--muted); }
 
-  .key { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 30px 0 0; }
-  .key div { padding: 12px 14px; border: 1px solid var(--line); background: var(--bg-2); font-size: 14px; color: var(--muted); line-height: 1.45; }
-  .key .st { margin-bottom: 8px; }
+  .key .box { font-size: 14px; line-height: 1.5; color: var(--muted); }
+  .key .st { display: flex; width: 132px; margin-bottom: 10px; }
 
-  /* Add your game: a native <dialog> (Esc, focus trap and backdrop come free) laid out as header / steps / body / footer. */
-  .cta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; margin-top: 44px; padding: 22px 24px;
-    border: 1px solid var(--accent); background: var(--accent-soft);
-    clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
-  .cta h3 { margin: 0 0 4px; text-transform: uppercase; letter-spacing: .08em; }
-  .cta p { margin: 0; color: var(--muted); }
-  .cta .btn { margin: 0; }
-  .head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 8px 16px; margin-bottom: 14px; }
-  .head-row .btn { margin: 0 0 6px; }
-
-  dialog.add { width: min(780px, 94vw); height: min(760px, 92vh); padding: 0; border: 1px solid var(--accent); color: var(--text); background: var(--bg);
-    box-shadow: 0 24px 80px rgba(0,0,0,.6), var(--glow);
-    clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
-  dialog.add[open] { display: flex; flex-direction: column; }
-  dialog.add::backdrop { background: rgba(0, 0, 0, .7); backdrop-filter: blur(3px); }
-  html:has(dialog.add[open]) { overflow: hidden; }
-  .dlg-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; padding: 22px 24px 14px; background: var(--accent-soft); }
-  .dlg-head h2 { margin: 0 0 4px; font-size: 24px; text-transform: uppercase; letter-spacing: .06em; }
-  .dlg-head p { margin: 0; color: var(--muted); font-size: 14.5px; }
-  .dlg-head p b { color: var(--text); }
-  .x { flex: none; width: 38px; height: 38px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); font-size: 22px; line-height: 1; cursor: pointer; }
-  .x:hover { border-color: var(--accent); color: var(--accent); }
-  .stepper { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0; padding: 0 24px; list-style: none; background: var(--accent-soft); border-bottom: 1px solid var(--line); }
+  /* Add your game: steps, the form, and the buttons below it. */
+  .stepper { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0; padding: 0 24px; list-style: none; border-bottom: 1px solid var(--line); }
   .stepper button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px 4px; border: 0; border-bottom: 3px solid transparent; background: none;
     color: var(--muted); font: 700 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; cursor: pointer; text-align: left; }
   .stepper b { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border: 1px solid currentColor; font-size: 12px; }
@@ -102,22 +70,20 @@
   .stepper button.done { color: var(--text); }
   .stepper button.done b { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   .stepper button:disabled { cursor: default; opacity: .55; }
-  .dlg-body { flex: 1; overflow: auto; padding: 22px 24px; }
   .pane h3 { margin: 0 0 4px; font-size: 18px; }
   .pane > p { margin: 0 0 18px; color: var(--muted); font-size: 14.5px; }
-  .dlg-foot { display: flex; align-items: center; gap: 12px; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--bg-2); }
-  .dlg-foot .btn { margin: 0; }
-  .dlg-foot .need { flex: 1; margin: 0; text-align: right; }
-  .dlg-foot .btn:disabled, .dlg-foot .btn[aria-disabled="true"] { opacity: .45; pointer-events: none; box-shadow: none; }
+  .dlg-foot { display: flex; align-items: center; gap: 12px; padding: 14px 24px; border-top: 1px solid var(--line); }
+  .dlg-foot .need { flex: 1; text-align: right; }
+  .dlg-foot .btn:disabled, .dlg-foot .btn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
 
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
   label.f { display: flex; flex-direction: column; gap: 5px; font: 700 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
   label.f .opt { font: 400 12px var(--font); text-transform: none; letter-spacing: 0; }
   label.f.wide { grid-column: 1 / -1; }
-  .add input[type=text], .add input[type=url], .add textarea { width: 100%; height: 40px; padding: 0 10px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); font: 15px/1.4 var(--font); text-transform: none; letter-spacing: 0; }
-  .add textarea { height: 70px; padding: 8px 10px; resize: vertical; }
-  .add input:focus, .add textarea:focus { outline: none; border-color: var(--accent); }
-  .add input:invalid:not(:placeholder-shown) { border-color: var(--accent-2); }
+  #submit input[type=text], #submit input[type=url], #submit textarea { width: 100%; height: 40px; padding: 0 10px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); font: 15px/1.4 var(--font); text-transform: none; letter-spacing: 0; }
+  #submit textarea { height: 70px; padding: 8px 10px; resize: vertical; }
+  #submit input:focus, #submit textarea:focus { outline: none; border-color: var(--accent); }
+  #submit input:invalid:not(:placeholder-shown) { border-color: var(--accent-2); }
   .hint { font: 12.5px/1.45 var(--font); color: var(--muted); text-transform: none; letter-spacing: 0; font-weight: 400; }
   .sub { margin: 18px 0 8px; font: 700 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
   .checks { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -130,7 +96,7 @@
   .levels input { position: absolute; opacity: 0; pointer-events: none; }
   .levels label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
   .levels small { color: var(--muted); font-size: 13.5px; }
-  .levels .st { justify-self: start; width: 132px; justify-content: space-between; }
+  .levels .st { justify-self: start; }
 
   .review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; align-items: start; }
   .review .sub { margin-top: 0; }
@@ -145,133 +111,140 @@
   .agree:has(input:checked) { border-color: var(--accent); }
   .need { font-size: 13.5px; color: var(--accent-2); }
   .need.ok { color: var(--accent); }
-  [hidden] { display: none !important; }
-  @media (max-width: 700px) { .row, .review { grid-template-columns: 1fr; } .levels label { grid-template-columns: 1fr; } .stepper span { display: none; } }
+  /* Tablet: "All" takes two places, so seven buttons fill two rows of four. Phone: "All" on its own, then pairs. */
+  @media (max-width: 960px) { .seg { grid-template-columns: repeat(4, minmax(0, 1fr)); } .seg button:first-child { grid-column: span 2; } }
+  @media (max-width: 640px) { .seg { grid-template-columns: repeat(2, minmax(0, 1fr)); } .row, .review { grid-template-columns: 1fr; } .levels label { grid-template-columns: 1fr; } .stepper span { display: none; } }
 </style>
 <script>document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
 </head>
 <body>
 <header class="topbar">
   <a class="brand" href="../">
-    <img class="brand-icon" src="../icon.svg" alt="" width="32" height="32">
+    <img src="../icon.svg" alt="" width="32" height="32">
     <span>xboxrecomp</span>
   </a>
   <span class="unofficial" title="Unofficial open-source project. Not made by or affiliated with Microsoft or Xbox.">UNOFFICIAL OPEN-SOURCE PROJECT</span>
-  <nav class="topnav" style="margin-left:auto" aria-label="Site"><a href="../">Home page</a><a href="../guide/">Wiki</a><a href="../games/" aria-current="page">Games</a><a href="../contributors/">Contributors</a></nav>
+  <nav class="topnav" aria-label="Site"><a class="nav-home" href="../">Home page</a><a href="../guide/">Wiki</a><a href="../games/" aria-current="page">Games</a><a href="../contributors/">Contributors</a></nav>
   <button class="icon-btn" id="themeBtn" aria-label="Switch light or dark theme">
     <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
     <svg class="moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
   </button>
 </header>
 
-<main>
+<main class="page">
   <section class="page-head">
-    <div class="head-row"><h1>Games built with <span>xboxrecomp.</span></h1><button class="btn btn-primary" type="button" data-add>+ Add your game</button></div>
-    <p>Ports made with the toolkit by sp00nz and the community. Best-working first. The list comes live from the project <a href="https://github.com/sp00nznet/xboxrecomp#projects-using-this-toolkit">README</a>, and each card shows when that port last changed on GitHub. Statuses were checked against each port's own README; a yellow flag means the port changed since.</p>
+    <div>
+      <h1>Which games <span>work today</span></h1>
+      <p class="lead text">Every port made with xboxrecomp, best-working first. Each one is its own project, made by its own creator. You need your own copy of the game: these projects share code only, never game files.</p>
+    </div>
+    <div class="side">
+      <button class="btn btn-primary" type="button" data-add>+ Add your game</button>
+      <label class="filter">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input id="q" type="search" placeholder="Find a game or creator" aria-label="Find a game or creator">
+      </label>
+    </div>
   </section>
 
-  <p class="note"><b>Each port is its own project, made by its own creator.</b> You need your own copy of the game. These projects share code only, never game files.</p>
+  <div class="seg" id="seg" role="group" aria-label="Show games with this status"></div>
+  <div class="grid" id="games"><p class="small">Loading…</p></div>
+  <p class="small" id="none" hidden>No game matches that. Try another word or status.</p>
 
-  <div class="bar">
-    <div class="seg" id="seg" role="group" aria-label="Filter by status"></div>
-    <label class="filter">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-      <input id="q" type="search" placeholder="Find a game or creator…" aria-label="Filter games">
-    </label>
+  <section>
+    <h2 class="section-title" style="margin-top:48px">What each status means</h2>
+    <div class="grid key" id="key"></div>
+  </section>
+
+  <section class="box ask">
+    <div><h2>Did you make a port?</h2><p>Send it in. Somebody from the project looks at every game before it's listed.</p></div>
+    <div class="btns"><button class="btn btn-primary" type="button" data-add>+ Add your game</button></div>
+  </section>
+
+  <div class="small text">
+    <p>The list comes from the project's <a href="https://github.com/sp00nznet/xboxrecomp#projects-using-this-toolkit">README</a>. We check each status against the port's own README. “Changed since then” means the port is newer than our check, so it may work better by now.</p>
+    <p>Covers come from xemu's <a href="https://github.com/xemu-project/xdb">Xbox Database</a>. Cover art belongs to its publishers, and is shown only to identify the game.</p>
   </div>
-
-  <div class="grid" id="games"><p class="empty">Loading games…</p></div>
-
-  <p class="updated" style="margin:14px 0 0">Covers come from xemu's <a href="https://github.com/xemu-project/xdb">Xbox Database</a>, found by each game's title ID. Cover art belongs to its publishers and is shown only to identify the game.</p>
-
-  <h2 class="section-title" style="margin-top:40px">What each status means</h2>
-  <div class="key" id="key"></div>
-
-  <section class="cta">
-    <div><h3>Made a port?</h3><p>Send it for review. A moderator or maintainer approves every game before it is listed.</p></div>
-    <button class="btn btn-primary" type="button" data-add>+ Add your game</button>
-  </section>
-
-  <dialog class="add" id="submit" aria-labelledby="addTitle">
-    <header class="dlg-head">
-      <div><h2 id="addTitle">Add your game</h2>
-        <p>3 short steps, about 3 minutes. <b>Nothing is listed until a moderator or maintainer approves it.</b></p></div>
-      <button class="x" type="button" id="addClose" aria-label="Close">×</button>
-    </header>
-    <ol class="stepper">
-      <li><button type="button" data-go="1"><b>1</b><span>Your port</span></button></li>
-      <li><button type="button" data-go="2"><b>2</b><span>How it runs</span></button></li>
-      <li><button type="button" data-go="3"><b>3</b><span>Review and send</span></button></li>
-    </ol>
-
-    <form id="f" class="dlg-body" autocomplete="off" novalidate>
-      <section class="pane" data-step="1">
-        <h3>Your port</h3>
-        <p>Where people can find it.</p>
-        <div class="row">
-          <label class="f">Game name<input type="text" name="game" placeholder="Burnout 3: Takedown" required></label>
-          <label class="f">GitHub repo link<input type="url" name="repo" placeholder="https://github.com/you/your-port" pattern="https://github\.com/[\w.\-]+/[\w.\-]+/?" required></label>
-        </div>
-        <div class="row">
-          <label class="f">Your GitHub name <span class="opt">(optional)</span><input type="text" name="login" placeholder="taken from the link"></label>
-          <label class="f">xboxrecomp version <span class="opt">(optional)</span><input type="text" name="version" placeholder="v0.19.0 (fork)"></label>
-        </div>
-        <div class="row">
-          <label class="f wide">Title ID <span class="opt">(optional, shows your cover)</span><input type="text" name="tid" placeholder="4541005B" maxlength="10" pattern="(0x)?[0-9a-fA-F]{8}">
-            <span class="hint">8 letters and numbers. It is <code>title_id</code> in your game.toml, or find your game on <a href="https://xemu.app/">xemu.app</a>.</span></label>
-        </div>
-        <div class="sub">Runs on</div>
-        <div class="checks" id="plats">
-          <label><input type="checkbox" value="Windows">Windows</label><label><input type="checkbox" value="Linux">Linux</label>
-          <label><input type="checkbox" value="macOS">macOS</label><label><input type="checkbox" value="Steam Deck">Steam Deck</label>
-          <label><input type="checkbox" value="Nintendo Switch">Switch</label>
-        </div>
-      </section>
-
-      <section class="pane" data-step="2" hidden>
-        <h3>How well it runs</h3>
-        <p>Pick the highest one that is true today. A moderator checks it against your README.</p>
-        <div class="levels" id="levels"></div>
-        <div class="sub">Also works</div>
-        <div class="checks" id="works">
-          <label><input type="checkbox" value="Sound">Sound</label><label><input type="checkbox" value="Saves">Saves</label>
-          <label><input type="checkbox" value="Movies">Movies</label><label><input type="checkbox" value="Controller">Controller</label>
-          <label><input type="checkbox" value="Full speed">Full speed</label>
-        </div>
-        <div class="row" style="margin-top:18px">
-          <label class="f wide">Known issues <span class="opt">(optional, one or two short lines)</span><textarea name="issues" maxlength="300" placeholder="Crashes in level 3. No sound in movies."></textarea></label>
-        </div>
-      </section>
-
-      <section class="pane" data-step="3" hidden>
-        <h3>Review and send</h3>
-        <p>This is how your card will look once it is approved.</p>
-        <div class="review">
-          <div id="preview"></div>
-          <div>
-            <div class="sub">What happens next</div>
-            <ol class="flow">
-              <li><b>You send it.</b>GitHub opens a filled-in issue. Sign in and press Create.</li>
-              <li><b>A moderator or maintainer reviews it.</b>They check your repo, that it holds no game files, and that the status matches your README.</li>
-              <li><b>Only approved games are listed.</b>If it needs changes, they reply on the issue.</li>
-            </ol>
-            <label class="agree"><input type="checkbox" name="agree">My repo has no game files, and I understand my game is listed only after a moderator or maintainer approves it.</label>
-          </div>
-        </div>
-      </section>
-    </form>
-
-    <footer class="dlg-foot">
-      <button class="btn btn-ghost" type="button" id="back">← Back</button>
-      <span class="need" id="need" aria-live="polite"></span>
-      <button class="btn btn-primary" type="button" id="next">Next →</button>
-      <a class="btn btn-primary" id="sendBtn" href="#" target="_blank" rel="noopener" hidden>Send for review</a>
-    </footer>
-  </dialog>
 </main>
 <footer class="site-foot" id="site-foot"></footer>
 
-<script src="../site.js?v=202612151103"></script>
+<dialog id="submit" aria-labelledby="addTitle">
+  <header class="dlg-head">
+    <div><h2 id="addTitle">Add your game</h2>
+      <p>3 short steps, about 3 minutes. <b>Nothing is listed until a moderator or maintainer approves it.</b></p></div>
+    <button class="icon-btn dlg-x" type="button" id="addClose" aria-label="Close">×</button>
+  </header>
+  <ol class="stepper">
+    <li><button type="button" data-go="1"><b>1</b><span>Your port</span></button></li>
+    <li><button type="button" data-go="2"><b>2</b><span>How it runs</span></button></li>
+    <li><button type="button" data-go="3"><b>3</b><span>Review and send</span></button></li>
+  </ol>
+
+  <form id="f" class="dlg-body" autocomplete="off" novalidate>
+    <section class="pane" data-step="1">
+      <h3>Your port</h3>
+      <p>Where people can find it.</p>
+      <div class="row">
+        <label class="f">Game name<input type="text" name="game" placeholder="Burnout 3: Takedown" required></label>
+        <label class="f">GitHub repo link<input type="url" name="repo" placeholder="https://github.com/you/your-port" pattern="https://github\.com/[\w.\-]+/[\w.\-]+/?" required></label>
+      </div>
+      <div class="row">
+        <label class="f">Your GitHub name <span class="opt">(optional)</span><input type="text" name="login" placeholder="taken from the link"></label>
+        <label class="f">xboxrecomp version <span class="opt">(optional)</span><input type="text" name="version" placeholder="v0.19.0 (fork)"></label>
+      </div>
+      <div class="row">
+        <label class="f wide">Title ID <span class="opt">(optional, shows your cover)</span><input type="text" name="tid" placeholder="4541005B" maxlength="10" pattern="(0x)?[0-9a-fA-F]{8}">
+          <span class="hint">8 letters and numbers. It is <code>title_id</code> in your game.toml, or find your game on <a href="https://xemu.app/">xemu.app</a>.</span></label>
+      </div>
+      <div class="sub">Runs on</div>
+      <div class="checks" id="plats">
+        <label><input type="checkbox" value="Windows">Windows</label><label><input type="checkbox" value="Linux">Linux</label>
+        <label><input type="checkbox" value="macOS">macOS</label><label><input type="checkbox" value="Steam Deck">Steam Deck</label>
+        <label><input type="checkbox" value="Nintendo Switch">Switch</label>
+      </div>
+    </section>
+
+    <section class="pane" data-step="2" hidden>
+      <h3>How well it runs</h3>
+      <p>Pick the highest one that is true today. A moderator checks it against your README.</p>
+      <div class="levels" id="levels"></div>
+      <div class="sub">Also works</div>
+      <div class="checks" id="works">
+        <label><input type="checkbox" value="Sound">Sound</label><label><input type="checkbox" value="Saves">Saves</label>
+        <label><input type="checkbox" value="Movies">Movies</label><label><input type="checkbox" value="Controller">Controller</label>
+        <label><input type="checkbox" value="Full speed">Full speed</label>
+      </div>
+      <div class="row" style="margin-top:18px">
+        <label class="f wide">Known issues <span class="opt">(optional, one or two short lines)</span><textarea name="issues" maxlength="300" placeholder="Crashes in level 3. No sound in movies."></textarea></label>
+      </div>
+    </section>
+
+    <section class="pane" data-step="3" hidden>
+      <h3>Review and send</h3>
+      <p>This is how your card will look once it is approved.</p>
+      <div class="review">
+        <div id="preview"></div>
+        <div>
+          <div class="sub">What happens next</div>
+          <ol class="flow">
+            <li><b>You send it.</b>GitHub opens a filled-in issue. Sign in and press Create.</li>
+            <li><b>A moderator or maintainer reviews it.</b>They check your repo, that it holds no game files, and that the status matches your README.</li>
+            <li><b>Only approved games are listed.</b>If it needs changes, they reply on the issue.</li>
+          </ol>
+          <label class="agree"><input type="checkbox" name="agree">My repo has no game files, and I understand my game is listed only after a moderator or maintainer approves it.</label>
+        </div>
+      </div>
+    </section>
+  </form>
+
+  <footer class="dlg-foot">
+    <button class="btn btn-ghost" type="button" id="back">← Back</button>
+    <span class="need" id="need" aria-live="polite"></span>
+    <button class="btn btn-primary" type="button" id="next">Next →</button>
+    <a class="btn btn-primary" id="sendBtn" href="#" target="_blank" rel="noopener" hidden>Send for review</a>
+  </footer>
+</dialog>
+
+<script src="../site.js?v=dev"></script>
 <script>
 const LEVELS = [
   ['complete', 'Complete', 'The whole game works, start to finish. Few bugs.'],
@@ -283,7 +256,6 @@ const LEVELS = [
 ];
 const RANK = Object.fromEntries(LEVELS.map(([id], i) => [id, i]));
 const NAME = Object.fromEntries(LEVELS.map(([id, n]) => [id, n]));
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const meter = lv => `<span class="meter" aria-hidden="true">${LEVELS.map((_, i) => `<i class="${i < LEVELS.length - RANK[lv] ? 'on' : ''}"></i>`).join('')}</span>`;
 const badge = lv => `<span class="st lv-${lv}" title="${esc(LEVELS[RANK[lv]][2])}">${NAME[lv]} ${meter(lv)}</span>`;
 const date = d => d ? new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
@@ -294,7 +266,7 @@ let filterS = '';
 
 function card(g, tid) {
   const a = document.createElement('article');
-  a.className = 'game';
+  a.className = 'box hot game';
   a.dataset.s = g.level;
   a.dataset.text = [g.game, g.login, g.platforms, g.summary, NAME[g.level]].join(' ').toLowerCase();
   const who = g.login
@@ -303,14 +275,16 @@ function card(g, tid) {
   a.innerHTML = `
     <a class="cover" ${g.repoUrl ? `href="${esc(g.repoUrl)}"` : ''} aria-hidden="true" tabindex="-1">${ph(g.game || '?')}</a>
     <div class="info">
-      <div>${badge(g.level)}</div>
+      ${badge(g.level)}
       <h3>${esc(g.game || 'Your game')}</h3>
       <div class="by">${who}</div>
       ${g.summary ? `<p class="sum">${esc(g.summary)}</p>` : ''}
-      <div class="meta">${g.version ? `<span class="ver" title="xboxrecomp version">${esc(g.version)}</span>` : ''}${plats}${g.inactive ? '<span class="off">No longer developed</span>' : ''}</div>
-      <div class="foot-row">${g.repoUrl ? `<a class="go" href="${esc(g.repoUrl)}">View project →</a>` : '<span></span>'}
-        <span class="src">${g.pending ? 'Waiting for review' : g.checked ? 'Checked ' + date(g.checked) : 'Status not reviewed yet'}</span></div>
-      <div class="live" hidden></div>
+      <div class="tags">${g.version ? `<span class="ver" title="xboxrecomp version">${esc(g.version)}</span>` : ''}${plats}${g.inactive ? '<span class="off">No longer developed</span>' : ''}</div>
+    </div>
+    <div class="end">
+      <span>${g.pending ? 'Waiting for review' : g.checked ? 'Status checked ' + date(g.checked) : 'Status not checked yet'}</span>
+      ${g.repoUrl ? `<a class="go" href="${esc(g.repoUrl)}">See project →</a>` : '<span></span>'}
+      <span class="live"></span>
     </div>`;
   a.querySelector('.by img')?.addEventListener('error', e => e.target.remove());
   if (g.checked) live(g, a);
@@ -324,24 +298,14 @@ function card(g, tid) {
 
 // Live from GitHub: when each port last changed, and whether it changed after we checked its status.
 // ponytail: 1-hour cache per repo keeps 16 ports + the home page well under GitHub's 60 calls/hour.
-async function repoInfo(repo) {
-  const key = 'gh:repo:' + repo, hit = JSON.parse(localStorage.getItem(key) || 'null');
-  if (hit && Date.now() - hit.t < 36e5) return hit.v;
-  const r = await fetch('https://api.github.com/repos/' + repo);
-  if (!r.ok) throw new Error(r.status);
-  const j = await r.json(), v = { pushed: j.pushed_at, archived: j.archived, stars: j.stargazers_count };
-  localStorage.setItem(key, JSON.stringify({ t: Date.now(), v }));
-  return v;
-}
-const ago = d => { const s = (Date.now() - new Date(d)) / 1000, rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
-  for (const [u, n] of [['year', 31536e3], ['month', 2592e3], ['week', 6048e2], ['day', 864e2], ['hour', 3600]]) if (s >= n) return rtf.format(-Math.floor(s / n), u);
-  return 'just now'; };
+const repoInfo = repo => cached('gh:repo:' + repo, 60, async () => {
+  const j = await (await answer('https://api.github.com/repos/' + repo)).json();
+  return { pushed: j.pushed_at, archived: j.archived, stars: j.stargazers_count };
+});
 function live(g, a) {
   repoInfo(g.repoName).then(r => {
     const el = a.querySelector('.live'), fresh = new Date(r.pushed) > new Date(g.checked + 'T23:59:59Z');
-    el.innerHTML = `<span>Updated ${ago(r.pushed)}</span>${r.stars ? `<span>★ ${r.stars}</span>` : ''}` +
-      (r.archived ? '<span class="flag">Archived</span>' : fresh ? `<span class="flag" title="This port changed after its status was checked. Its status may be out of date.">New changes since check</span>` : '');
-    el.hidden = false;
+    el.innerHTML = `<span${r.archived || fresh ? ' class="flag"' : ''}>${r.archived ? 'Archived, last change' : fresh ? 'Changed since then,' : 'Last change'} ${ago(r.pushed)}</span>${r.stars ? `<span>★ ${r.stars}</span>` : ''}`;
   }).catch(() => {});
 }
 
@@ -357,9 +321,9 @@ function apply() {
 
 // Filter buttons and the key are built from LEVELS, so a new level only needs one line above.
 const seg = document.getElementById('seg');
-seg.innerHTML = `<button type="button" data-s="" aria-pressed="true">ALL <b id="n-all"></b></button>` +
-  LEVELS.map(([id, n]) => `<button type="button" class="lv-${id}" data-s="${id}" aria-pressed="false">${n.toUpperCase()} <b id="n-${id}"></b></button>`).join('');
-document.getElementById('key').innerHTML = LEVELS.map(([id, , d]) => `<div>${badge(id)}<br>${esc(d)}</div>`).join('');
+seg.innerHTML = `<button type="button" data-s="" aria-pressed="true">All <b id="n-all"></b></button>` +
+  LEVELS.map(([id, n]) => `<button type="button" class="lv-${id}" data-s="${id}" aria-pressed="false">${n} <b id="n-${id}"></b></button>`).join('');
+document.getElementById('key').innerHTML = LEVELS.map(([id, , d]) => `<div class="box">${badge(id)}${esc(d)}</div>`).join('');
 
 loadGames().then(gs => {
   gs.sort((a, b) => RANK[a.level] - RANK[b.level]);
@@ -370,9 +334,8 @@ loadGames().then(gs => {
     seg.querySelector(`[data-s="${id}"]`).disabled = !n;
   }
   box.replaceChildren(...gs.map(g => card(g)));
-  box.insertAdjacentHTML('beforeend', '<p class="empty" id="none" hidden>No games match. Try another filter.</p>');
 }).catch(() => {
-  box.innerHTML = '<p class="empty">Could not load the list right now. See the <a href="https://github.com/sp00nznet/xboxrecomp#projects-using-this-toolkit">table on GitHub</a>.</p>';
+  box.innerHTML = '<p class="small text">Could not load the list right now. See the <a href="https://github.com/sp00nznet/xboxrecomp#projects-using-this-toolkit">table on GitHub</a>.</p>';
 });
 
 seg.addEventListener('click', e => {
