@@ -1,6 +1,5 @@
-# Which tests fail now and then on arm64, with one change and without it, and
-# what CTest says at the end on Windows. Only on this work branch; not part of
-# any pull request.
+# Which tests fail now and then on a Mac, with each change and without. Only on
+# this work branch; not part of any pull request.
 name: Now and then
 on:
   push:
@@ -9,32 +8,17 @@ permissions:
   contents: read
 env:
   RECOMP_MUTE: 1
-  TWO: "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 3ec0924094c743e9e449c73e6d7b20374b3d357d=heap-reclaim"
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  ALL: "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 1bd6bb3b3d314e7c2fc26e917e5af47ce3c8e896=gpu-rest=RECOMP_GPU_REST 795725ee74a7e54edaf662db9405edb5194670e1=wait-log 3ec0924094c743e9e449c73e6d7b20374b3d357d=heap-reclaim ef27a063438be4faac53a353147de088670afe9d=vsh-batch=RECOMP_VSH_BATCH 1d008137de1c1a67953aeb4354cd365975f6828a=raster-spans=RECOMP_RASTER_SPANS"
 jobs:
-  arm64:
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [1, 2]
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - run: |
-          sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1
-          bash ci/repeat.sh 20 $TWO
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - run: |
-          bash ci/alone.sh $TWO
-          for l in ../main.log ../heap-reclaim.log; do echo "== $l"; grep -c " Passed " $l; sed -n '/tests passed/,$p' $l; done
+          git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
+          cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+          CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/repeat.sh 8 $ALL
