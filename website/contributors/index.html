@@ -157,8 +157,9 @@ if (everyone) {
     const lead = /maintainer/i.test(g.name), section = document.createElement('section');
     section.className = 'group';
     section.innerHTML = `<h2 class="section-title">${esc(TITLES[g.name] || g.name)}<small>${g.people.length}</small></h2><div class="${lead ? '' : 'grid'}"></div>`;
-    for (const p of g.people.sort((a, b) => count(b) - count(a) || changes(b) - changes(a))) {          // most active first
-      p.work = byRelease(p.text, list).map(w => w.release ? w : { ...w, release: list.find(r => r.version === FROM_GIT[p.name]) });
+    for (const p of g.people) p.work = byRelease(p.text, list).map(w => w.release ? w : { ...w, release: list.find(r => r.version === FROM_GIT[p.name]) });
+    const age = p => (list.indexOf(p.work[0].release) + 1) || Infinity;          // 1: helped with the newest release
+    for (const p of g.people.sort((a, b) => age(a) - age(b) || count(b) - count(a) || changes(b) - changes(a))) {
       const box = lead ? leadCard(p, count(p), list[0]) : card(p, count(p));
       cards.push([box, [p.name, p.login, p.text, ...p.work.map(w => w.release && `${w.release.version} ${w.release.name}`)].join(' ').toLowerCase()]);
       section.lastElementChild.append(box);

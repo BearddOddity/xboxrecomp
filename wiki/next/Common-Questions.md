@@ -40,7 +40,7 @@ Yes. [[Practice Without a Game]] uses a tiny test file that comes with xboxrecom
 
 ### Which game should I start with?
 
-A small one that plays offline. [[Pick Your Game]] shows how to check yours in a minute.
+A small one that plays offline. [[Pick Your Game]] shows how to check yours in two minutes.
 
 ### How do I get a game onto my PC?
 

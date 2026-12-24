@@ -135,9 +135,12 @@ fromApi('/releases/latest').then(r => {
 fromApi('').then(r => Object.assign($('stars'), { hidden: false,
   textContent: `★ ${Intl.NumberFormat('en', { notation: 'compact' }).format(r.stargazers_count)}` })).catch(() => {});
 
-fromApi('/contributors?per_page=100').then(list => {
-  $('faces').append(...list.filter(c => c.type === 'User').slice(0, 12).map(c => el('img', { src: c.avatar_url + '&s=92', alt: '', title: c.login, loading: 'lazy' })));
-  $('crewText').textContent = `${list.length >= 100 ? '100+' : list.length} people have sent code. Meet everyone →`;
+fromApi('/contributors?per_page=100').then(list => $('faces').append(...list.filter(c => c.type === 'User').slice(0, 12)
+  .map(c => el('img', { src: c.avatar_url + '&s=92', alt: '', title: c.login, loading: 'lazy' })))).catch(() => {});
+
+// Counted in the same list as on the contributors page.
+cached('gh:people', 15, () => fromMain('CONTRIBUTORS.md')).then(text => {
+  $('crewText').textContent = `${text.match(/^### /gm).length} people have helped. Meet everyone →`;
 }).catch(() => {});
 
 // Game covers, best-running first. Two ports of one game share a cover.
