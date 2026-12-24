@@ -135,8 +135,7 @@ def _install(sections, entry_point, kernel_thunk_addr, origin):
 
     rdata = by_name.get(".rdata")
     data = by_name.get(".data")
-    # Some titles (the Dashboard among them) ship no .rdata; .data then stands
-    # in for the read-only range.
+    # Some titles ship no .rdata; .data then stands in for the read-only range.
     rdata = rdata or data
     data = data or rdata
     if rdata:
