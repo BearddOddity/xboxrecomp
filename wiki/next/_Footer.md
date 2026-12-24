@@ -1,0 +1,1 @@
+These pages are for **xboxrecomp vNEXT**. Found a mistake, or something that isn't clear? Tell us on [Discord](https://discord.gg/CRpzGWZFcu). For the technical details, see [[Every Doc in Plain Words]].

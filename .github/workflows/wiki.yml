@@ -1,0 +1,79 @@
+# The GitHub Wiki and the website are made from wiki/ and website/. This checks
+# them, and publishes them when a change lands on the contribution branch.
+# The draft in wiki/next/ is checked too, but never published. See wiki/README.md.
+name: Wiki and website
+
+on:
+  pull_request:                 # all of them: a change to a tool can make a page wrong
+  push:
+    branches: [contribution]
+    paths: ["wiki/**", "website/**", ".github/workflows/wiki.yml"]
+  schedule:
+    - cron: "47 6 * * *"        # daily, after "Sync main from upstream"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Is a new version of xboxrecomp out? Type it here (like v0.20.0) to publish the draft as its pages"
+      overwrite:
+        description: "Replace changes made by hand"
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Is everything on the pages true, and does every link work?
+        run: python3 wiki/wiki.py check
+
+      # A new release, or a document or tool that the Wiki doesn't mention yet.
+      # A warning on a pull request; the daily run turns red.
+      - name: Is the Wiki missing anything?
+        run: |
+          python3 wiki/wiki.py behind | tee missing.txt
+          status=${PIPESTATUS[0]}
+          sed -n 's/^- /::warning title=Wiki::/p' missing.txt
+          [ '${{ github.event_name }}' != schedule ] || exit $status
+
+  publish:
+    needs: check
+    if: >-
+      github.repository == 'BearddOddity/xboxrecomp' && github.ref == 'refs/heads/contribution' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+    concurrency: publish-wiki
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Let Git send changes
+        run: |
+          gh auth setup-git
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Turn the draft into the pages of the new version
+        if: inputs.release
+        env:
+          VERSION: ${{ inputs.release }}
+        run: |
+          python3 wiki/wiki.py release "$VERSION"
+          python3 wiki/wiki.py check
+          git add wiki
+          git commit -q -m "Wiki: pages for xboxrecomp $VERSION"
+          git push -q
+
+      - name: Publish to the GitHub Wiki and the website
+        run: python3 wiki/wiki.py publish ${{ inputs.overwrite && '--overwrite' || '' }}
+
+      # GitHub doesn't rebuild the website by itself after a push from a workflow.
+      - name: Rebuild the website
+        run: gh api --silent -X POST "repos/$GITHUB_REPOSITORY/pages/builds"

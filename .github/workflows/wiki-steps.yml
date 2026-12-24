@@ -1,0 +1,67 @@
+# Follows the Wiki's steps on a clean Windows PC, the way a reader would: every
+# command, file and double-click, with two tiny made-up games (wiki/testgame.py).
+# It stops where a page is wrong. How the Wiki works: wiki/README.md.
+name: Wiki steps on Windows
+
+on:
+  pull_request:
+    paths: ["wiki/**", "templates/new-game/**", ".github/workflows/wiki-steps.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  follow:
+    name: ${{ matrix.version }}, a game that ${{ matrix.game }}
+    runs-on: windows-2022        # has Visual Studio 2022, like the set-up page says
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [newest release, next]
+        game: [crashes, waits]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Make the test games
+        run: |
+          py -3 wiki/testgame.py 'C:\testgame'
+          version=next
+          [ '${{ matrix.version }}' = next ] || version=$(ls wiki | grep '^v[0-9]' | sort -V | tail -1)
+          echo "pages=wiki/$version" >> "$GITHUB_ENV"
+
+      # The next update isn't out, so there is nothing for the set-up page to download yet.
+      - name: Set up the PC
+        run: |
+          if [ "$pages" = wiki/next ]; then
+            git clone -q . /c/recomp/xboxrecomp
+            py -3 -m pip install -q capstone
+          else
+            py -3 wiki/trypage.py "$pages/Set-Up-Your-PC.md" --in 'C:\'
+          fi
+
+      - name: Practice, recompile, fix the crash and save the project
+        if: matrix.game == 'crashes'
+        run: |
+          py -3 wiki/trypage.py --in 'C:\recomp\xboxrecomp' \
+            "$pages/Practice-Without-a-Game.md" \
+            "$pages/Recompile-Your-Game.md" \
+            "$pages/Run-Your-Game.md" \
+            "$pages/Find-Out-Why-It-Crashes.md" \
+            "$pages/Put-Your-Port-on-GitHub.md"
+
+      - name: Recompile, and get past the graphics wait
+        if: matrix.game == 'waits'
+        run: |
+          py -3 wiki/trypage.py --in 'C:\recomp\xboxrecomp' --swap 'crashes.iso => waits.iso' \
+            "$pages/Recompile-Your-Game.md" \
+            "$pages/Run-Your-Game.md" \
+            "$pages/Fix-a-Problem.md"
+
+      - name: The game's log
+        if: always()
+        run: cat /c/recomp/my-game/log.txt || true

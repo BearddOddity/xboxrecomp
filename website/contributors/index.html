@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who makes xboxrecomp</title>
+<meta name="description" content="Everyone who has helped xboxrecomp, and what each of them did, release by release.">
+<link rel="icon" type="image/svg+xml" href="../icon.svg">
+<link rel="stylesheet" href="../style.css?v=dev">
+<style>
+  .group { margin: 0 0 48px; }
+  .person { display: flex; flex-direction: column; gap: 14px; }
+  .who { display: flex; gap: 14px; align-items: center; }
+  .who > div { min-width: 0; }
+  .who b { display: block; font-size: 17px; line-height: 1.3; }
+  .who small { font: 13px/1.5 var(--mono); color: var(--muted); }
+  .who a { color: var(--muted); }
+  .who a:hover { color: var(--accent); }
+  .avatar { flex: none; display: grid; place-items: center; width: 52px; height: 52px; object-fit: cover; background: var(--bg-3); color: var(--accent); font: 700 20px var(--mono); }
+  .release { margin: 0; padding-top: 12px; border-top: 1px solid var(--line); font: 700 13px/1.4 var(--mono); color: var(--accent); }
+  .release span { color: var(--muted); font-weight: 400; }
+  /* Six lines of text in every card, whether it's one thing or three, so cards in a row match. */
+  .did { flex: 1; display: grid; align-content: start; gap: 8px; margin: 0; padding: 0; list-style: none; font-size: 14.5px; line-height: 1.5; color: var(--muted); }
+  .did li { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+  .did li:first-child:nth-last-child(2), .did li:first-child:nth-last-child(2) ~ li { -webkit-line-clamp: 3; }
+  .did li:first-child:nth-last-child(3), .did li:first-child:nth-last-child(3) ~ li { -webkit-line-clamp: 2; }
+  .did strong { color: var(--text); font-weight: 600; }
+  .did code { padding: 1px 4px; }
+  .more { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--accent); font: 700 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
+  .more:hover { text-shadow: var(--glow); }
+  .lead-card .avatar { width: 72px; height: 72px; }
+  .lead-card p { margin: 0; }
+  .lead-card .release { margin-top: 10px; padding: 0; border: 0; }
+  .dlg-body .release { margin: 28px 0 10px; font-size: 15px; }
+  .dlg-body .release:first-child { margin-top: 0; padding-top: 0; border: 0; }
+  .dlg-body h4 { margin: 18px 0 6px; font-size: 15px; }
+  .dlg-body ul { padding-left: 20px; }
+  .dlg-body li { margin: 6px 0; }
+</style>
+<script>document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../">
+    <img src="../icon.svg" alt="" width="32" height="32">
+    <span>xboxrecomp</span>
+  </a>
+  <span class="unofficial" title="Unofficial open-source project. Not made by or affiliated with Microsoft or Xbox.">UNOFFICIAL OPEN-SOURCE PROJECT</span>
+  <nav class="topnav" aria-label="Site"><a class="nav-home" href="../">Home page</a><a href="../guide/">Wiki</a><a href="../games/">Games</a><a href="../contributors/" aria-current="page">Contributors</a></nav>
+  <button class="icon-btn" id="themeBtn" aria-label="Switch light or dark theme">
+    <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    <svg class="moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+  </button>
+</header>
+
+<main class="page">
+  <section class="page-head">
+    <div>
+      <h1>Who makes <span>xboxrecomp</span></h1>
+      <p class="lead text">Everyone who sent code, tried a game or reported a problem. The newest work comes first, release by release. This page reads the project's <a href="https://github.com/sp00nznet/xboxrecomp/blob/main/CONTRIBUTORS.md">CONTRIBUTORS.md</a>, so every new release shows up by itself.</p>
+    </div>
+    <div class="side">
+      <div class="chips" id="counts"></div>
+      <label class="filter">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input id="q" type="search" placeholder="Find a person, game or release" aria-label="Find a person, game or release">
+      </label>
+    </div>
+  </section>
+
+  <div id="groups"><p class="small group">Loading…</p></div>
+  <p class="small group" id="none" hidden>Nobody matches that. Try a shorter word.</p>
+
+  <section class="box ask">
+    <div><h2>Want your name here?</h2><p>Try a game and tell us what breaks, or send a fix. Reports count too.</p></div>
+    <div class="btns"><a class="btn btn-primary" href="../guide/#/Share-Your-Fixes">How to help</a><a class="btn btn-ghost" href="https://discord.gg/CRpzGWZFcu">Discord</a></div>
+  </section>
+
+  <p class="small text">Is somebody missing, or is a line wrong? Open a pull request that changes <a href="https://github.com/sp00nznet/xboxrecomp/blob/main/CONTRIBUTORS.md">CONTRIBUTORS.md</a>.</p>
+</main>
+<footer class="site-foot" id="site-foot"></footer>
+
+<dialog id="person" aria-labelledby="personName">
+  <header class="dlg-head"><div class="who" id="personWho"></div><button class="icon-btn dlg-x" type="button" id="personClose" aria-label="Close">×</button></header>
+  <div class="dlg-body text" id="personWork"></div>
+</dialog>
+
+<script src="../site.js?v=dev"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script type="module">
+import { releases, groups, byRelease } from './entries.js?v=dev';
+
+const $ = id => document.getElementById(id);
+marked.use({ renderer: { html: h => esc(typeof h === 'string' ? h : h.text) } });     // no raw HTML from the file
+
+const TITLES = { 'Maintainer': 'Project lead', 'Contributors': 'Code and fixes', 'Issue reports and testing': 'Bug reports and testing' };
+// Two entries name no change, so nothing in the file says when they came in. Git does.
+const FROM_GIT = { 'jv36': 'v0.11.0', 'LukeWarm': 'v0.11.0' };
+
+const label = r => r ? `${esc(r.version)} <span>“${esc(r.name)}”</span>` : '';
+const profile = p => `https://github.com/${encodeURIComponent(p.login)}`;
+const who = (p, commits) => `
+  ${p.login ? `<img class="avatar" src="${profile(p)}.png?size=168" alt="" loading="lazy">` : `<span class="avatar" aria-hidden="true">${esc(p.name[0])}</span>`}
+  <div><b>${esc(p.name)}</b><small>${p.login ? `<a href="${profile(p)}">@${esc(p.login)}</a>` : ''}${commits ? ` · ${commits} commit${commits > 1 ? 's' : ''}` : ''}</small></div>`;
+// "- **What** (#12) — why" as one line of text, without the list inside it.
+const oneLine = block => marked.parseInline(block.text.replace(/^-\s+/, '').split(/\n\s+- /)[0].replace(/\s+/g, ' '));
+// "#123" becomes a link. "&#39;" is an apostrophe, and stays one.
+const withLinks = html => html.replace(/&#\d+;|#(\d+)(?![^<]*>)/g, (all, n) => n ? `<a href="https://github.com/${SDK}/pull/${n}">${all}</a>` : all);
+
+function card(p, commits) {
+  const box = document.createElement('article');
+  box.className = 'box hot person';
+  const newest = p.work[0], things = newest.blocks.filter(b => !b.heading);
+  const items = things.filter(b => b.text.startsWith('- '));
+  box.innerHTML = `
+    <div class="who">${who(p, commits)}</div>
+    <h3 class="release">${label(newest.release)}</h3>
+    <ul class="did">${(items.length ? items : things).slice(0, 3).map(b => `<li><span>${oneLine(b)}</span></li>`).join('')}</ul>
+    <button class="more" type="button">${p.work.length > 1 ? `All ${p.work.length} releases` : 'Read all of it'}</button>`;
+  box.querySelector('.more').onclick = () => {
+    $('personWho').innerHTML = who(p, commits);
+    $('personWho').querySelector('b').id = 'personName';
+    $('personWork').innerHTML = p.work.map(({ release, blocks }) =>
+      `<h3 class="release">${label(release)}${release?.date ? ` <span>· ${esc(release.date)}</span>` : ''}</h3>` +
+      withLinks(marked.parse(blocks.map(b => b.heading ? `\n#### ${b.text.slice(1, -1).replace(/\s+/g, ' ')}\n` : b.text.startsWith('- ') ? b.text : `\n${b.text}\n`).join('\n')))).join('');
+    $('person').showModal();
+    $('personWork').scrollTop = 0;
+  };
+  return box;
+}
+
+function leadCard(p, commits, release) {
+  const box = document.createElement('article');
+  box.className = 'box across lead-card';
+  box.innerHTML = `<div class="who">${who(p, commits)}</div>
+    <div><p>${marked.parseInline(p.text.trim().replace(/\s+/g, ' '))}</p>
+    ${release ? `<h3 class="release">Newest release: ${label(release)} <span>· ${esc(release.date)}</span></h3>` : ''}</div>`;
+  return box;
+}
+
+$('personClose').onclick = () => $('person').close();
+$('person').onclick = e => { if (e.target === $('person')) $('person').close(); };       // a click beside it
+
+let everyone, list = [], commits = {};
+try {
+  everyone = groups(await cached('gh:people', 15, () => fromMain('CONTRIBUTORS.md')));
+  list = await cached('gh:releases', 15, async () => releases(await fromMain('README.md'))).catch(() => []);
+  commits = Object.fromEntries((await fromApi('/contributors?per_page=100').catch(() => [])).map(c => [c.login.toLowerCase(), c.contributions]));
+} catch {
+  $('groups').innerHTML = `<p class="small group text">Could not load the list right now. It's also on GitHub: <a href="https://github.com/${SDK}/blob/main/CONTRIBUTORS.md">CONTRIBUTORS.md</a>.</p>`;
+}
+if (everyone) {
+  $('groups').replaceChildren();
+  const cards = [];
+  for (const g of everyone) {
+    const count = p => commits[p.login.toLowerCase()] || 0, changes = p => (p.text.match(/#\d+/g) || []).length;
+    const lead = /maintainer/i.test(g.name), section = document.createElement('section');
+    section.className = 'group';
+    section.innerHTML = `<h2 class="section-title">${esc(TITLES[g.name] || g.name)}<small>${g.people.length}</small></h2><div class="${lead ? '' : 'grid'}"></div>`;
+    for (const p of g.people.sort((a, b) => count(b) - count(a) || changes(b) - changes(a))) {          // most active first
+      p.work = byRelease(p.text, list).map(w => w.release ? w : { ...w, release: list.find(r => r.version === FROM_GIT[p.name]) });
+      const box = lead ? leadCard(p, count(p), list[0]) : card(p, count(p));
+      cards.push([box, [p.name, p.login, p.text, ...p.work.map(w => w.release && `${w.release.version} ${w.release.name}`)].join(' ').toLowerCase()]);
+      section.lastElementChild.append(box);
+      box.querySelector('img')?.addEventListener('error', e => e.target.replaceWith(Object.assign(document.createElement('span'), { className: 'avatar', textContent: p.name[0] })));
+    }
+    $('groups').append(section);
+  }
+  const people = everyone.flatMap(g => g.people), now = list[0];
+  $('counts').innerHTML = `<span class="chip">People <b>${people.length}</b></span>` +
+    (now ? `<span class="chip">New in ${esc(now.version)} <b>${people.filter(p => p.work[0].release === now).length}</b></span>` : '');
+  $('q').oninput = () => {
+    const words = $('q').value.toLowerCase().split(/\s+/);
+    for (const [box, text] of cards) box.hidden = !words.every(w => text.includes(w));
+    for (const section of $('groups').children) section.hidden = !section.querySelector('article:not([hidden])');
+    $('none').hidden = !!$('groups').querySelector('article:not([hidden])');
+  };
+}
+</script>
+</body>
+</html>
