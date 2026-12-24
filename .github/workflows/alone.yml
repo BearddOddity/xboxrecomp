@@ -1,5 +1,5 @@
-# Which tests fail now and then on a Mac, with each change and without. Only on
-# this work branch; not part of any pull request.
+# How a sleeping GPU thread wakes on a Mac, and which tests fail now and then
+# there. Only on this work branch; not part of any pull request.
 name: Now and then
 on:
   push:
@@ -9,11 +9,10 @@ permissions:
 env:
   RECOMP_MUTE: 1
   HOMEBREW_NO_AUTO_UPDATE: 1
-  ALL: "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 1bd6bb3b3d314e7c2fc26e917e5af47ce3c8e896=gpu-rest=RECOMP_GPU_REST 795725ee74a7e54edaf662db9405edb5194670e1=wait-log 3ec0924094c743e9e449c73e6d7b20374b3d357d=heap-reclaim ef27a063438be4faac53a353147de088670afe9d=vsh-batch=RECOMP_VSH_BATCH 1d008137de1c1a67953aeb4354cd365975f6828a=raster-spans=RECOMP_RASTER_SPANS"
 jobs:
   mac:
     runs-on: macos-15-intel
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,4 +20,5 @@ jobs:
       - run: |
           git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
           cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
-          CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/repeat.sh 8 $ALL
+      - run: CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/rest.sh a14cc2095af41e78e5df99b2d22f918257a65289
+      - run: CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/repeat.sh 20 e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 795725ee74a7e54edaf662db9405edb5194670e1=wait-log a14cc2095af41e78e5df99b2d22f918257a65289=gpu-rest=RECOMP_GPU_REST

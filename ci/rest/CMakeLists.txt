@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(gr C)
+set(CMAKE_C_STANDARD 11)
+add_subdirectory(${SRC}/tests/nv2a_gpu_rest t)
+add_executable(gr gr.c)
+target_include_directories(gr PRIVATE ${SRC}/src/kernel ${SRC}/src)
+target_link_libraries(gr PRIVATE xboxrecomp)
