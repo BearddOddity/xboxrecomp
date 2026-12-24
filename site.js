@@ -1,10 +1,38 @@
+// Shared by every page: the theme button, the footer, and the lists that come live from GitHub.
+
 // Folder this file is served from = site root, at any page depth.
 const SITE_ROOT = new URL('.', document.currentScript.src).href;
+const SDK = 'sp00nznet/xboxrecomp';
 
-// Shared by every page: theme button + site footer. Links are built from this file's own URL,
-// so the same footer works at any depth (/, /contributors/, /guide/, 404).
+// Keeps an answer from GitHub for a while, so visitors stay well under its limit of 60 calls an hour.
+async function cached(key, minutes, ask) {
+  const hit = JSON.parse(localStorage.getItem(key) || 'null');
+  if (hit && Date.now() - hit.t < minutes * 60e3) return hit.v;
+  const v = await ask();
+  try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), v })); } catch {}
+  return v;
+}
+async function answer(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status);
+  return r;
+}
+const fromApi = (path, repo = SDK) => cached('gh:' + repo + path, 15, async () => (await answer(`https://api.github.com/repos/${repo}${path}`)).json());
+const fromMain = async file => (await answer(`https://raw.githubusercontent.com/${SDK}/main/${file}`)).text();
+
+// "3 weeks ago"
+function ago(date) {
+  const s = (Date.now() - new Date(date)) / 1000, say = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+  for (const [unit, n] of [['year', 31536e3], ['month', 2592e3], ['week', 6048e2], ['day', 864e2], ['hour', 3600], ['minute', 60]])
+    if (s >= n) return say.format(-Math.floor(s / n), unit);
+  return 'just now';
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Theme button and footer. Links are built from this file's own address, so the same footer works at
+// any depth (/, /contributors/, /guide/, 404).
 (() => {
-  const root = new URL('.', document.currentScript.src).href;
+  const root = SITE_ROOT;
   const btn = document.getElementById('themeBtn');
   if (btn) btn.onclick = () => {
     const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -25,16 +53,10 @@ const SITE_ROOT = new URL('.', document.currentScript.src).href;
 })();
 
 // Games list = the "Projects Using This Toolkit" table in upstream README (that table is the source of truth).
-// Cached 15 min like the rest. Used by the home page strip and /games/.
+// Used by the home page and /games/.
 async function loadGames() {
-  const key = 'gh:games', hit = JSON.parse(localStorage.getItem(key) || 'null');
-  let sec = hit && Date.now() - hit.t < 15 * 60e3 ? hit.v : null;
-  if (!sec) {
-    const r = await fetch('https://raw.githubusercontent.com/sp00nznet/xboxrecomp/main/README.md');
-    if (!r.ok) throw new Error(r.status);
-    sec = ((await r.text()).split(/^## Projects Using This Toolkit/m)[1] || '').split(/^## /m)[0];
-    try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), v: sec })); } catch {}
-  }
+  const sec = await cached('gh:games', 15, async () =>
+    ((await fromMain('README.md')).split(/^## Projects Using This Toolkit/m)[1] || '').split(/^## /m)[0]);
   // Our hand-checked levels (games/status.json) beat the README's three words. ponytail: static file, edited by a maintainer.
   const checked = await fetch(SITE_ROOT + 'games/status.json').then(r => r.ok ? r.json() : {}).catch(() => ({}));
   const link = s => s.match(/\[([^\]]+)\]\((https:\/\/github\.com\/[^)\s]+)\)/) || [];
@@ -58,15 +80,10 @@ const TITLE_IDS = { '007: nightfire': '45410026', 'amped 2': '4d530041', 'blinx 
 const xdbCover = tid => { const n = parseInt(tid, 16);
   return `https://raw.githubusercontent.com/xemu-project/xdb/master/titles/${String.fromCharCode(n >>> 24, (n >>> 16) & 255)}/${String(n & 0xffff).padStart(3, '0')}/cover_front_thumbnail.jpg`; };
 async function titleId(g) {
-  const key = 'gh:tid:' + g.repoUrl, hit = JSON.parse(localStorage.getItem(key) || 'null');
-  let tid = hit && Date.now() - hit.t < 864e5 ? hit.v : null;
-  if (tid == null && g.repoUrl) {
-    try {
-      const r = await fetch(g.repoUrl.replace('https://github.com/', 'https://raw.githubusercontent.com/') + '/HEAD/game.toml');
-      tid = r.ok ? ((await r.text()).match(/^\s*title_id\s*=\s*["']?(?:0x)?([0-9a-f]{8})\b/im) || [, ''])[1].toLowerCase() : '';
-      localStorage.setItem(key, JSON.stringify({ t: Date.now(), v: tid }));
-    } catch { tid = ''; }
-  }
+  const tid = g.repoUrl && await cached('gh:tid:' + g.repoUrl, 24 * 60, async () => {
+    const r = await fetch(g.repoUrl.replace('https://github.com/', 'https://raw.githubusercontent.com/') + '/HEAD/game.toml');
+    return r.ok ? ((await r.text()).match(/^\s*title_id\s*=\s*["']?(?:0x)?([0-9a-f]{8})\b/im) || [, ''])[1].toLowerCase() : '';
+  }).catch(() => '');
   const name = g.game.toLowerCase().replace(/^jsrf: /, '');
   return tid || Object.entries(TITLE_IDS).find(([k]) => name.startsWith(k))?.[1] || '';
 }

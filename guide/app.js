@@ -1,9 +1,15 @@
-// xboxrecomp wiki site: renders the wiki's Markdown pages (pages/*.md) in the browser.
-// The wiki stays the single source of text; this file only adds layout, icons and search.
+// The Wiki on the website: shows the same Markdown pages as the GitHub Wiki, and adds the menu,
+// icons, search and versions. pages/versions.json lists the versions, newest first, and
+// pages/<version>/ holds the pages of each (wiki/wiki.py puts them there).
+// Addresses: #/Page is the newest version's page, #/v0.19.0/Page is that version's.
 
 const $ = (s, el = document) => el.querySelector(s);
 const slug = name => name.trim().replace(/[?]/g, '').replace(/\s+/g, '-');
 const cache = {};
+const DRAFT = 'next';        // only there in a preview on your own PC
+let versions = [], version = '';
+const versionName = v => v === DRAFT ? 'next update (draft)' : v;
+const link = (page, anchor = '', v = version) => `#/${v === versions[0] ? '' : v + '/'}${page}${anchor}`;
 
 // Small line icons, one per page. Unknown pages fall back to "doc".
 const ICONS = {
@@ -32,13 +38,25 @@ const ICONS = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
   pin: '<path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/>',
+  monitor: '<rect x="3" y="4" width="18" height="12" rx="1"/><path d="M9 20h6M12 16v4"/>',
+  star: '<path d="M12 3l2.7 5.8 6.3.8-4.6 4.3 1.2 6.3L12 17l-5.6 3.2 1.2-6.3L3 9.6l6.3-.8z"/>',
 };
 const PAGE_ICON = {
-  'Home': 'list', 'Is-This-For-Me': 'compass', 'Set-Up-Your-PC': 'wrench', 'Your-First-Run': 'play',
-  'Game-Repo-Workflow': 'folder', 'Getting-Started': 'rocket', 'Common-Issues': 'alert', 'Debugging': 'bug', 'Crash-Address-Cheat-Sheet': 'pin',
-  'Road-to-the-Title-Screen': 'flag', 'Asking-for-Help': 'chat', 'How-It-Works': 'gear', 'Choosing-a-Game': 'target',
-  'Environment-Variables': 'sliders', 'Tools': 'box', 'xboxrecomp-CLI': 'terminal', 'Glossary': 'book', 'FAQ': 'help',
-  'Contributing': 'heart',
+  'Home': 'home', 'Is-This-For-Me': 'compass', 'Set-Up-Your-PC': 'wrench', 'Practice-Without-a-Game': 'play',
+  'Pick-Your-Game': 'target', 'Recompile-Your-Game': 'rocket', 'Run-Your-Game': 'monitor', 'Get-to-the-Title-Screen': 'flag',
+  'Put-Your-Port-on-GitHub': 'folder', 'Fix-a-Problem': 'alert', 'Find-Out-Why-It-Crashes': 'bug', 'Look-Up-a-Crash-Address': 'pin',
+  'Ask-for-Help': 'chat', 'How-It-Works': 'gear', 'Lessons-From-17-Games': 'level', 'Game-Switches': 'sliders', 'What-Each-Tool-Does': 'box',
+  'Build-With-xbr': 'terminal', 'Words-Explained': 'book', 'Common-Questions': 'help', 'Every-Doc-in-Plain-Words': 'list',
+  'New-in-This-Release': 'star', 'Share-Your-Fixes': 'heart',
+};
+// Pages that had another name before v0.19.0's rewrite, so old links keep working.
+const RENAMED = {
+  'Check-Your-PC': 'Set-Up-Your-PC', 'Your-First-Run': 'Practice-Without-a-Game', 'Choosing-a-Game': 'Pick-Your-Game',
+  'Getting-Started': 'Recompile-Your-Game', 'Road-to-the-Title-Screen': 'Get-to-the-Title-Screen',
+  'What-17-Games-Taught-Us': 'Get-to-the-Title-Screen', 'Game-Repo-Workflow': 'Put-Your-Port-on-GitHub',
+  'Common-Issues': 'Fix-a-Problem', 'Debugging': 'Find-Out-Why-It-Crashes', 'Crash-Address-Cheat-Sheet': 'Look-Up-a-Crash-Address',
+  'Asking-for-Help': 'Ask-for-Help', 'Environment-Variables': 'Game-Switches', 'Tools': 'What-Each-Tool-Does',
+  'xboxrecomp-CLI': 'Build-With-xbr', 'Glossary': 'Words-Explained', 'FAQ': 'Common-Questions', 'Contributing': 'Share-Your-Fixes',
 };
 const icon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.doc}</svg>`;
 const pageIcon = page => icon(PAGE_ICON[page] || 'doc');
@@ -50,10 +68,10 @@ const cssify = svg => svg.replace(/<[a-z][^>]*>/g, tag => {
   return css.length ? tag.replace(/\s*(\/?)>$/, ` style="${css.join(';')}"$1>`) : tag;
 });
 
-// Pipeline picture for How It Works.
+// Picture for How It Works, with the words of the table below it.
 function pipelineSvg() {
-  const steps = [['XBE', 'your game'], ['parse', 'xbe_parser'], ['find', 'disasm'], ['label', 'func_id'],
-    ['ABI', 'abi_analysis'], ['lift', 'recomp'], ['build', 'CMake'], ['.exe', 'native']];
+  const steps = [['.xbe', 'your game'], ['Read', 'xbe_parser'], ['Find', 'disasm'], ['Recognise', 'func_id'],
+    ['Work out', 'abi_analysis'], ['Translate', 'recomp'], ['Build', 'CMake'], ['Your port', 'on your PC']];
   const w = 96, gap = 14;
   const boxes = steps.map(([t, s], i) => {
     const x = i * (w + gap), last = i === steps.length - 1, first = i === 0;
@@ -66,7 +84,7 @@ function pipelineSvg() {
     </g>`;
   }).join('');
   const total = steps.length * (w + gap) - gap;
-  return cssify(`<svg class="pipeline" viewBox="0 0 ${total} 84" role="img" aria-label="Pipeline: ${steps.map(s => s[0]).join(', then ')}">${boxes}</svg>`);
+  return cssify(`<svg class="pipeline" viewBox="0 0 ${total} 84" role="img" aria-label="The steps: ${steps.map(s => s[0]).join(', then ')}">${boxes}</svg>`);
 }
 
 // ---------- Markdown ----------
@@ -82,21 +100,22 @@ marked.use({
       let id = ghSlug(raw), n = headingIds.get(id) || 0;
       headingIds.set(id, n + 1);
       if (n) id += '-' + n;
-      return `<h${level} id="${id}">${text}<a class="anchor" href="#/${current}#${id}" aria-label="Link to this section">#</a></h${level}>`;
+      return `<h${level} id="${id}">${text}<a class="anchor" href="${link(current)}#${id}" aria-label="Link to this section">#</a></h${level}>`;
     },
   },
 });
 const wikiLinks = md => md.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, a, b) => {
   const [text, page] = b ? [a, b] : [a, a];
-  return `[${text}](#/${slug(page)})`;
+  return `[${text}](${link(slug(page))})`;
 });
 
-async function load(page) {
-  if (!(page in cache)) {
-    const r = await fetch(`pages/${page}.md`, { cache: 'no-cache' });
-    cache[page] = r.ok ? await r.text() : null;
+async function load(page, v = version) {
+  const key = v + '/' + page;
+  if (!(key in cache)) {
+    const r = await fetch(`pages/${key}.md`, { cache: 'no-cache' });
+    cache[key] = r.ok ? await r.text() : null;
   }
-  return cache[page];
+  return cache[key];
 }
 
 function enhance(root) {
@@ -136,6 +155,8 @@ function enhance(root) {
     t.replaceWith(w);
     w.appendChild(t);
   });
+  // Long names of switches may break after an underscore, so tables fit on a phone.
+  root.querySelectorAll('td code').forEach(c => { c.innerHTML = c.innerHTML.replace(/_/g, '_<wbr>'); });
   root.querySelectorAll('pre').forEach(pre => {
     const b = document.createElement('button');
     b.className = 'copy';
@@ -148,149 +169,144 @@ function enhance(root) {
     pre.appendChild(b);
   });
   // In-page anchors (#1-setup) -> keep them on this page.
-  root.querySelectorAll('a[href^="#"]:not([href^="#/"])').forEach(a => a.setAttribute('href', `#/${current}${a.getAttribute('href')}`));
-  // Page links as GitHub wikis write them (Debugging, Common-Issues#7-crash-...) -> site routes.
+  root.querySelectorAll('a[href^="#"]:not([href^="#/"])').forEach(a => a.setAttribute('href', link(current, a.getAttribute('href'))));
+  // Page links as GitHub wikis write them (Fix-a-Problem, Fix-a-Problem#the-graphics-wait) -> site routes.
   root.querySelectorAll('a[href]').forEach(a => {
     const m = a.getAttribute('href').match(/^([\w-]+)(#[\w-]*)?$/);
-    if (m) a.setAttribute('href', `#/${m[1]}${m[2] || ''}`);
+    if (m) a.setAttribute('href', link(m[1], m[2]));
   });
   root.querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
 }
 
-// ---------- Sidebar ----------
+// ---------- Menu ----------
+// Its first line names the version. With more than one version, that becomes a picker.
 let order = [];
 async function buildSidebar() {
   const md = await load('_Sidebar') || '';
-  let html = '', first = true;
-  for (const line of md.split('\n')) {
-    const sec = line.match(/^\*\*(.+)\*\*\s*$/);
-    const link = line.match(/^-\s*\[\[(.+?)\]\]/);
-    if (sec) { if (!first) html += `<h4>${sec[1]}</h4>`; first = false; }
-    else if (link) {
-      const p = slug(link[1]), label = p === 'Home' ? 'Index' : link[1]; // wiki needs Home.md; the site calls it Index
-      order.push([p, label]);
-      html += `<a href="#/${p}" data-page="${p}">${pageIcon(p)}<span>${label}</span></a>`;
-    } else if (line.trim().startsWith('[')) {
-      html += `<div class="side-links">${marked.parseInline(line)}</div>`;
-    }
+  let html = versions.length > 1
+    ? `<label class="version">xboxrecomp version<select id="version">${versions.map((v, i) =>
+        `<option value="${v}"${v === version ? ' selected' : ''}>${versionName(v)}${v === versions.find(x => x !== DRAFT) ? ' (newest)' : ''}</option>`).join('')}</select></label>`
+    : `<span class="version">For xboxrecomp <b>${versionName(version)}</b></span>`;
+  order = [];
+  for (const line of md.split('\n').slice(1)) {
+    const group = line.match(/^\*\*(.+)\*\*\s*$/), item = line.match(/^-\s*\[\[(.+?)\]\]/);
+    if (group) html += `<h4>${group[1]}</h4>`;
+    else if (item) {
+      const page = slug(item[1]), label = page === 'Home' ? 'Wiki home' : item[1];     // "Home page" is the website's
+      order.push([page, label]);
+      html += `<a href="${link(page)}" data-page="${page}">${pageIcon(page)}<span>${label}</span></a>`;
+    } else if (line.startsWith('[')) html += `<div class="side-links">${marked.parseInline(line)}</div>`;
   }
   $('#sidebar').innerHTML = html;
   $('#sidebar').querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
+  $('#version')?.addEventListener('change', async e => {
+    const v = e.target.value;
+    location.hash = link(await load(current, v) == null ? 'Home' : current, '', v);     // the same page, if it has one
+  });
+  $('#foot').innerHTML = marked.parse(wikiLinks(await load('_Footer') || ''));
+  $('#foot').querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
 }
 
-// ---------- Index (Home.md) ----------
-// Builds the index from Home.md's "All pages" list: **Group** lines, then "- [[Page]]: what it covers".
-function renderHome(md, root) {
-  const all = (md.split(/^## All pages\s*$/m)[1] || '').split(/^## /m)[0];
-  const groups = [];
-  for (const line of all.split('\n')) {
-    const g = line.match(/^\*\*(.+)\*\*\s*$/), it = line.match(/^-\s*\[\[(.+?)\]\]:?\s*(.*)$/);
-    if (g) groups.push({ name: g[1], items: [] });
-    else if (it && groups.length) groups.at(-1).items.push([it[1], it[2].replace(/\*\*/g, '')]);
-  }
-  let n = 0;
-  $('#hero').innerHTML = `
-    <section class="index-head">
-      <h1>Wiki index</h1>
-      <p>Every page, grouped by when you need it. New here? Go top to bottom in <b>Start</b>. Press <kbd>/</kbd> to search.</p>
-    </section>
-    <div class="index-grid">${groups.map(g => `
-      <section class="index-group">
-        <h2 class="section-title">${g.name}</h2>
-        ${g.items.map(([page, desc]) => `
-        <a class="index-item" href="#/${slug(page)}">${pageIcon(slug(page))}
-          <span><b>${page}</b>${desc ? `<small>${marked.parseInline(desc)}</small>` : ''}</span><i>${String(++n).padStart(2, '0')}</i></a>`).join('')}
-      </section>`).join('')}
-    </div>`;
-  // The index replaces the intro, the first-hour tip and the two page lists; keep the rules and docs table.
-  root.querySelector('h1')?.remove();
-  root.querySelector('p')?.remove();
-  root.querySelector('ul')?.remove();
-  root.querySelector('.callout.tip')?.remove();
-  for (const title of ['which-page-do-i-need', 'all-pages']) {
-    const h = root.querySelector(`#${title}`);
-    while (h && h.nextElementSibling && h.nextElementSibling.tagName !== 'H2') h.nextElementSibling.remove();
-    h?.remove();
+// The Wiki's home: its "All pages" lists become rows with an icon, a name and what the page is for.
+function indexRows(root) {
+  for (let el = root.querySelector('#all-pages')?.nextElementSibling; el && el.tagName !== 'H2'; el = el.nextElementSibling) {
+    if (el.tagName === 'P') el.className = 'index-name';
+    if (el.tagName !== 'UL') continue;
+    const list = document.createElement('div');
+    list.className = 'index-list';
+    for (const li of el.children) {
+      const a = li.querySelector('a'), name = a.textContent;
+      const row = document.createElement('a');
+      row.href = a.getAttribute('href');
+      a.remove();
+      row.innerHTML = `${pageIcon(row.hash.split('/').pop())}<b>${name}</b><span>${li.innerHTML.replace(/^:\s*/, '')}</span>`;
+      list.append(row);
+    }
+    el.replaceWith(list);
+    el = list;
   }
 }
 
 // ---------- Router ----------
-let current = 'Home';
+let current = '';
 async function route() {
-  const [page, anchor] = (location.hash.replace(/^#\/?/, '') || 'Home').split('#');
-  const changed = page !== current || !$('#content').innerHTML;
-  current = page || 'Home';
+  const [path, anchor] = location.hash.replace(/^#\/?/, '').split('#');
+  const parts = path.split('/').filter(Boolean);
+  const v = versions.includes(parts[0]) ? parts.shift() : versions[0];
+  const page = parts[0] || 'Home';
+  if (RENAMED[page] && await load(page, v) == null) { location.replace(link(RENAMED[page], '', v)); return; }
+  const changed = page !== current || v !== version;
+  current = page;
+  if (v !== version) { version = v; await buildSidebar(); }
   document.body.classList.remove('nav-open');
-  document.body.classList.toggle('no-side', current === 'Home'); // the index is its own map: no sidebar
   $('#scrim').hidden = true;
   if (changed) {
-    $('#content').innerHTML = '<p class="loading">Loading…</p>';
-    const md = await load(current);
+    const md = await load(page), root = $('#content');
     headingIds.clear();
-    $('#hero').innerHTML = '';
     if (md == null) {
-      $('#content').innerHTML = `<h1>Page not found</h1><p>No page called “${current}”. Try the search or go <a href="#/Home">home</a>.</p>`;
+      root.innerHTML = `<h1>Page not found</h1><p>There is no page called “${esc(page)}” for xboxrecomp ${versionName(v)}. Try the search, or start at the <a href="${link('Home')}">Wiki's home</a>.</p>`;
     } else {
-      $('#content').innerHTML = marked.parse(wikiLinks(md));
-      enhance($('#content'));
-      if (current === 'Home') renderHome(md, $('#content'));
-      if (current === 'How-It-Works') $('#the-pipeline')?.insertAdjacentHTML('afterend', pipelineSvg());
+      // The boxes below the page lead to the next one, so the page's own "Next:" line can go.
+      const next = md.match(/\n\*\*Next:\*\* \[\[(.+?)\]\]\s*$/);
+      root.innerHTML = marked.parse(wikiLinks(next ? md.slice(0, next.index) : md));
+      enhance(root);
+      if (page === 'Home') indexRows(root);
+      if (page === 'How-It-Works') $('#from-xbe-to-exe')?.insertAdjacentHTML('afterend', pipelineSvg());
+      pager(page, next && slug(next[1]));
     }
-    const title = $('#content h1')?.textContent;
-    document.title = (current === 'Home' ? 'Index · ' : (title || current) + ' · ') + 'xboxrecomp Wiki';
-    document.querySelectorAll('.sidebar a').forEach(a => a.classList.toggle('active', a.dataset.page === current));
-    const i = order.findIndex(([p]) => p === current);
-    const prev = order[i - 1], next = order[i + 1];
-    $('#pager').innerHTML = i < 0 ? '' :
-      (prev ? `<a class="prev" href="#/${prev[0]}"><small>← Previous</small><b>${prev[1]}</b></a>` : '') +
-      (next ? `<a class="next" href="#/${next[0]}"><small>Next →</small><b>${next[1]}</b></a>` : '');
+    if (v !== versions.find(x => x !== DRAFT)) root.insertAdjacentHTML('afterbegin', v === DRAFT
+      ? `<div class="callout note">${icon('info')}<div class="ttl">This is a draft</div><p>It describes the next update of xboxrecomp. Nobody else can see it on the website yet.</p></div>`
+      : `<div class="callout warning">${icon('info')}<div class="ttl">These pages are for an older version, ${v}</div><p>The newest one is ${versionName(versions.find(x => x !== DRAFT))}: <a href="${link('Home', '', versions.find(x => x !== DRAFT))}">go to its pages</a>.</p></div>`);
+    document.title = `${$('#content h1').textContent} · ${page === 'Home' ? 'xboxrecomp' : 'xboxrecomp Wiki'}`;
+    document.querySelectorAll('.sidebar a').forEach(a => a.classList.toggle('active', a.dataset.page === page));
   }
   const target = anchor && document.getElementById(decodeURIComponent(anchor));
   if (target) target.scrollIntoView();
   else if (changed) window.scrollTo(0, 0);
 }
 
+function pager(page, next) {
+  const i = order.findIndex(([p]) => p === page);
+  const before = order[i - 1], after = order.find(([p]) => p === next) || order[i + 1];
+  $('#pager').innerHTML = i < 0 ? '' :
+    (before ? `<a class="prev" href="${link(before[0])}"><small>← Previous</small><b>${before[1]}</b></a>` : '') +
+    (after ? `<a class="next" href="${link(after[0])}"><small>Next →</small><b>${after[1]}</b></a>` : '');
+}
+
 // ---------- Search ----------
-let indexed = false;
-async function buildIndex() {
-  if (indexed) return;
-  indexed = true;
-  await Promise.all(order.map(([p]) => load(p)));
-}
-function strip(md) {
-  return md.replace(/```[\s\S]*?```/g, ' ').replace(/\[\[([^\]]+)\]\]/g, '$1').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[#>*`|_-]+/g, ' ').replace(/\s+/g, ' ');
-}
-const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const buildIndex = () => Promise.all(order.map(([p]) => load(p)));
+const strip = md => md
+  .replace(/```[\s\S]*?```|<!--[\s\S]*?-->|<[^>]+>/g, ' ')                      // code, notes, tags
+  .replace(/\[\[([^\]]+)\]\]|\[([^\]]+)\]\([^)]+\)/g, '$1$2')                   // links: keep their words
+  .replace(/^\s*[-#>]+\s|[*`|]+|:?-{3,}:?/gm, ' ').replace(/\s+/g, ' ');
+// Every word has to be on the page. Pages with them in the title come first, then pages with the exact phrase.
 function search(q) {
-  const box = $('#results');
-  q = q.trim().toLowerCase();
-  if (q.length < 2) { box.hidden = true; return; }
+  const box = $('#results'), words = q.trim().toLowerCase().split(/\s+/), phrase = words.join(' ');
+  if (phrase.length < 2) { box.hidden = true; return; }
   const hits = [];
   for (const [p, name] of order) {
-    const text = strip(cache[p] || '');
-    const at = text.toLowerCase().indexOf(q);
-    const inTitle = name.toLowerCase().includes(q);
-    if (!inTitle && at < 0) continue;
-    let snip = at < 0 ? text.slice(0, 110) : text.slice(Math.max(0, at - 45), at + 75);
-    snip = esc(snip).replace(new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'), m => `<mark>${m}</mark>`);
-    hits.push({ p, name, snip, score: inTitle ? 0 : 1 });
+    const text = strip(cache[version + '/' + p] || ''), low = text.toLowerCase(), title = name.toLowerCase();
+    if (!words.every(w => low.includes(w) || title.includes(w))) continue;
+    const at = Math.max(0, low.includes(phrase) ? low.indexOf(phrase) : low.indexOf(words[0]));
+    const snip = esc(text.slice(Math.max(0, at - 45), at + 75))
+      .replace(new RegExp(words.map(w => esc(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'ig'), m => `<mark>${m}</mark>`);
+    hits.push({ p, name, snip, score: words.every(w => title.includes(w)) ? 0 : low.includes(phrase) ? 1 : 2 });
   }
   hits.sort((a, b) => a.score - b.score);
   box.innerHTML = hits.length
-    ? hits.slice(0, 8).map((h, i) => `<a href="#/${h.p}" class="${i ? '' : 'sel'}" role="option"><b>${esc(h.name)}</b><small>…${h.snip}…</small></a>`).join('')
-    : '<a><small>No matches. Try a shorter word, or ask on Discord.</small></a>';
+    ? hits.slice(0, 8).map((h, i) => `<a href="${link(h.p)}" class="${i ? '' : 'sel'}" role="option"><b>${esc(h.name)}</b><small>…${h.snip}…</small></a>`).join('')
+    : '<a><small>No page has that. Try fewer or shorter words, or ask on Discord.</small></a>';
   box.hidden = false;
 }
 
 // ---------- Wiring ----------
 (async () => {
-  await buildSidebar();
-  const foot = await load('_Footer');
-  if (foot) $('#foot').innerHTML = marked.parse(foot);
-  $('#foot').querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
+  versions = await fetch('pages/versions.json', { cache: 'no-cache' }).then(r => r.json());
   window.addEventListener('hashchange', () => { $('#results').hidden = true; route(); });
-  route();
-})();
+  await route();
+})().catch(() => {
+  $('#content').innerHTML = '<h1>The Wiki did not load</h1><p>Check your connection and reload the page. The same pages are on the <a href="https://github.com/BearddOddity/xboxrecomp/wiki">GitHub Wiki</a>.</p>';
+});
 
 const input = $('#search');
 input.addEventListener('focus', buildIndex);
@@ -312,11 +328,6 @@ document.addEventListener('click', e => { if (!e.target.closest('.search')) $('#
 document.addEventListener('keydown', e => {
   if (e.key === '/' && document.activeElement !== input) { e.preventDefault(); input.focus(); }
 });
-$('#themeBtn').onclick = () => {
-  const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = t;
-  localStorage.setItem('theme', t);
-};
 $('#menuBtn').onclick = () => {
   const open = document.body.classList.toggle('nav-open');
   $('#scrim').hidden = !open;
