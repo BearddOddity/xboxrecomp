@@ -1,5 +1,5 @@
-# How a sleeping GPU thread wakes on each system, and which tests fail now and
-# then on a Mac. Only on this work branch; not part of any pull request.
+# One interrupt test, over and over on a Mac: main, and one change alone. Only
+# on this work branch; not part of any pull request.
 name: Now and then
 on:
   push:
@@ -9,22 +9,15 @@ permissions:
 env:
   RECOMP_MUTE: 1
   HOMEBREW_NO_AUTO_UPDATE: 1
-  REST: 3640e4b29e06f845e1aa6b1c4611448a724946e0
-defaults:
-  run:
-    shell: bash
 jobs:
-  rest:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libsdl2-dev > /dev/null
-      - run: bash ci/rest.sh $REST
+      - run: |
+          git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
+          cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+      - run: CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/irq.sh 40 e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 795725ee74a7e54edaf662db9405edb5194670e1=wait-log
