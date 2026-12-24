@@ -2,7 +2,7 @@
 # rest.sh SHA: how long the sleeping GPU thread takes to wake here, and its own test, quiet and busy.
 here=$(cd "$(dirname "$0")" && pwd); git worktree add -q --detach ../t-rest "$1" || exit 1
 cd ..; SRC=$PWD/t-rest; [ "$RUNNER_OS" = Windows ] && { SRC=$(cygpath -m "$SRC"); here=$(cygpath -m "$here"); }
-x=(-DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF); [ "$RUNNER_OS" = macOS ] && x+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
+x=(-DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_BUILD_D3D8=OFF); [ "$RUNNER_OS" = Windows ] && x=(-A x64); [ "$RUNNER_OS" = macOS ] && x+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
 cmake -S "$here/rest" -B b-rest "${x[@]}" "-DSRC=$SRC" > rest.log 2>&1 && cmake --build b-rest --config Release -j 4 >> rest.log 2>&1 || { tail -40 rest.log; exit 1; }
 gr=$(find b-rest -type f \( -name gr -o -name gr.exe \) | head -1); t=$(find b-rest -type f \( -name nv2a_gpu_rest_test -o -name nv2a_gpu_rest_test.exe \) | head -1); xbe=$SRC/tools/conformance/test.xbe
 for m in steps runtime; do $t $m "$xbe" 2>/dev/null | tail -1; done
