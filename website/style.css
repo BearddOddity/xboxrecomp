@@ -16,12 +16,14 @@
   --red: #ef5350;
 }
 [data-theme="dark"] {
+  color-scheme: dark;       /* scroll bars, lists and other parts that the browser draws */
   --bg: #0a0b0a; --bg-2: #121412; --bg-3: #1a1d1a; --line: #262a26;
   --text: #e8ece6; --muted: #8f978c; --code-bg: #050605;
   --accent: #9bd42a; --accent-soft: rgba(155,212,42,.12); --on-accent: #0a0b0a; --accent-2: #f5a524;
   --glow: 0 0 18px rgba(155,212,42,.45);
 }
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #f7f8fa; --bg-2: #ffffff; --bg-3: #eef1f4; --line: #dde3e9;
   --text: #1a2129; --muted: #5d6b78; --code-bg: #f1f4f7;
   --accent: #4a8500; --accent-soft: rgba(74,133,0,.10); --on-accent: #fff; --accent-2: #a86400;

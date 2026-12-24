@@ -49,7 +49,7 @@
 <script>
   // Old guide links (site root + #/Page) now live under /guide/.
   if (location.hash.startsWith('#/')) location.replace('guide/' + location.hash);
-  document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
+  { let t; try { t = localStorage.getItem('theme'); } catch {} document.documentElement.dataset.theme = t || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); }</script>
 </head>
 <body>
 <header class="topbar">

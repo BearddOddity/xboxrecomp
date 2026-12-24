@@ -115,7 +115,7 @@
   @media (max-width: 960px) { .seg { grid-template-columns: repeat(4, minmax(0, 1fr)); } .seg button:first-child { grid-column: span 2; } }
   @media (max-width: 640px) { .seg { grid-template-columns: repeat(2, minmax(0, 1fr)); } .row, .review { grid-template-columns: 1fr; } .levels label { grid-template-columns: 1fr; } .stepper span { display: none; } }
 </style>
-<script>document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
+<script>{ let t; try { t = localStorage.getItem('theme'); } catch {} document.documentElement.dataset.theme = t || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); }</script>
 </head>
 <body>
 <header class="topbar">
