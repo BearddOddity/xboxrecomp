@@ -1,5 +1,5 @@
-# How a sleeping GPU thread wakes on a Mac, and which tests fail now and then
-# there. Only on this work branch; not part of any pull request.
+# How a sleeping GPU thread wakes on each system, and which tests fail now and
+# then on a Mac. Only on this work branch; not part of any pull request.
 name: Now and then
 on:
   push:
@@ -9,7 +9,23 @@ permissions:
 env:
   RECOMP_MUTE: 1
   HOMEBREW_NO_AUTO_UPDATE: 1
+  REST: 3640e4b29e06f845e1aa6b1c4611448a724946e0
+defaults:
+  run:
+    shell: bash
 jobs:
+  rest:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: bash ci/rest.sh $REST
   mac:
     runs-on: macos-15-intel
     timeout-minutes: 30
@@ -20,5 +36,5 @@ jobs:
       - run: |
           git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
           cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
-      - run: CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/rest.sh a14cc2095af41e78e5df99b2d22f918257a65289
-      - run: CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/repeat.sh 20 e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 795725ee74a7e54edaf662db9405edb5194670e1=wait-log a14cc2095af41e78e5df99b2d22f918257a65289=gpu-rest=RECOMP_GPU_REST
+      - run: CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/rest.sh $REST
+      - run: CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/repeat.sh 15 e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 795725ee74a7e54edaf662db9405edb5194670e1=wait-log $REST=gpu-rest=RECOMP_GPU_REST
