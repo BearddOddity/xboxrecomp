@@ -4,12 +4,16 @@
 const SITE_ROOT = new URL('.', document.currentScript.src).href;
 const SDK = 'sp00nznet/xboxrecomp';
 
+// What the browser remembers for this site. Some people block that, and then even reading it fails.
+const kept = key => { try { return localStorage.getItem(key); } catch {} };
+const keep = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
+
 // Keeps an answer from GitHub for a while, so visitors stay well under its limit of 60 calls an hour.
 async function cached(key, minutes, ask) {
-  const hit = JSON.parse(localStorage.getItem(key) || 'null');
+  const hit = JSON.parse(kept(key) || 'null');
   if (hit && Date.now() - hit.t < minutes * 60e3) return hit.v;
   const v = await ask();
-  try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), v })); } catch {}
+  keep(key, JSON.stringify({ t: Date.now(), v }));
   return v;
 }
 async function answer(url) {
@@ -36,7 +40,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
   const btn = document.getElementById('themeBtn');
   if (btn) btn.onclick = () => {
     const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = t; localStorage.setItem('theme', t);
+    document.documentElement.dataset.theme = t; keep('theme', t);
   };
   const f = document.getElementById('site-foot');
   if (!f) return;

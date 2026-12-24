@@ -6,7 +6,7 @@
 <title>Who makes xboxrecomp</title>
 <meta name="description" content="Everyone who has helped xboxrecomp, and what each of them did, release by release.">
 <link rel="icon" type="image/svg+xml" href="../icon.svg">
-<link rel="stylesheet" href="../style.css?v=6cab15ef28">
+<link rel="stylesheet" href="../style.css?v=78f0ccdb5e">
 <style>
   .group { margin: 0 0 48px; }
   .person { display: flex; flex-direction: column; gap: 14px; }
@@ -37,7 +37,7 @@
   .dlg-body ul { padding-left: 20px; }
   .dlg-body li { margin: 6px 0; }
 </style>
-<script>document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
+<script>{ let t; try { t = localStorage.getItem('theme'); } catch {} document.documentElement.dataset.theme = t || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); }</script>
 </head>
 <body>
 <header class="topbar">
@@ -85,7 +85,7 @@
   <div class="dlg-body text" id="personWork"></div>
 </dialog>
 
-<script src="../site.js?v=c9b196fbfb"></script>
+<script src="../site.js?v=ed6cde2c96"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script type="module">
 import { releases, groups, byRelease } from './entries.js?v=bc21fccb28';

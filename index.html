@@ -14,7 +14,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0a0b0a">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
-<link rel="stylesheet" href="style.css?v=6cab15ef28">
+<link rel="stylesheet" href="style.css?v=78f0ccdb5e">
 <style>
   /* Both halves of the top end on the same line: the buttons and the sticker left, the panel right. */
   .hero { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap) 32px; }
@@ -49,7 +49,7 @@
 <script>
   // Old guide links (site root + #/Page) now live under /guide/.
   if (location.hash.startsWith('#/')) location.replace('guide/' + location.hash);
-  document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
+  { let t; try { t = localStorage.getItem('theme'); } catch {} document.documentElement.dataset.theme = t || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); }</script>
 </head>
 <body>
 <header class="topbar">
@@ -117,7 +117,7 @@
 </main>
 <footer class="site-foot" id="site-foot"></footer>
 
-<script src="site.js?v=c9b196fbfb"></script>
+<script src="site.js?v=ed6cde2c96"></script>
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
