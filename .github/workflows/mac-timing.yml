@@ -1,8 +1,8 @@
-# vblank_ack_test fails now and then on a Mac, on main too (first run of this
-# file: 2 of 20 rounds on main, 8 of 20 with the fixes, next to other tests).
-# Do the fixes make a wait end later, or was it the other tests' load? Measures
-# the waits, and runs the timing tests alone and next to the same load. Work
-# branch only.
+# guest_cpu_test failed 3 of 120 times on a Mac with the 17 fixes, always
+# "blocked: the waiter ran on the hook, not on its poll" next to other load,
+# and 0 of 120 times on main. By chance, or does a fix make that wake-up
+# later? ci/mac-timing/blocked.c takes thousands of samples of it: main, all
+# fixes, and the two that change threads and waits on a Mac. Work branch only.
 name: Timing tests on a Mac
 on:
   push:
@@ -16,56 +16,38 @@ jobs:
       matrix:
         os: [macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
     env:
-      RECOMP_MUTE: 1
       HOMEBREW_NO_AUTO_UPDATE: 1
-      OLD: e71693bb389e604cefd2f39dc35cc18b1a8ff5c2
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: The waits themselves
+      - name: Build the probe with main and with the fixes
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu
-          git worktree add -q --detach ../old $OLD
-          for k in old new; do
-            [ $k = old ] && src=../old || src=.
-            cc -O2 -I$src/src ci/mac-timing/probe.c $src/src/platform/win32_compat.c -o ../probe-$k
-          done
-          for load in 0 3; do
-            pids=(); for ((i = 0; i < load; i++)); do (while :; do :; done) & pids+=($!); done
-            for i in 1 2 3; do for k in old new; do echo "== load $load, $k"; ../probe-$k 150; done; done
-            [ $load = 0 ] || kill "${pids[@]}"
-          done
-      - name: Build the test with main and with the fixes
-        run: |
           brew install -q libepoxy pkgconf 2>&1 | tail -3
           git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
           cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
           export CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2
-          for n in old new; do
-            [ $n = old ] && src=$(cd ../old && pwd) || src=$(pwd)
-            cmake -S ci/super -B ../b-$n -DCMAKE_BUILD_TYPE=Release "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" "-DSRC=$src" "-DSKIP=none" "-DONLY=vblank_ack|irq_safe_points|win32_waitable_timer_posix|guest_cpu" > ../$n.log 2>&1 || { tail -30 ../$n.log; exit 1; }
+          for k in main:e71693bb all:HEAD waits:origin/pr/posix-waits stacks:origin/pr/posix-thread-stacks; do
+            n=${k%%:*}
+            git worktree add -q --detach ../$n ${k#*:}
+            mv ../$n/tests/guest_cpu/test_main.c ../$n/tests/guest_cpu/original.c
+            cp ci/mac-timing/blocked.c ../$n/tests/guest_cpu/test_main.c
+            cmake -S ci/super -B ../b-$n -DCMAKE_BUILD_TYPE=Release "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" "-DSRC=$(cd ../$n && pwd)" "-DSKIP=none" "-DONLY=guest_cpu" > ../$n.log 2>&1 || { tail -30 ../$n.log; exit 1; }
             cmake --build ../b-$n -j 4 > ../$n.log 2>&1 || { grep -E "error|Undefined" ../$n.log | head; exit 1; }
           done
-      - name: The timing tests alone and next to the same load
+      - name: The wake-up alone and next to load
         run: |
-          one() { # one TEST ROUNDS LOAD: main and the fixes in turn
-            rm -f ../sum ../why; pids=(); for ((i = 0; i < $3; i++)); do (while :; do :; done) & pids+=($!); done
-            for i in $(seq $2); do for k in old new; do
-              t=$(find ../b-$k/t_* -maxdepth 1 -type f -perm +111 -name "$1" | head -1)
-              "$t" > ../out 2>&1 && echo "$k passed" >> ../sum || { echo "$k failed" >> ../sum; grep FAIL ../out | sed "s/^/$k: /" >> ../why || true; }
+          for load in 0 3 6; do
+            pids=(); for ((i = 0; i < load; i++)); do (while :; do :; done) & pids+=($!); done
+            for ((r = 0; r < 5; r++)); do for k in main all waits stacks; do
+              printf "== load %s %-7s" $load $k
+              $(find ../b-$k/t_* -maxdepth 1 -type f -perm +111 -name guest_cpu_test | head -1) 150 2> /dev/null
             done; done
-            [ $3 = 0 ] || kill "${pids[@]}"
-            echo "== $1, $2 rounds, load $3"; sort ../sum | uniq -c; [ ! -f ../why ] || sort ../why | uniq -c | sort -rn | head -12
-          }
-          for load in 0 3; do
-            one vblank_ack_test 30 $load
-            one irq_safe_points_test 150 $load
-            one guest_cpu_test 60 $load
-            one win32_waitable_timer_posix_test 60 $load
+            [ $load = 0 ] || kill "${pids[@]}"
           done
