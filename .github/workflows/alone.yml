@@ -1,23 +1,49 @@
-# One interrupt test, over and over on a Mac: main, and one change alone. Only
-# on this work branch; not part of any pull request.
-name: Now and then
+# Each prepared change by itself on upstream main: every C test, on every system.
+# Only on this work branch; not part of any pull request.
+name: Each change alone
 on:
   push:
     branches: [claude/project-thread-1o2gsm]
 permissions:
   contents: read
 env:
-  RECOMP_MUTE: 1
-  HOMEBREW_NO_AUTO_UPDATE: 1
+  A: "3640e4b29e06f845e1aa6b1c4611448a724946e0=gpu-rest=RECOMP_GPU_REST"
 jobs:
-  mac:
-    runs-on: macos-15-intel
-    timeout-minutes: 25
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2025, part: A}
+          - {os: ubuntu-24.04-arm, part: A}
+          - {os: macos-15-intel, part: A}
+    name: ${{ matrix.os }} ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      RECOMP_MUTE: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: |
-          git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
-          cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
-      - run: CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2 bash ci/irq.sh 40 e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 795725ee74a7e54edaf662db9405edb5194670e1=wait-log
+      - name: A screen of 1920 x 1080
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: The machine
+        run: |
+          uname -a; cmake --version | head -1
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1; lscpu | grep "Model name"; fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            sysctl -n machdep.cpu.brand_string
+            git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
+            cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+            echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2" >> "$GITHUB_ENV"
+          fi
+      - name: Each change alone
+        run: for p in ${{ matrix.part }}; do all="$all ${!p}"; done; bash ci/alone.sh $all
