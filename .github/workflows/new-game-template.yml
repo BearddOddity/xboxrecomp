@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-latest, macos-latest]
+        os: [windows-2022]
     steps:
       - uses: actions/checkout@v7
 
@@ -48,5 +48,13 @@ jobs:
           cmake -S tests/new_game_template -B build/new-game-template
           cmake --build build/new-game-template --config Release --parallel
 
-      - name: Start it, and crash it in every way
-        run: ctest --test-dir build/new-game-template -C Release --output-on-failure
+      - name: Crash it a hundred times
+        shell: bash
+        run: |
+          cd build/new-game-template
+          export TEST_GUEST_CRASH=write RECOMP_GAME_DIR="$(cygpath -m "$PWD/disc")" RECOMP_HEADLESS=1 RECOMP_MUTE=1
+          exe=game-build/Release/your_game_recomp.exe; ls -la game-build/Release
+          for i in $(seq 1 100); do ./$exe > out_$i.txt 2>&1 || true; done
+          echo "named: $(grep -l '  in guest_crashes' out_*.txt | wc -l), not named: $(grep -L '  in guest_crashes' out_*.txt | wc -l)"
+          echo "== one that worked"; sed -n '/CRASH/,$p;/debug Sym/p' "$(grep -l '  in guest_crashes' out_*.txt | head -1)"
+          for f in $(grep -L '  in guest_crashes' out_*.txt | head -4); do echo "== $f"; sed -n '/CRASH/,$p;/debug Sym/p' $f; done

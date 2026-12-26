@@ -138,6 +138,27 @@ extern int recomp_dispatch_init(void);
 /* Name the native function an address is in: sub_XXXXXXXX for guest code. With
  * no symbol, the file and the offset in it, since the system loads the program
  * at another address every time. */
+#ifdef _WIN32
+static BOOL CALLBACK sym_says(HANDLE p, ULONG code, ULONG64 data, ULONG64 ctx)
+{
+    (void)p; (void)ctx;
+    if (code == CBA_DEBUG_INFO)
+        fprintf(stderr, "  dbghelp: %s", (const char *)(uintptr_t)data);
+    return code == CBA_DEBUG_INFO;
+}
+static void sym_module(HANDLE self, void *pc, const char *when)
+{
+    IMAGEHLP_MODULE64 m;
+    DWORD err = GetLastError();
+    BOOL ok;
+    memset(&m, 0, sizeof m);
+    m.SizeOfStruct = sizeof m;
+    ok = SymGetModuleInfo64(self, (DWORD64)(uintptr_t)pc, &m);
+    fprintf(stderr, "  debug %s: error %lu, module %d (error %lu) base %llX type %d name %s image %s pdb %s\n",
+            when, err, ok, GetLastError(), (unsigned long long)m.BaseOfImage, (int)m.SymType,
+            m.ModuleName, m.LoadedImageName, m.LoadedPdbName);
+}
+#endif
 static void print_function_at(void *pc)
 {
 #ifdef _WIN32
@@ -152,10 +173,15 @@ static void print_function_at(void *pc)
     memset(buf, 0, sizeof(buf));
     sym->SizeOfStruct = sizeof(SYMBOL_INFO);
     sym->MaxNameLen = 255;
-    if (SymFromAddr(self, (DWORD64)(uintptr_t)pc, &disp, sym)
-            /* or it is in a DLL that was loaded after SymInitialize */
-            || (SymRefreshModuleList(self)
-                && SymFromAddr(self, (DWORD64)(uintptr_t)pc, &disp, sym))) {
+    BOOL found = SymFromAddr(self, (DWORD64)(uintptr_t)pc, &disp, sym);
+    if (!found) {
+        sym_module(self, pc, "first try");
+        BOOL r = SymRefreshModuleList(self);
+        fprintf(stderr, "  debug refresh: %d error %lu\n", r, GetLastError());
+        found = SymFromAddr(self, (DWORD64)(uintptr_t)pc, &disp, sym);
+        if (!found) sym_module(self, pc, "second try");
+    }
+    if (found) {
         fprintf(stderr, "%s+0x%llX\n", sym->Name, (unsigned long long)disp);
         return;
     }
@@ -395,8 +421,12 @@ static void install_crash_handler(void)
     /* Load symbols up front rather than from inside the handler: at fault
      * time the process is already in a bad way, and SymInitialize
      * allocates. Failure is not fatal -- the handler prints offsets. */
-    SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
-    SymInitialize(GetCurrentProcess(), NULL, TRUE);
+    SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME | SYMOPT_DEBUG);
+    {
+        BOOL ok = SymInitialize(GetCurrentProcess(), NULL, TRUE);
+        fprintf(stderr, "  debug SymInitialize: %d error %lu\n", ok, GetLastError());
+        SymRegisterCallback64(GetCurrentProcess(), sym_says, 0);
+    }
     AddVectoredExceptionHandler(1, veh_handler);
 }
 #else
