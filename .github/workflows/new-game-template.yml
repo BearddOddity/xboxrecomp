@@ -56,5 +56,4 @@ jobs:
           exe=game-build/Release/your_game_recomp.exe; ls -la game-build/Release
           for i in $(seq 1 100); do ./$exe > out_$i.txt 2>&1 || true; done
           echo "named: $(grep -l '  in guest_crashes' out_*.txt | wc -l), not named: $(grep -L '  in guest_crashes' out_*.txt | wc -l)"
-          echo "== one that worked"; sed -n '/CRASH/,$p;/debug Sym/p' "$(grep -l '  in guest_crashes' out_*.txt | head -1)"
-          for f in $(grep -L '  in guest_crashes' out_*.txt | head -4); do echo "== $f"; sed -n '/CRASH/,$p;/debug Sym/p' $f; done
+          for f in $(grep -l '  in guest_crashes' out_*.txt | head -1) $(grep -L '  in guest_crashes' out_*.txt | head -4); do echo "== $f"; tail -45 $f; done || true
