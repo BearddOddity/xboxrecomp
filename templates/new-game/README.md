@@ -101,6 +101,12 @@ What each step does, and what to do when the game crashes:
 
 ## The SDK
 
+The SDK is [xboxrecomp by sp00nznet](https://github.com/sp00nznet/xboxrecomp).
+For now this project gets it from
+[BearddOddity's fork](https://github.com/BearddOddity/xboxrecomp), because the
+tools `start.py` runs are not in the original yet. A submodule needs them too:
+use that fork, or your own fork of it.
+
 - **Get a newer one:** `py -3 start.py --update` (`python3` on Linux and macOS)
 - **Fixed something in it?** Link your fork with `start.py --submodule URL`, then
   open a pull request from it: see [Game Repo Workflow](https://github.com/BearddOddity/xboxrecomp/blob/contribution/docs/GAME_REPO_WORKFLOW.md).

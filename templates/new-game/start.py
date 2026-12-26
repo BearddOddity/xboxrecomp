@@ -46,7 +46,9 @@ OWN_SDK = os.path.join(HERE, "xboxrecomp")
 GAME_TOML = os.path.join(HERE, "game.toml")
 IGNORE_LINE = "/xboxrecomp/"      # tools.new_game --fork takes this line out again
 
-# The SDK a project with no [toolkit] in its game.toml gets.
+# The SDK a project with no [toolkit] in its game.toml gets. It is sp00nznet's
+# xboxrecomp; this fork of it has tools.setup_check and tools.first_boot, which
+# the original does not have yet. Once it does, point these two lines at it.
 SDK_URL = "https://github.com/BearddOddity/xboxrecomp.git"
 SDK_BRANCH = "contribution"
 
