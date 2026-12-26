@@ -247,14 +247,15 @@ py -3 tools/ghidra_naming/merge_names.py --apply
 #    The toolkit is a library; the executable lives in your own project.
 cp -r templates/new-game ../mygame        # Windows cmd: xcopy /E /I templates\new-game ..\mygame
 #    Then edit:
-#      ../mygame/CMakeLists.txt  -> project name, XBOXRECOMP_DIR path
+#      ../mygame/CMakeLists.txt  -> project name
 #      ../mygame/src/main.c      -> YOUR_GAME_ENTRY_POINT / XBE path from step 3
 
 # 8. Lift to C — the big one
 #    --gen-dir writes the generated code into your game project, where the
 #    template's CMakeLists globs src/recomp/gen/*.c. Without it the output
 #    lands in this repo (src/game/recomp/gen/) and nothing compiles it.
-py -3 -m tools.recomp game_files/default.xbe --all --split 250 --split-functions 1000 --gen-dir ../mygame/src/recomp/gen
+py -3 -m tools.recomp game_files/default.xbe --all --split 250 --split-functions 1000 --exclude-manual ../mygame/src/recomp_manual.c --gen-dir ../mygame/src/recomp/gen
+#    --exclude-manual leaves out the functions you wrote yourself in that file.
 #    --split-functions 1000 cuts huge functions into chunks MSVC compiles in
 #    seconds; without it one function can keep the build going for hours.
 #    Output: recomp_0000.c ... recomp_dispatch.c, recomp_funcs.h (millions of

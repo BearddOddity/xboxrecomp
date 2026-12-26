@@ -54,8 +54,8 @@ Optional but very helpful:
 > **Start here: your game lives in its own repo.** Never commit game work to xboxrecomp.
 > **[Game Repo Workflow](GAME_REPO_WORKFLOW.md)** has the three ways to start one: a GitHub template,
 > your fork as a submodule (to send SDK fixes back), or by hand.
-> Each ends in `py -3 start.py --game-dir "D:/games/My Game"` in your project
-> (`python3 start.py ...` on Linux and macOS), which runs Steps 2 to 7 for you. The manual steps below still work if you prefer them.
+> The first two end in `py -3 start.py --game-dir "D:/games/My Game"` in your project
+> (`python3 start.py ...` on Linux and macOS), which runs Steps 2 to 7 for you. By hand, you follow the steps below.
 
 Two directories, and it matters which is which:
 
@@ -237,8 +237,12 @@ Point the generated code at **your** project with `--gen-dir`:
 
 ```bash
 py -3 -m tools.recomp game_files/default.xbe --all --split 250 --split-functions 1000 \
+    --exclude-manual ../my_xbox_game/src/recomp_manual.c \
     --gen-dir ../my_xbox_game/src/recomp/gen
 ```
+
+`--exclude-manual` leaves out the functions you wrote yourself in that file (Step 8).
+Before there are any, or before the file is there, it leaves out nothing.
 
 Keep `--split-functions 1000`. MSVC's optimiser slows down sharply on huge
 functions, so one big generated function can hold the whole build for hours
@@ -249,12 +253,13 @@ This is the big one — it can take 5-15 minutes for a large game. Output:
 
 ```
 ../my_xbox_game/src/recomp/gen/
-├── recomp_0000.c          # Functions 0-999
-├── recomp_0001.c          # Functions 1000-1999
+├── recomp_0000.c          # Functions 0-249
+├── recomp_0001.c          # Functions 250-499
 ├── ...                    # More splits
 ├── recomp_dispatch.c      # ICALL dispatch table (binary search)
 ├── recomp_funcs.h         # Forward declarations
-└── recomp_stubs.c         # Stubs for unresolvable targets
+├── recomp_types.h         # The registers and memory they all use
+└── recomp_stubs_unresolved.c   # Stubs for unresolvable targets, if there are any
 ```
 
 ### Why 250 and not 1000
@@ -303,19 +308,18 @@ my_xbox_game/
 to live only in `templates/runtime/`, and the first sign of that was
 `error C1083: Cannot open include file: 'recomp_types.h'` at build time. If you
 see that error, Step 5 did not complete — check its output for the
-`wrote .../recomp_types.h` line. The pipeline never overwrites an existing copy,
-so an edited one survives regeneration; delete it to get the current one back.
+`wrote recomp_types.h` line. Do not edit that copy: every lift writes it again,
+because the generated code and this header have to match.
 
-**1. `CMakeLists.txt`** — set the project name and the path to your toolkit clone:
+**1. `CMakeLists.txt`** — set the project name:
 
 ```cmake
 project(my_game C)                                    # names the .exe
-
-set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp" CACHE PATH
-    "Path to the xboxrecomp toolkit root directory")
 ```
 
-Everything else is already wired: it `add_subdirectory`s the toolkit (so you do
+It finds your toolkit clone in `xboxrecomp/` inside the project, else beside it
+in `../xboxrecomp`. For any other place, give CMake `-DXBOXRECOMP_DIR=<path>` in
+Step 7. Everything else is already wired: it `add_subdirectory`s the toolkit (so you do
 not have to build it separately), globs `src/recomp/gen/*.c` with
 `CONFIGURE_DEPENDS`, links the `xboxrecomp` umbrella target plus the Windows
 SDK libraries, and sets `/bigobj` and `/LARGEADDRESSAWARE`.
@@ -452,15 +456,18 @@ When a recompiled function doesn't work (crashes, loops forever, reads hardware)
 
 ```c
 // In recomp_manual.c
-void sub_001A3F50(void) {
+void sub_001A3F50(void)
+{
     // The original function reads GPU registers we haven't set up.
     // For now, just return success.
-    eax = 1;
-    esp += 4; return;  // Clean up fake return address
+    g_eax = 1;
+    g_esp += 4;  // Take the return address off, as the generated one does
 }
 ```
 
-Register your override in the manual lookup table so ICALLs find it.
+Then lift again (Step 5) and build. `--exclude-manual` finds the function in that
+file and leaves the generated one out, so every caller reaches yours, a call
+through a pointer too.
 
 ## Step 9: Get to Menus
 
