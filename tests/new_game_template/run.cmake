@@ -41,11 +41,15 @@ if(how)
         list(APPEND want "${access}" "Xbox VA of fault: 0xCDCDCDCD"
                          "esp is not in guest memory" "recent ICALL targets:")
     endif()
-    if(WINDOWS_GAME)            # there the name needs a .pdb, which MinGW does not make
-        list(APPEND want "  in (${where}|your_game_recomp\\.exe)\\+0x"
-                         "\\[rsp\\+[0-9]+ *\\] ([A-Za-z_]+|your_game_recomp\\.exe)\\+0x")
-    else()
-        list(APPEND want "  in ${where}\\+0x")
+    if(MINGW_GAME)              # a name needs a .pdb there, and MinGW makes none
+        set(where "(${where}|your_game_recomp\\.exe)")
+    endif()
+    list(APPEND want "  in ${where}\\+0x")
+    set(called "\\[rsp\\+[0-9]+ *\\]")
+    if(WINDOWS_GAME AND how STREQUAL "stack")   # the same name again and again
+        list(APPEND want "${called} ${where}\\+0x[0-9A-F]+\r?\n *${called} ${where}\\+0x")
+    elseif(WINDOWS_GAME)
+        list(APPEND want "${called} ([A-Za-z_]+|your_game_recomp\\.exe)\\+0x")
     endif()
     if(code STREQUAL "0")
         message(SEND_ERROR "exit code 0 from a crash")

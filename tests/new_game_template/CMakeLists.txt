@@ -34,7 +34,7 @@ if(NOT CMAKE_CROSSCOMPILING)    # wine leaves a full stack no room for a report
 endif()
 foreach(mode IN LISTS modes)
     add_test(NAME new_game_template_${mode}
-             COMMAND ${CMAKE_COMMAND} -DMODE=${mode} -DWINDOWS_GAME=${WIN32}
+             COMMAND ${CMAKE_COMMAND} -DMODE=${mode} -DWINDOWS_GAME=${WIN32} -DMINGW_GAME=${MINGW}
                      -DGAME=$<TARGET_FILE:your_game_recomp>
                      "-DRUNNER=${CMAKE_CROSSCOMPILING_EMULATOR}"
                      -DDISC=${CMAKE_CURRENT_BINARY_DIR}/disc
