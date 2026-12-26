@@ -54,7 +54,10 @@ jobs:
           cd build/new-game-template
           export TEST_GUEST_CRASH=write RECOMP_GAME_DIR="$(cygpath -m "$PWD/disc")" RECOMP_HEADLESS=1 RECOMP_MUTE=1
           exe=game-build/Release/your_game_recomp.exe; ls -la game-build/Release
-          for i in $(seq 1 1000); do ./$exe > out_$i.txt 2>&1 || true; done 2> /dev/null
+          for i in $(seq 1 3000); do ./$exe > out_$i.txt 2>&1 || true; done 2> /dev/null
           grep -L 'guest_crashes+0x' out_*.txt > bad.txt || true
           echo "not named: $(wc -l < bad.txt) of $(ls out_*.txt | wc -l)"
-          for f in $(head -12 bad.txt); do echo "== $f"; grep -n "debug SymInit" $f; sed -n '/CRASH/,$p' $f; done || true
+          echo "failed tries:"; grep -h "failed tries" out_*.txt | sed 's/, .*//' | sort | uniq -c
+          grep -h "SymInitialize: error" out_*.txt | sort | uniq -c
+          echo "how long, without and with failed tries:"; grep -h "failed tries" out_*.txt | sort -t, -k2 -n | sed -n '1p;1500p;2990p;$p'; grep -h "[1-9] failed tries" out_*.txt | head -8
+          for f in $(head -3 bad.txt); do echo "== $f"; grep -n "debug SymInit" $f; sed -n '/CRASH/,$p' $f; done || true

@@ -423,8 +423,14 @@ static void install_crash_handler(void)
      * allocates. Failure is not fatal -- the handler prints offsets. */
     SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME | SYMOPT_DEBUG);
     {
-        BOOL ok = SymInitialize(GetCurrentProcess(), NULL, TRUE);
-        fprintf(stderr, "  debug SymInitialize: %d error %lu\n", ok, GetLastError());
+        int tries = 0;
+        LARGE_INTEGER a, b, f;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&a);
+        while (!SymInitialize(GetCurrentProcess(), NULL, TRUE) && ++tries < 100)
+            fprintf(stderr, "  debug SymInitialize: error %lX\n", GetLastError());
+        QueryPerformanceCounter(&b);
+        fprintf(stderr, "  debug SymInitialize: %d failed tries, %lld us\n", tries, (b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart);
         SymRegisterCallback64(GetCurrentProcess(), sym_says, 0);
     }
     AddVectoredExceptionHandler(1, veh_handler);
