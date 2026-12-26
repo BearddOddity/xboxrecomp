@@ -253,3 +253,20 @@ def test_a_failed_seed_step_is_not_a_finished_boot(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(first_boot, "seed_input", lambda logs: ["Failed to resolve VA 0x00012340"])
     code, _ = _first_boot(tmp_path, monkeypatch)        # there is no XBE for it to read
     assert code == 1 and "seed_from_log failed" in capsys.readouterr().out
+
+
+def test_the_sdk_the_project_finds_itself_is_not_nailed_down(tmp_path):
+    """A path given to cmake with -D stays in build/, also after a fork came in."""
+    proj, beside, inside = tmp_path / "game", tmp_path / "xboxrecomp", tmp_path / "game" / "xboxrecomp"
+    elsewhere = tmp_path / "sdks" / "xboxrecomp"
+    for folder in (beside, elsewhere, proj):
+        folder.mkdir(parents=True)
+        (folder / "CMakeLists.txt").write_text("")
+    given = lambda sdk: "-DXBOXRECOMP_DIR=" + str(sdk).replace("\\", "/")
+    assert first_boot.sdk_option(str(proj), str(beside)) == "-UXBOXRECOMP_DIR"
+    assert first_boot.sdk_option(str(proj), str(elsewhere)) == given(elsewhere)
+    inside.mkdir()                              # a submodule that is not filled in yet
+    assert first_boot.sdk_option(str(proj), str(beside)) == "-UXBOXRECOMP_DIR"
+    (inside / "CMakeLists.txt").write_text("")
+    assert first_boot.sdk_option(str(proj), str(inside)) == "-UXBOXRECOMP_DIR"
+    assert first_boot.sdk_option(str(proj), str(beside)) == given(beside)

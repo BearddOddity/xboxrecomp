@@ -78,6 +78,19 @@ def built_program(build):
     return None
 
 
+def sdk_option(proj, sdk):
+    """The cmake option that builds the project with this SDK. A path given with -D
+    stays in the build folder. So none is given for the SDK the project finds by
+    itself (its CMakeLists.txt): that one would be built on, by a cmake run by hand,
+    after your fork came into the project."""
+    for own in (os.path.join(proj, "xboxrecomp"), os.path.join(os.path.dirname(proj), "xboxrecomp")):
+        if os.path.isfile(os.path.join(own, "CMakeLists.txt")):
+            if os.path.samefile(own, sdk):
+                return "-UXBOXRECOMP_DIR"       # takes one from an earlier run out, too
+            break
+    return "-DXBOXRECOMP_DIR=" + sdk.replace("\\", "/")
+
+
 def seed_input(log_dir):
     """The lines of every log in log_dir that tools.seed_from_log reads."""
     out = []
@@ -247,7 +260,7 @@ def main(argv=None):
                             "--split-functions", "1000", "--gen-dir", gen] + extra,
                       log, sdk, env)
         ok = ok and _run(["cmake", "-S", proj, "-B", os.path.join(proj, "build"),
-                          "-DXBOXRECOMP_DIR=" + sdk.replace("\\", "/")], log)
+                          sdk_option(proj, sdk)], log)
         ok = ok and _run(py + ["tools.build_watch", proj, "--stall", str(args.stall)], log, sdk, env)
         if not ok:
             print("a step failed: see %s" % log)
