@@ -319,7 +319,10 @@ def keep_out_of_git(game):
 def tool(python, sdk, name, *args):
     cmd = [python, "-m", "tools." + name, *args]
     paths = os.pathsep.join(filter(None, [sdk, os.environ.get("PYTHONPATH")]))
-    return subprocess.call(cmd, cwd=sdk, env=dict(os.environ, PYTHONPATH=paths)) == 0
+    # A Japanese title, printed to a file on a Windows PC that writes in Western
+    # letters: \u30b2 in its place, where Python would stop with an error.
+    env = {"PYTHONIOENCODING": ":backslashreplace", **os.environ, "PYTHONPATH": paths}
+    return subprocess.call(cmd, cwd=sdk, env=env) == 0
 
 
 def last_picture():

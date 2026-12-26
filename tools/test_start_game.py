@@ -691,3 +691,14 @@ def test_the_tools_keep_this_pythons_own_path(start_py, monkeypatch):
     monkeypatch.setattr(start_py.subprocess, "call", lambda cmd, **kw: seen.append(kw["env"]) or 0)
     assert start_py.tool("py", "sdk", "setup_check")
     assert seen[0]["PYTHONPATH"] == os.pathsep.join(["sdk", "mine"])
+
+
+def test_a_title_the_pc_has_no_letters_for(world, monkeypatch):
+    """Into a file, Windows prints in its own code page. Plain ASCII stands in for it."""
+    _fake_xbe(world / "My Game Files" / "default.xbe", name="ゲーム")
+    for name, value in (("LC_ALL", "C"), ("PYTHONCOERCECLOCALE", "0"), ("PYTHONUTF8", "0")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    pc = template_repo(world)
+    boot(world, pc)
+    assert (pc / "README.md").read_text(encoding="utf-8").startswith("# ゲーム\n")

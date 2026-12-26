@@ -245,6 +245,8 @@ def test_the_game_gets_a_whole_path(tmp_path, monkeypatch):
     assert first_boot.main(["game", "--game-dir", "discs"]) == 0
     assert seen["tools.env_probe"]["RECOMP_GAME_DIR"] == str(tmp_path / "discs")
     assert seen["tools.recomp"]["PYTHONPATH"].endswith(os.pathsep + "mine")
+    # what the tools print goes to a UTF-8 log, whatever this PC writes by itself
+    assert seen["tools.xbe_parser"]["PYTHONIOENCODING"].startswith("utf-8")
 
 
 def test_a_failed_seed_step_is_not_a_finished_boot(tmp_path, monkeypatch, capsys):

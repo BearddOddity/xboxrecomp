@@ -203,7 +203,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     # Progress lines as they happen, also when the output goes to a file:
     # a run takes an hour, and a block-buffered log looks hung.
-    sys.stdout.reconfigure(line_buffering=True)
+    sys.stdout.reconfigure(line_buffering=True, errors="backslashreplace")
 
     sdk = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     proj = os.path.abspath(args.project)
@@ -216,7 +216,9 @@ def main(argv=None):
     os.makedirs(os.path.dirname(analysis), exist_ok=True)
     log = os.path.join(proj, "first_boot", "steps.log")
     py = [sys.executable, "-m"]
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+    # The logs are UTF-8. On Windows Python writes to a file in the PC's own code
+    # page, and stops at a letter it does not have: a title in Japanese, say.
+    env = dict(os.environ, PYTHONIOENCODING="utf-8:backslashreplace", PYTHONPATH=os.pathsep.join(
         filter(None, [sdk, os.environ.get("PYTHONPATH")])))
 
     if not _run(py + ["tools.xbe_parser", xbe, "--json", analysis], log, sdk, env):
@@ -278,7 +280,7 @@ def main(argv=None):
         res = subprocess.run(py + ["tools.seed_from_log", feed, xbe,
                                    "--functions", os.path.join("tools", "disasm", "output", "functions.json"),
                                    "--seeds", seeds, "--analysis-json", analysis],
-                             cwd=sdk, env=env, capture_output=True, text=True)
+                             cwd=sdk, env=env, capture_output=True, encoding="utf-8", errors="replace")
         with open(log, "a", encoding="utf-8") as fh:
             fh.write(res.stdout + res.stderr)
         if res.returncode:
