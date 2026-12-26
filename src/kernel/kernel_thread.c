@@ -16,6 +16,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <pthread.h>
+#include <signal.h>
+#endif
 
 /* ============================================================================
  * Thread Start Wrapper
@@ -535,3 +539,58 @@ void xbox_GuestThreadPin(const char *role)
     xbox_log(XBOX_LOG_DEBUG, XBOX_LOG_THREAD, "guest thread %s on cpu %d",
              role ? role : "?", core);
 }
+
+/* ============================================================================
+ * Room for a crash report
+ *
+ * A guest call is a native call, so a function that keeps calling itself fills
+ * the native stack. The title's crash handler then has no stack to run on
+ * either, and the program ends without a word. This keeps some for it.
+ * ============================================================================ */
+#ifdef _WIN32
+void xbox_GuestThreadSpareStack(void)
+{
+    ULONG size = 128 * 1024;    /* dbghelp names the function, and needs a lot */
+
+    SetThreadStackGuarantee(&size);
+}
+#else
+/* 1 MB, which costs nothing until it is used. With SA_ONSTACK the handler runs
+ * on it for every fault, so for the device registers that fault into their
+ * models too. */
+#define SPARE_STACK (1024 * 1024)
+
+static pthread_key_t s_spare_stack;
+
+static void spare_stack_free(void *stack)
+{
+    stack_t off;
+
+    memset(&off, 0, sizeof off);
+    off.ss_flags = SS_DISABLE;
+    off.ss_size = SPARE_STACK;  /* macOS wants a size here as well */
+    sigaltstack(&off, NULL);
+    free(stack);
+}
+
+static void spare_stack_key(void)
+{
+    pthread_key_create(&s_spare_stack, spare_stack_free);
+}
+
+void xbox_GuestThreadSpareStack(void)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    stack_t spare;
+
+    memset(&spare, 0, sizeof spare);
+    spare.ss_size = SPARE_STACK;
+    spare.ss_sp = malloc(SPARE_STACK);
+    if (!spare.ss_sp || sigaltstack(&spare, NULL) != 0) {
+        free(spare.ss_sp);
+        return;
+    }
+    pthread_once(&once, spare_stack_key);
+    pthread_setspecific(s_spare_stack, spare.ss_sp);    /* freed at its end */
+}
+#endif

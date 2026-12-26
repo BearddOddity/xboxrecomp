@@ -143,6 +143,8 @@ The numbers under `guest stack` show who called this function, the latest first.
 
 **Does it say `Divide by zero (or overflow)` instead of `Access violation`?** Then there is no fault address. Look in the function for a `/` or a `%`, and find out why the number after it is zero.
 
+**Does it say `Stack overflow`?** Then functions kept calling each other, or themselves, until there was no room left. `Native stack`, at the end of the report, shows which ones: the same names come back again and again. Is one of them yours? Then look for the place where it calls its own name.
+
 ## Step 3: Look at the function
 
 Search the generated code for the function's name. Open a terminal and use the name from your own report:

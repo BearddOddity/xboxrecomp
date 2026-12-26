@@ -1090,9 +1090,16 @@ HANDLE CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stackSize,
     o->refcount      = 2;   /* one for caller, one for the trampoline */
 
     pthread_attr_t attr;
+    size_t size = 0;
     pthread_attr_init(&attr);
+    /* 0 is the program's own size on Windows, 8 MB in templates/new-game. Give
+     * no less: macOS makes it 512 KB, and lifted code recurses on it. */
+    pthread_attr_getstacksize(&attr, &size);
     if (stackSize)
-        pthread_attr_setstacksize(&attr, stackSize < 65536 ? 65536 : stackSize);
+        size = stackSize < 65536 ? 65536 : stackSize;
+    else if (size < 8u << 20)
+        size = 8u << 20;
+    pthread_attr_setstacksize(&attr, size);
 
     if (pthread_create(&o->thread, &attr, thread_trampoline, o) != 0) {
         pthread_attr_destroy(&attr);

@@ -32,7 +32,7 @@
 
 **Getting unstuck**
 
-- A crash report always says where it crashed. It also sees a division by zero.
+- A crash report always says where it crashed. There is one for a division by zero too, and for a function that keeps calling itself.
 - `start.py` uses the functions that you wrote yourself.
 - `tools.d3d_wait` finds the address for [the graphics wait](Fix-a-Problem#the-graphics-wait), the most common reason for a black window.
 - Games that check for a real disc can start, with `RECOMP_DVD_STRUCTURE=1`.

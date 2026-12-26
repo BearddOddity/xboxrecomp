@@ -8,11 +8,24 @@
 
 void sub_00012000(void);        /* written by hand, in recomp_manual.c */
 
+void calls_itself(volatile char *callers);
+void calls_itself(volatile char *callers)
+{
+    volatile char room[256];
+
+    room[0] = callers[0];
+    calls_itself(room);
+    callers[0] = room[0];                   /* so that the call is no jump */
+}
+
 void guest_crashes(void);
 void guest_crashes(void)
 {
     const char *how = getenv("TEST_GUEST_CRASH");
+    volatile char room[1] = { 0 };
 
+    if (strcmp(how, "stack") == 0)
+        calls_itself(room);
     if (strcmp(how, "write") == 0)
         MEM32(0xC0000000u) = 1;             /* nothing is mapped there */
     if (strcmp(how, "gpu") == 0)

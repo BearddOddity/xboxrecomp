@@ -132,6 +132,10 @@ if(WIN32)
         # function's symbol, i.e. to the guest function that faulted.
         dbghelp
     )
+    # 8 MB of stack, as on Linux, and not the 1 MB that a Windows program gets
+    # otherwise: every guest call is a native call too, and takes some of it.
+    target_link_options(${PROJECT_NAME} PRIVATE
+        $<IF:$<BOOL:${MSVC}>,/STACK:8388608,-Wl$<COMMA>--stack$<COMMA>8388608>)
 else()
     # Linux and macOS: SDL2, OpenGL and OpenSSL come with the xboxrecomp target.
     # The exported symbols are what names that function here (dladdr).

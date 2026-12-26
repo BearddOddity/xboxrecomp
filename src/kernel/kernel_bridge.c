@@ -922,6 +922,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     guest_thread_register(ctx1, ctx2, g_thread_stack_top);
     xbox_DpcMarkGuestThread();
     xbox_GuestThreadPin("guest-worker");
+    xbox_GuestThreadSpareStack();
     guest_cpu_join();
     bridge_run_thread_inline(fn, ctx1, ctx2);
     guest_cpu_part();

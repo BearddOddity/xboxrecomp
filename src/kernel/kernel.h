@@ -794,6 +794,11 @@ NTSTATUS __stdcall xbox_NtDuplicateObject(HANDLE SourceHandle, PHANDLE TargetHan
 DWORD_PTR xbox_GuestCpuMask(void);
 void      xbox_GuestThreadPin(const char *role);
 
+/* Set stack aside for the calling thread's crash report, for when the crash is
+ * that its stack is full (kernel_thread.c). The bridge does it for the workers,
+ * the title's main.c for the thread the game starts on. */
+void      xbox_GuestThreadSpareStack(void);
+
 /* The guest CPU (kernel_guest_cpu.c, RECOMP_GUEST_LOCK=1): one guest thread
  * runs guest code at a time, as on the console. A guest thread joins before
  * its first guest instruction and parts at its end; the kernel thunk

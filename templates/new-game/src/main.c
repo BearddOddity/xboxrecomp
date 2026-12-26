@@ -124,9 +124,10 @@ extern int recomp_dispatch_init(void);
  * Crash diagnostics: a vectored exception handler on Windows, a signal
  * handler on Linux and macOS.
  *
- * When the recompiled game hits an access violation or divides by zero, the
- * handler prints the faulting address, all Xbox register values, and the
- * guest call chain. This is your primary debugging tool during bring-up.
+ * When the recompiled game hits an access violation, divides by zero or runs
+ * out of stack, the handler prints the faulting address, all Xbox register
+ * values, and the guest call chain. This is your primary debugging tool during
+ * bring-up.
  *
  * Customize this for your game:
  *   - Add game-specific address checks (GPU register probes, etc.)
@@ -294,19 +295,21 @@ typedef struct MCPXAPUState MCPXAPUState;
 extern MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
 extern MCPXAPUState *g_apu_state;
 
+#define ACCESS_VIOLATION "Access violation"
+#define DIVIDE_BY_ZERO   "Divide by zero (or overflow)"
+#define STACK_OVERFLOW   "Stack overflow (a function that keeps calling itself?)"
+
 /* What the guest was doing at a fault: the same report on every host. access is
- * how it touched fault_addr, or NULL for a division, which touches none. */
-static void report_guest_state(void *pc, uintptr_t fault_addr, const char *access)
+ * how it touched fault_addr, or NULL where the address says nothing. */
+static void report_guest_state(const char *what, void *pc, uintptr_t fault_addr,
+                               const char *access)
 {
     uintptr_t va = fault_addr - (uintptr_t)g_xbox_mem_offset;
 
+    fprintf(stderr, "[CRASH] %s at RIP=0x%llX", what, (unsigned long long)(uintptr_t)pc);
     if (access)
-        fprintf(stderr, "[CRASH] Access violation at RIP=0x%llX, fault addr=0x%llX (%s)\n",
-            (unsigned long long)(uintptr_t)pc, (unsigned long long)fault_addr, access);
-    else
-        fprintf(stderr, "[CRASH] Divide by zero (or overflow) at RIP=0x%llX\n",
-            (unsigned long long)(uintptr_t)pc);
-    fprintf(stderr, "  Xbox regs: eax=0x%08X ecx=0x%08X edx=0x%08X esp=0x%08X\n",
+        fprintf(stderr, ", fault addr=0x%llX (%s)", (unsigned long long)fault_addr, access);
+    fprintf(stderr, "\n  Xbox regs: eax=0x%08X ecx=0x%08X edx=0x%08X esp=0x%08X\n",
         g_eax, g_ecx, g_edx, g_esp);
     fprintf(stderr, "  Xbox regs: ebx=0x%08X esi=0x%08X edi=0x%08X\n",
         g_ebx, g_esi, g_edi);
@@ -355,8 +358,12 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
     static RECOMP_TLS int reporting;
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     int access = code == EXCEPTION_ACCESS_VIOLATION;
+    const char *what = access ? ACCESS_VIOLATION
+        : code == EXCEPTION_STACK_OVERFLOW ? STACK_OVERFLOW
+        : code == EXCEPTION_INT_DIVIDE_BY_ZERO || code == EXCEPTION_INT_OVERFLOW
+        ? DIVIDE_BY_ZERO : NULL;
 
-    if (!access && code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_INT_OVERFLOW)
+    if (!what)
         return EXCEPTION_CONTINUE_SEARCH;
 
     /* Trapped hardware registers (APU, USB OHCI) -> their models.
@@ -372,7 +379,7 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
     /* A fault in the report itself comes back here: one report is enough. */
     if (!reporting) {
         reporting = 1;
-        report_guest_state((void *)ep->ContextRecord->Rip,
+        report_guest_state(what, (void *)ep->ContextRecord->Rip,
             access ? ep->ExceptionRecord->ExceptionInformation[1] : 0,
             !access ? NULL : ep->ExceptionRecord->ExceptionInformation[0] ? "write" : "read");
         print_native_stack((const uintptr_t *)ep->ContextRecord->Rsp);
@@ -395,25 +402,33 @@ static void install_crash_handler(void)
 #else
 static void on_fault(int sig, siginfo_t *si, void *ucv)
 {
-    uintptr_t pc = 0;
+    uintptr_t pc = 0, sp = 0, fault = (uintptr_t)si->si_addr;
     ucontext_t *uc = (ucontext_t *)ucv;
+    int full;
 
     /* Trapped hardware registers (APU, AC'97, USB OHCI) -> their models, as
      * in the Windows handler. Serviced: the program counter is past it. */
-    if (sig != SIGFPE && xbox_PosixMmioFault(ucv, (uintptr_t)si->si_addr))
+    if (sig != SIGFPE && xbox_PosixMmioFault(ucv, fault))
         return;
 
 #if defined(__APPLE__) && defined(__aarch64__)
     pc = (uintptr_t)uc->uc_mcontext->__ss.__pc;
+    sp = (uintptr_t)uc->uc_mcontext->__ss.__sp;
 #elif defined(__APPLE__)
     pc = (uintptr_t)uc->uc_mcontext->__ss.__rip;
+    sp = (uintptr_t)uc->uc_mcontext->__ss.__rsp;
 #elif defined(__aarch64__)
     pc = (uintptr_t)uc->uc_mcontext.pc;
+    sp = (uintptr_t)uc->uc_mcontext.sp;
 #elif defined(__x86_64__)
     pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
-    report_guest_state((void *)pc, (uintptr_t)si->si_addr,
-                       sig == SIGFPE ? NULL : sig == SIGBUS ? "SIGBUS" : "SIGSEGV");
+    /* A fault right where the stack pointer is: the stack ends there. */
+    full = sig != SIGFPE && sp && fault - sp + 4096 < 65536;
+    report_guest_state(sig == SIGFPE ? DIVIDE_BY_ZERO : full ? STACK_OVERFLOW : ACCESS_VIOLATION,
+                       (void *)pc, fault,
+                       sig == SIGFPE || full ? NULL : sig == SIGBUS ? "SIGBUS" : "SIGSEGV");
     fflush(stderr);
 #ifdef __linux__
     /* No core file: guest memory makes it so large that the process stayed
@@ -430,7 +445,7 @@ static void install_crash_handler(void)
 
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = on_fault;
-    sa.sa_flags = SA_SIGINFO;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;  /* xbox_GuestThreadSpareStack */
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);   /* macOS reports a protected page so */
@@ -463,6 +478,8 @@ static int run_game(void)
 {
     void *xbe_data = NULL;
     size_t xbe_size = 0;
+
+    xbox_GuestThreadSpareStack();   /* the game runs on this thread */
 
     printf("=== YOUR_GAME_NAME - Static Recompilation ===\n");
     printf("Loading XBE...\n");

@@ -27,8 +27,12 @@ configure_file(${XBOXRECOMP_DIR}/tools/conformance/test.xbe
 add_subdirectory(${GAME} ${CMAKE_CURRENT_BINARY_DIR}/game-build)
 
 enable_testing()
-foreach(mode boot crash_write crash_gpu crash_divide crash_host crash_esp
-             window window_crash_write)
+set(modes boot crash_write crash_gpu crash_divide crash_host crash_esp
+          window window_crash_write)
+if(NOT CMAKE_CROSSCOMPILING)    # wine leaves a full stack no room for a report
+    list(APPEND modes crash_stack window_crash_stack)
+endif()
+foreach(mode IN LISTS modes)
     add_test(NAME new_game_template_${mode}
              COMMAND ${CMAKE_COMMAND} -DMODE=${mode} -DWINDOWS_GAME=${WIN32}
                      -DGAME=$<TARGET_FILE:your_game_recomp>
