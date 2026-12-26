@@ -207,6 +207,8 @@ Let the exception propagate naturally. The translated code's SEH prolog/epilog e
 
 If the exception is NOT in a `__try` block, it's a real bug (the original code didn't expect a zero divisor), and the crash is legitimate.
 
+An ARM host (a Mac with an M chip) raises no exception at all: the processor answers 0 and the code goes on, without the game's recovery path.
+
 ## State Machine Tracing
 
 Xbox games are complex state machines. Understanding the boot sequence is essential for debugging initialization failures.
