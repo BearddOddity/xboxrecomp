@@ -4116,9 +4116,12 @@ class BatchTranslator:
                 print(f"  Wrote {c_path} ({len(chunk)} functions)",
                       file=sys.stderr)
 
-        # Emit the stub bodies for call targets with no definition.
+        # Emit the stub bodies for call targets with no definition. With none left,
+        # the last run's file goes, for the reason above: its functions are real now.
+        stub_path = os.path.join(output_dir, f"{prefix}_stubs_unresolved.c")
+        if not unresolved and os.path.exists(stub_path):
+            os.remove(stub_path)
         if unresolved:
-            stub_path = os.path.join(output_dir, f"{prefix}_stubs_unresolved.c")
             stub_lines = [
                 "/**",
                 " * Unresolved call target stubs",

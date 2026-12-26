@@ -15,21 +15,25 @@ import sys
 
 # A definition is "void sub_XXXXXXXX(void)" followed by a body -- on the same
 # line (`void sub_X(void) { esp += 4; return; }`) or the next. A declaration
-# ends in ';' and must not match.
+# ends in ';' and must not match. "()" is the same thing to a C compiler.
 DEF_RE = re.compile(r"^void (\w*?(?:sub_)?([0-9A-Fa-f]{8}))\(void\)\s*(?:\{|$)", re.M)
-_SUB_DEF_RE = re.compile(r"^void (sub_([0-9A-Fa-f]{8}))\(void\)\s*(?:\{|$)", re.M)
+_SUB_DEF_RE = re.compile(r"^\s*void (sub_([0-9A-Fa-f]{8}))\s*\((?:void)?\)\s*(?:\{|$)", re.M)
 # recomp_manual.c wraps rather than replaces some functions: it defines sub_X
 # itself and calls the generated body as sub_X_gen.
-_WRAP_RE = re.compile(r"^extern void (sub_([0-9A-Fa-f]{8}))_gen\(void\);", re.M)
+_WRAP_RE = re.compile(r"^\s*(?:extern )?void (sub_([0-9A-Fa-f]{8}))_gen\s*\((?:void)?\)\s*;", re.M)
+
+# A comment, or a string or character: what looks like a comment in one is not.
+_COMMENT_RE = re.compile(r"""/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""", re.S)
 
 
 def strip_disabled(src):
-    """Remove '#if 0 ... #endif' regions.
+    """Remove comments and '#if 0 ... #endif' regions.
 
     recomp_manual.c keeps disabled overrides around as documentation. A
     definition inside one is not a definition; counting it makes the
     recompiler skip a function that then nothing defines.
     """
+    src = _COMMENT_RE.sub(lambda m: m[0] if m[0][0] in "\"'" else " ", src)
     out, depth = [], 0
     for line in src.splitlines(keepends=True):
         s = line.strip()
@@ -59,7 +63,7 @@ _REF_RE = re.compile(r"\bsub_([0-9A-Fa-f]{8})\b")
 # a _gen wrapper it is reached from direct callers too, and the function's own
 # code stays generated: the way to trace, or hold, a function that is called
 # directly without writing its body out by hand.
-_ENTER_RE = re.compile(r"^void sub_([0-9A-Fa-f]{8})_enter\(void\)\s*(?:\{|$)", re.M)
+_ENTER_RE = re.compile(r"^\s*void sub_([0-9A-Fa-f]{8})_enter\s*\((?:void)?\)\s*(?:\{|$)", re.M)
 
 
 def entry_hooks(path):

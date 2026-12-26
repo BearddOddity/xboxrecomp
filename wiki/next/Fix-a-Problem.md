@@ -49,8 +49,8 @@ Is there an address after `Xbox VA of fault`? Look it up on [[Look Up a Crash Ad
 | `CMakeCache.txt directory ... is different` | You moved or renamed the project folder. Delete the `build` folder in it, and start again |
 | `cannot open file ... .exe` (LNK1104 or LNK1168) | The game is still running. Close it, or end it in Task Manager (Ctrl+Shift+Esc) |
 | `Cannot open include file: 'recomp_types.h'` | The translation didn't finish, so there's nothing to build yet. Look further up in the log |
-| `sub_00123456 already defined` | You wrote this function yourself, and `start.py` can't handle that yet. Use [`recompile.cmd`](Find-Out-Why-It-Crashes#step-1-make-a-quick-recompile-script) |
-| `unresolved external symbol sub_00123456` | You removed a function from `recomp_manual.c`. Run `recompile.cmd`, which puts the generated one back |
+| `sub_00123456 already defined` | You wrote this function yourself, but the tools didn't see it. Its first line in `src\recomp_manual.c` must be `void sub_00123456(void)`. Then run `recompile.cmd` or `start.py` again |
+| `unresolved external symbol sub_00123456` | You removed a function from `recomp_manual.c`. Run `recompile.cmd` or `start.py`, which puts the generated one back |
 | `'dr2': undeclared identifier` or `'cr0': undeclared identifier` | The tools took some data for code. Put an empty version of that function in `recomp_manual.c`, as in [Step 5 of the crash page](Find-Out-Why-It-Crashes#step-5-write-the-fix) |
 | `stalled ... -> slow_chunks.txt` | Nothing to do. One file took too long, so it's built in a simpler way from now on. If one file still takes hours, [ask on Discord](Ask-for-Help) |
 
@@ -68,7 +68,7 @@ Is there an address after `Xbox VA of fault`? Look it up on [[Look Up a Crash Ad
 | `[FILE] missing` | The game wants a file that isn't in your `game` folder. Copy all the files from the disc again |
 | `no bridge for ordinal` and a number | The game asked for something from the Xbox's system software that xboxrecomp doesn't have yet. Post the line on [Discord](https://discord.gg/CRpzGWZFcu) |
 | A function in `recomp_manual.c` is ignored | It must have exactly the same name as the generated one, `sub_` and the address. Then run `recompile.cmd` |
-| Your own function's answer never arrives | Did you write `extern uint32_t g_eax;` yourself? Take that line out, and use the `#include` from [Step 5 of the crash page](Find-Out-Why-It-Crashes#step-5-write-the-fix) |
+| Your own function's answer never arrives | Did you write `extern uint32_t g_eax;` yourself? Take that line out, and put `#include "recomp/gen/recomp_types.h"` at the top of the file |
 
 ## Black or frozen window
 

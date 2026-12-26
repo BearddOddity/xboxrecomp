@@ -207,6 +207,15 @@ def slug_from(name):
     return text
 
 
+def slug_for(dest, title=""):
+    """The slug of the folder's name, or of the game's title when the folder's
+    has no letter a slug can use (a name in Japanese, say)."""
+    for name in (os.path.basename(os.path.abspath(dest)), title):
+        if re.search(r"[a-z0-9]", name.lower()):
+            return slug_from(name)
+    return "game"
+
+
 def exe_name(slug):
     """my-game and my-game-recomp both build my_game_recomp.exe."""
     return slug.removesuffix("-recomp").replace("-", "_") + "_recomp"
@@ -232,7 +241,8 @@ def git_out(repo, *args):
         ["git", "-C", repo, *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if result.returncode != 0:
         return ""
@@ -278,16 +288,23 @@ def looks_like_template(dest):
     )
 
 
-# What a repo may hold and still count as having no project in it: what GitHub
-# puts in a new one, the three files of the template repo, and git-ignored folders.
+# What a repo may hold and still count as having no project in it: what GitHub,
+# an editor or the system puts there, the files of the template repo, the SDK as
+# a submodule, and git-ignored folders.
 FRESH_REPO = re.compile(
-    r"\.git|\.gitignore|\.gitattributes|readme(\..*)?|licen[cs]e(\..*)?|start\.py"
+    r"\..*|readme(\..*)?|licen[cs]e(\..*)?|thumbs\.db|desktop\.ini|start\.py"
     r"|__pycache__|xboxrecomp|game|game_files", re.I)
 
 
 def is_fresh_repo(dest):
-    """A git repo, or a copy of the template repo, that has no project yet."""
+    """A git repo, or a copy of the template repo, with no project in it yet. One
+    that keeps the template's start.py may hold anything else besides: whoever made
+    it wants the rest of the project there, and no file of theirs is overwritten."""
     names = os.listdir(dest)
+    if "CMakeLists.txt" not in names and git_out(dest, "ls-files", "--", "start.py"):
+        with open(os.path.join(dest, "start.py"), encoding="utf-8", errors="replace") as handle:
+            if "xboxrecomp" in handle.read():
+                return True
     return (".git" in names or "start.py" in names) and all(
         FRESH_REPO.fullmatch(name) for name in names)
 
@@ -350,7 +367,7 @@ def build_values(
     toolkit_repo=REPO_ROOT,
     sha256=(),
 ):
-    slug = slug_from(slug or os.path.basename(os.path.abspath(dest)))
+    slug = slug_from(slug) if slug else slug_for(dest, name)
     name = clean_name(name or os.path.basename(os.path.abspath(dest)), slug)
     if cli_tag is None and cli_commit is None:
         cli_tag, cli_commit = CLI_TAG, CLI_COMMIT
@@ -396,7 +413,7 @@ def name_project(dest, slug):
     if old not in text:
         return None
     exe = exe_name(slug)
-    text = text.replace(old, "project(%s C)" % exe, 1)
+    text = text.replace(old, "project(%s C)" % exe, 1).replace("YOUR_GAME_NAME", exe)
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
     return exe
@@ -506,7 +523,6 @@ def fill_main_c(dest, info):
     old = "#define YOUR_GAME_ENTRY_POINT   0x00000000"
     if old not in text:
         return None   # already filled in by hand: never clobber
-    name = info["title_name"] or "Untitled"
     text = text.replace(old, "#define YOUR_GAME_ENTRY_POINT   0x%08X" % info["entry"])
     # with backslashes: a main.c from before the template ran on Linux and macOS
     text = re.sub(r'"game(/|\\\\)Your Game Title(\1default\.xbe)?"',
@@ -514,7 +530,8 @@ def fill_main_c(dest, info):
     text = text.replace(" *   Title ID:    0x00000000", " *   Title ID:    0x%08X" % info["title_id"])
     text = text.replace(" *   Entry point: 0x00000000", " *   Entry point: 0x%08X" % info["entry"])
     # C string and comment safe: no backslash, quote, % or */
-    text = text.replace("YOUR_GAME_NAME", re.sub(r"[^A-Za-z0-9 :!&'.,()-]", "", name))
+    name = re.sub(r"[^A-Za-z0-9 :!&'.,()-]", "", info["title_name"]).strip()
+    text = text.replace("YOUR_GAME_NAME", name or "Untitled")
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
     return path
@@ -552,7 +569,8 @@ def check_fork(dest, url):
             ["git", "ls-remote", "--heads", url],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except OSError as exc:
         raise Error("git not found: %s" % exc)
@@ -561,6 +579,18 @@ def check_fork(dest, url):
             "cannot reach fork %s (fork xboxrecomp on GitHub first): %s"
             % (url, result.stderr.strip())
         )
+
+
+def branch_to_follow(sub):
+    """["-b", BRANCH] when the SDK in sub is on another branch of the fork than its
+    default one, else []. Without it, moving the submodule to its newest commit
+    would take it to that default branch: the original's main, for many a fork."""
+    here = git_out(sub, "rev-parse", "--abbrev-ref", "HEAD")
+    names = "for-each-ref", "refs/remotes/origin", "--format=%(refname:lstrip=3)"
+    on = [here] if here != "HEAD" and here in git_out(sub, *names).split() else (
+        git_out(sub, *names, "--contains", "HEAD").split())     # a pinned commit, on no branch
+    default = git_out(sub, "rev-parse", "--abbrev-ref", "origin/HEAD")
+    return ["-b", on[0]] if on and "origin/" + on[0] != default and "HEAD" not in on else []
 
 
 def link_fork(dest, url):
@@ -578,9 +608,11 @@ def link_fork(dest, url):
         if convert:
             subprocess.run(["git", "-C", sub, "remote", "set-url", "origin", url], check=True)
             subprocess.run(["git", "-C", sub, "fetch", "-q", "--prune", "origin"], check=True)
+            git_out(sub, "remote", "set-head", "origin", "--auto")      # it was the old one's
             unignore_clone(dest)
+        branch = branch_to_follow(sub) if convert else []
         subprocess.run(
-            ["git", "-C", dest, "submodule", "add", "-q", url, "xboxrecomp"],
+            ["git", "-C", dest, "submodule", "add", "-q", *branch, url, "xboxrecomp"],
             check=True,
         )
     except (OSError, subprocess.CalledProcessError) as exc:
@@ -588,7 +620,7 @@ def link_fork(dest, url):
     if convert and not git_out(sub, "branch", "-r", "--contains", "HEAD"):
         print("note: your fork does not have the SDK commit this game uses yet, so nobody\n"
               "else can clone it. Sync your fork on GitHub, or push the commit:\n"
-              "  git -C %s push origin HEAD:refs/heads/my-sdk-work" % sub)
+              "  git -C \"%s\" push origin HEAD:refs/heads/my-sdk-work" % sub)
     return sub
 
 
@@ -600,7 +632,7 @@ def unignore_clone(dest):
         return
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
-    kept = re.sub(r"^(# The SDK clone .*\n)?/xboxrecomp/\n?", "", text, flags=re.M)
+    kept = re.sub(r"(?:(?:^\n)?^# The SDK clone .*\n)?^/xboxrecomp/\n?", "", text, flags=re.M)
     if kept != text:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(kept)
@@ -634,7 +666,8 @@ def main(argv=None):
                 toolkit_commit=args.toolkit_commit,
                 llvm_mingw=args.llvm_mingw,
             )
-        slug = values["SLUG"] if values else slug_from(args.slug or os.path.basename(dest))
+        slug = (values["SLUG"] if values else slug_from(args.slug) if args.slug
+                else slug_for(dest, info["title_name"] if info else ""))
         if args.fork:
             check_fork(dest, args.fork)
         copied = prepare_dest(dest)   # only once the inputs are known good
@@ -662,12 +695,12 @@ def main(argv=None):
     if sub:
         print("linked fork %s at %s" % (args.fork, sub))
         if "origin" in git_out(dest, "remote").split():
-            print("next:")
+            print("next, in %s:" % dest)
         else:
-            print("next: create an EMPTY repo on GitHub for this game, then")
-            print("  git -C %s remote add origin <game repo url>" % dest)
-        print("  git -C %s add -A && git -C %s commit -m init && git -C %s push -u origin HEAD"
-              % (dest, dest, dest))
+            print("next: create an EMPTY repo on GitHub for this game, then in %s:" % dest)
+            print("  git remote add origin <game repo url>")
+        # each on its own: PowerShell 5 has no &&
+        print("  git add -A\n  git commit -m init\n  git push -u origin HEAD")
     return 0
 
 

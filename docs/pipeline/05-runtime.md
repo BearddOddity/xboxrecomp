@@ -331,20 +331,17 @@ Keyboard input is also mapped for testing: WASD for movement, Shift for boost, e
 
 ## Game-Specific: Manual Function Overrides
 
-Not all translated functions work correctly. The runtime supports **manual overrides** -- hand-written C functions that replace specific translated functions:
+Not all translated functions work correctly. The runtime supports **manual overrides** -- hand-written C functions that replace specific translated functions. Write one in `recomp_manual.c` under the name of the generated one:
 
 ```c
-// recomp_manual.c
-recomp_func_t recomp_lookup_manual(uint32_t xbox_va) {
-    switch (xbox_va) {
-        case 0x000636D0: return manual_sub_000636D0;  // physics
-        case 0x000110E0: return manual_sub_000110E0;  // frame pump
-        case 0x00011240: return manual_sub_00011240;  // resource loader
-        // ... 30+ overrides ...
-        default: return NULL;
-    }
+// recomp_manual.c: skipped for now, returns success
+void sub_000636D0(void) {
+    g_eax = 1;
+    g_esp += 4;     // takes the return address off, as the original's ret does
 }
 ```
+
+`tools.recomp --exclude-manual src/recomp_manual.c` (`start.py` passes it) finds it there and leaves the generated one out, so every caller reaches yours. Lift again after you add or remove one.
 
 Manual overrides are the primary debugging tool. When a function crashes or produces wrong results, you replace it with a hand-written version that either:
 - **Stubs it** (returns immediately, optionally returning a success code)
@@ -356,29 +353,36 @@ For Burnout 3, approximately 33 functions have manual overrides, including the p
 ### Registers in recomp_manual.c
 
 The registers are thread-local (`RECOMP_TLS` in `recomp_types.h`), and an
-override has to see them that way. The template `recomp_manual.c` declares
-`extern uint32_t g_eax;` — a plain global, a different variable — and does not
-include `recomp_types.h`, so the compiler cannot see the mismatch. It links, and
-an override that sets `g_eax` sets nothing the caller reads: return values that
-"don't stick", arguments that read as garbage. Include the header and drop the
-hand-written `extern`s:
+override has to see them that way. The template's `recomp_manual.c` includes
+that header, which `tools.recomp` writes into `src/recomp/gen/`.
+
+A `recomp_manual.c` from an older template declares `extern uint32_t g_eax;`
+by hand: a plain global, a different variable. The compiler cannot see the
+mismatch and it links, but an override that sets `g_eax` sets nothing the caller
+reads: return values that "don't stick", arguments that read as garbage. Put the
+header in place of the hand-written `extern`s:
 
 ```c
 #include "recomp_types.h"   /* thread-local register declarations */
 ```
 
-### Replace, Don't Wrap
+### Replace, Wrap or Hook
 
-`--exclude-manual` recognises two shapes. A function `recomp_manual.c`
-*defines* as `sub_X` is a **replacement**: the generator skips its body and
-every caller — direct calls in generated code and the dispatch table — reaches
-yours. A function it calls as `sub_X_gen` is a **wrapper**: the body is emitted
-as `sub_X_gen`, and so is every call to it. Only code that names `sub_X` by
-hand reaches the wrapper; generated code never does, so logging or a fix
-placed there silently never runs.
+`--exclude-manual` recognises three shapes. All three are reached by every
+caller: direct calls in generated code and the dispatch table.
 
-To change behaviour for every caller, replace. Clean up the stack the way the
-original did (`g_esp += 12` for a `ret 8`).
+| In `recomp_manual.c` | What the generator does |
+|---|---|
+| `void sub_X(void) { ... }` | **Replacement**: it emits no body for `sub_X` |
+| The same, and `extern void sub_X_gen(void);` | **Wrapper**: it emits the original as `sub_X_gen`, for yours to call |
+| `void sub_X_enter(void) { ... }` | **Entry hook**: it emits `sub_X`, which calls yours before its first instruction |
+
+A replacement cleans up the stack the way the original did (`g_esp += 12` for a
+`ret 8`). A wrapper and a hook leave that to the generated body.
+
+`recomp_lookup_manual()`, in the same file, is asked for *indirect* calls only (a
+vtable, a function pointer). A direct call is a plain C call that never asks, so
+an override registered there is skipped by most callers.
 
 ## Build System
 

@@ -5,9 +5,9 @@ runtime switches it needs, and feed the functions the run found missing back
 into the lifter. Each step has its own tool; this runs them in order:
 
   1. disasm (with the project's config/seed_functions.json), func_id,
-     abi_analysis and recomp into the project's src/recomp/gen; with
-     RECOMP_GUEST_LOCK=1 on in recomp.env, recomp lifts with
-     --back-edge-yield (lift_args)
+     abi_analysis and recomp into the project's src/recomp/gen, all but the
+     functions the project's src/recomp_manual.c has; with RECOMP_GUEST_LOCK=1
+     on in recomp.env, recomp lifts with --back-edge-yield (lift_args)
   2. cmake configure, then tools.build_watch (a stalled chunk is built without
      optimisation)
   3. tools.env_probe --lock from the project folder (keeps the switches that
@@ -30,8 +30,8 @@ instead of py -3 on Linux and macOS):
 
 --game-dir is the folder holding the title's files (default.xbe and the rest),
 passed to the game as RECOMP_GAME_DIR. Each round's probe output and logs stay
-in the project (first_boot/round<N>/). The analysis tools write to the
-toolkit's own tools/*/output folders, so run one title at a time.
+in the project (first_boot/round<N>/) until the next run. The analysis tools
+write to the toolkit's own tools/*/output folders, so run one title at a time.
 """
 
 from __future__ import annotations
@@ -45,6 +45,8 @@ import subprocess
 import sys
 import time
 
+# What tools.recomp --split writes, and removes again when it has no use for it.
+_LIFTER_FILE = re.compile(r"recomp_(\d{4}|dispatch|stubs_unresolved)\.c")
 _SEED_LINES = re.compile(r"Failed to resolve VA|PsCreateSystemThreadEx")
 _NEW_SEEDS = re.compile(r"seeds: \d+ \(\+(\d+)\)")
 
@@ -59,25 +61,40 @@ def default_xbe(folder):
 
 
 def built_program(build):
-    """The game program in a build folder, or None: the .exe on Windows, else
-    the file named after the CMake project (Linux and macOS add no ending)."""
-    names = ["*.exe"]
+    """The game program in a build folder, or None: the one named after the CMake
+    project (Linux and macOS add no ending), else the .exe built last. A project
+    that got another name still has the .exe with the old one."""
+    names = []
     cache = os.path.join(build, "CMakeCache.txt")
     if os.path.isfile(cache):
         with open(cache, encoding="utf-8", errors="replace") as fh:
-            names += re.findall(r"^CMAKE_PROJECT_NAME:\w+=(.+)$", fh.read(), re.M)
-    for name in names:
+            for name in re.findall(r"^CMAKE_PROJECT_NAME:\w+=(.+)$", fh.read(), re.M):
+                names += [glob.escape(name) + ".exe", glob.escape(name)]
+    for name in names + ["*.exe"]:
         for folder in (os.path.join(build, "Release"), build):
-            found = [p for p in glob.glob(os.path.join(folder, name)) if os.path.isfile(p)]
+            found = [p for p in glob.glob(os.path.join(glob.escape(folder), name)) if os.path.isfile(p)]
             if found:
-                return found[0]
+                return max(found, key=os.path.getmtime)
     return None
+
+
+def sdk_option(proj, sdk):
+    """The cmake option that builds the project with this SDK. A path given with -D
+    stays in the build folder. So none is given for the SDK the project finds by
+    itself (its CMakeLists.txt): that one would be built on, by a cmake run by hand,
+    after your fork came into the project."""
+    for own in (os.path.join(proj, "xboxrecomp"), os.path.join(os.path.dirname(proj), "xboxrecomp")):
+        if os.path.isfile(os.path.join(own, "CMakeLists.txt")):
+            if os.path.samefile(own, sdk):
+                return "-UXBOXRECOMP_DIR"       # takes one from an earlier run out, too
+            break
+    return "-DXBOXRECOMP_DIR=" + sdk.replace("\\", "/")
 
 
 def seed_input(log_dir):
     """The lines of every log in log_dir that tools.seed_from_log reads."""
     out = []
-    for path in sorted(glob.glob(os.path.join(log_dir, "*.log"))):
+    for path in sorted(glob.glob(os.path.join(glob.escape(log_dir), "*.log"))):
         with open(path, encoding="utf-8", errors="replace") as fh:
             out += [ln.rstrip("\r\n") for ln in fh if _SEED_LINES.search(ln)]
     return out
@@ -199,7 +216,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     # Progress lines as they happen, also when the output goes to a file:
     # a run takes an hour, and a block-buffered log looks hung.
-    sys.stdout.reconfigure(line_buffering=True)
+    sys.stdout.reconfigure(line_buffering=True, errors="backslashreplace")
 
     sdk = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     proj = os.path.abspath(args.project)
@@ -207,11 +224,15 @@ def main(argv=None):
     seeds = os.path.join(proj, "config", "seed_functions.json")
     analysis = os.path.join(proj, "first_boot", "default_analysis.json")
     gen = os.path.join(proj, "src", "recomp", "gen")
+    manual = os.path.join(proj, "src", "recomp_manual.c")
     os.makedirs(os.path.dirname(seeds), exist_ok=True)
     os.makedirs(os.path.dirname(analysis), exist_ok=True)
     log = os.path.join(proj, "first_boot", "steps.log")
     py = [sys.executable, "-m"]
-    env = dict(os.environ, PYTHONPATH=sdk)
+    # The logs are UTF-8. On Windows Python writes to a file in the PC's own code
+    # page, and stops at a letter it does not have: a title in Japanese, say.
+    env = dict(os.environ, PYTHONIOENCODING="utf-8:backslashreplace", PYTHONPATH=os.pathsep.join(
+        filter(None, [sdk, os.environ.get("PYTHONPATH")])))
 
     if not _run(py + ["tools.xbe_parser", xbe, "--json", analysis], log, sdk, env):
         print("xbe_parser failed: see %s" % log)
@@ -223,17 +244,23 @@ def main(argv=None):
               and _run(py + ["tools.func_id", xbe], log, sdk, env)
               and _run(py + ["tools.abi_analysis", xbe], log, sdk, env))
         if ok:
-            for c in glob.glob(os.path.join(gen, "*.c")):
-                os.remove(c)   # a function that moved chunk must not stay in two
+            # A lift with other options, or an older one, left files the build
+            # would pick up too. The lifter cleans up after itself, and leaves a
+            # chunk that stayed the same alone: the build has nothing to do for it.
+            for c in glob.glob(os.path.join(glob.escape(gen), "*.c")):
+                if not _LIFTER_FILE.fullmatch(os.path.basename(c)):
+                    os.remove(c)
             extra = lift_args(os.path.join(proj, "recomp.env"))
             if extra:
                 print("  lifting with %s (recomp.env turns on RECOMP_GUEST_LOCK)"
                       % " ".join(extra))
+            if os.path.isfile(manual):      # what is written by hand there is not generated too
+                extra += ["--exclude-manual", manual]
             ok = _run(py + ["tools.recomp", xbe, "--all", "--split", "250",
                             "--split-functions", "1000", "--gen-dir", gen] + extra,
                       log, sdk, env)
         ok = ok and _run(["cmake", "-S", proj, "-B", os.path.join(proj, "build"),
-                          "-DXBOXRECOMP_DIR=" + sdk.replace("\\", "/")], log)
+                          sdk_option(proj, sdk)], log)
         ok = ok and _run(py + ["tools.build_watch", proj, "--stall", str(args.stall)], log, sdk, env)
         if not ok:
             print("a step failed: see %s" % log)
@@ -242,13 +269,16 @@ def main(argv=None):
         if not exe:
             print("the build made no program: see %s" % log)
             return 1
-        out = os.path.join(proj, "first_boot", "round%d" % rnd)
-        shutil.rmtree(out, ignore_errors=True)
-        os.makedirs(out)
+        rounds = os.path.join(proj, "first_boot", "round")
+        if rnd == 1:        # those of the run before this one: the highest number is the newest
+            for old in glob.glob(glob.escape(rounds) + "*"):
+                shutil.rmtree(old, ignore_errors=True)
+        out = rounds + "%d" % rnd
+        os.makedirs(out, exist_ok=True)     # Windows keeps a folder with a picture that is open
         if not run_probe(py + probe_cmd(exe, args.secs, os.path.join(proj, "recomp.env"),
                                          os.path.join(out, "logs"), xbe, args.final_secs),
                          os.path.join(out, "probe.txt"), proj,
-                         dict(env, RECOMP_GAME_DIR=args.game_dir)):
+                         dict(env, RECOMP_GAME_DIR=os.path.abspath(args.game_dir))):
             return 1
         with open(os.path.join(out, "probe.txt"), encoding="utf-8", errors="replace") as fh:
             for ln in probe_summary(fh):
@@ -263,9 +293,12 @@ def main(argv=None):
         res = subprocess.run(py + ["tools.seed_from_log", feed, xbe,
                                    "--functions", os.path.join("tools", "disasm", "output", "functions.json"),
                                    "--seeds", seeds, "--analysis-json", analysis],
-                             cwd=sdk, env=env, capture_output=True, text=True)
+                             cwd=sdk, env=env, capture_output=True, encoding="utf-8", errors="replace")
         with open(log, "a", encoding="utf-8") as fh:
             fh.write(res.stdout + res.stderr)
+        if res.returncode:
+            print("seed_from_log failed: see %s" % log)
+            return 1
         added = new_seeds(res.stdout)
         print("  seed_from_log: %d new seed(s)" % added)
         if not added:

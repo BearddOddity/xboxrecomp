@@ -12,6 +12,7 @@ from tools import build_watch
 
 
 def test_stalled_finds_only_old_empty_chunk_objects(tmp_path):
+    tmp_path /= "My Game [USA]"         # a name that is no pattern
     rel = tmp_path / "game.dir" / "Release"
     rel.mkdir(parents=True)
     now = time.time()
@@ -66,6 +67,8 @@ def test_slow_now_goes_by_time_and_memory(monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason="MSBuild decides there")
 def test_job_count_fits_the_memory(tmp_path):
+    tmp_path /= "My Game [USA]"
+    tmp_path.mkdir()
     (tmp_path / "recomp_0000.c").write_bytes(b"x" * 10_000_000)     # 1.5 GB to compile
     assert build_watch.job_count(str(tmp_path), cpus=16, ram=16e9) == 8
     assert build_watch.job_count(str(tmp_path), cpus=4, ram=16e9) == 4

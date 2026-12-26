@@ -525,8 +525,13 @@ def main():
                 translator, funcs, manual, wrap & known)
 
             # skip - wrap: defined by hand and not wrapped -> declare-only, which
-            # is exactly what membership in `manual` produces.
-            newly = {a for a in (skip - wrap) if a in known} - manual
+            # is exactly what membership in `manual` produces. That goes for one
+            # at an address the detector found no function at, too: left out, a
+            # call to it got a stub of the same name, and the build stopped at
+            # two definitions.
+            missed = {a for a in skip - wrap - known if config.is_code_address(a)}
+            funcs = funcs + [(a, {"name": f"sub_{a:08X}"}) for a in sorted(missed)]
+            newly = ((skip - wrap) & known | missed) - manual
             manual |= newly
             print(f"Excluding {len(newly)} functions defined in "
                   f"{args.exclude_manual}"

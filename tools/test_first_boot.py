@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+
 from tools import first_boot
 
 
@@ -33,6 +36,20 @@ def test_built_program_on_each_system(tmp_path):
     # Visual Studio: an .exe in the configuration's folder
     (build / "Release" / "my_game_recomp.exe").write_text("")
     assert first_boot.built_program(str(build)) == str(build / "Release" / "my_game_recomp.exe")
+
+
+def test_built_program_of_a_project_that_got_another_name(tmp_path):
+    build = tmp_path / "My Game [USA]" / "build"
+    (build / "Release").mkdir(parents=True)
+    (build / "CMakeCache.txt").write_text("CMAKE_PROJECT_NAME:STATIC=new_recomp\n")
+    for age, name in ((0, "new_recomp.exe"), (-60, "your_game_recomp.exe")):
+        (build / "Release" / name).write_text("")
+        now = (build / "Release" / name).stat().st_mtime
+        os.utime(build / "Release" / name, (now - age, now - age))
+    # the old one is newer on disk, and still the old one
+    assert first_boot.built_program(str(build)) == str(build / "Release" / "new_recomp.exe")
+    (build / "Release" / "new_recomp.exe").unlink()
+    assert first_boot.built_program(str(build)) == str(build / "Release" / "your_game_recomp.exe")
 
 
 def test_default_xbe_in_any_case(tmp_path):
@@ -175,3 +192,81 @@ def test_the_lift_yields_at_back_edges_when_recomp_env_turns_the_lock_on(tmp_pat
 
 def test_the_lift_is_unchanged_without_the_lock(tmp_path, monkeypatch):
     assert "--back-edge-yield" not in _recomp_call(tmp_path, monkeypatch, "RECOMP_PB_EXEC=1\n")
+
+
+def test_functions_written_by_hand_are_not_generated_too(tmp_path, monkeypatch):
+    proj = tmp_path / "game"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "recomp_manual.c").write_text("")
+    _, calls = _first_boot(tmp_path, monkeypatch)
+    recomp = next(c for c in calls if "tools.recomp" in c)
+    assert recomp[recomp.index("--exclude-manual") + 1] == str(proj / "src" / "recomp_manual.c")
+    (proj / "src" / "recomp_manual.c").unlink()         # a project without that file
+    shutil.rmtree(proj / "build")
+    _, calls = _first_boot(tmp_path, monkeypatch)
+    assert "--exclude-manual" not in next(c for c in calls if "tools.recomp" in c)
+
+
+def test_only_what_the_lifter_does_not_own_is_cleared(tmp_path, monkeypatch):
+    """Clearing a chunk the lifter leaves as it is would compile it again."""
+    gen = tmp_path / "My [USA]" / "game" / "src" / "recomp" / "gen"
+    gen.mkdir(parents=True)
+    kept = ["recomp_0000.c", "recomp_dispatch.c", "recomp_funcs.h", "recomp_stubs_unresolved.c"]
+    for name in kept + ["recomp_manual_old.c", "recomp_0000_backup.c"]:
+        (gen / name).write_text("")
+    assert _first_boot(tmp_path / "My [USA]", monkeypatch)[0] == 0
+    assert sorted(p.name for p in gen.iterdir()) == kept
+
+
+def test_the_rounds_of_the_last_run_go(tmp_path, monkeypatch):
+    """The last picture is looked for in the round with the highest number."""
+    old = tmp_path / "game" / "first_boot" / "round3" / "logs"
+    old.mkdir(parents=True)
+    (old / "best_frame.bmp").write_text("")
+    assert _first_boot(tmp_path, monkeypatch)[0] == 0
+    assert sorted(p.name for p in (tmp_path / "game" / "first_boot").glob("round*")) == ["round1"]
+
+
+def test_the_game_gets_a_whole_path(tmp_path, monkeypatch):
+    """The probe runs in the project's folder: a path from here means nothing there."""
+    seen = {}
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "discs").mkdir()
+    monkeypatch.setenv("PYTHONPATH", "mine")
+
+    def call(cmd, log, cwd=None, env=None):
+        open(log, "a").close()
+        seen[cmd[2] if cmd[1:2] == ["-m"] else cmd[0]] = env
+        return 0, 60.0
+    monkeypatch.setattr(first_boot, "_call", call)
+    build = tmp_path / "game" / "build"
+    build.mkdir(parents=True)
+    (build / "game.exe").write_text("")
+    assert first_boot.main(["game", "--game-dir", "discs"]) == 0
+    assert seen["tools.env_probe"]["RECOMP_GAME_DIR"] == str(tmp_path / "discs")
+    assert seen["tools.recomp"]["PYTHONPATH"].endswith(os.pathsep + "mine")
+    # what the tools print goes to a UTF-8 log, whatever this PC writes by itself
+    assert seen["tools.xbe_parser"]["PYTHONIOENCODING"].startswith("utf-8")
+
+
+def test_a_failed_seed_step_is_not_a_finished_boot(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(first_boot, "seed_input", lambda logs: ["Failed to resolve VA 0x00012340"])
+    code, _ = _first_boot(tmp_path, monkeypatch)        # there is no XBE for it to read
+    assert code == 1 and "seed_from_log failed" in capsys.readouterr().out
+
+
+def test_the_sdk_the_project_finds_itself_is_not_nailed_down(tmp_path):
+    """A path given to cmake with -D stays in build/, also after a fork came in."""
+    proj, beside, inside = tmp_path / "game", tmp_path / "xboxrecomp", tmp_path / "game" / "xboxrecomp"
+    elsewhere = tmp_path / "sdks" / "xboxrecomp"
+    for folder in (beside, elsewhere, proj):
+        folder.mkdir(parents=True)
+        (folder / "CMakeLists.txt").write_text("")
+    given = lambda sdk: "-DXBOXRECOMP_DIR=" + str(sdk).replace("\\", "/")
+    assert first_boot.sdk_option(str(proj), str(beside)) == "-UXBOXRECOMP_DIR"
+    assert first_boot.sdk_option(str(proj), str(elsewhere)) == given(elsewhere)
+    inside.mkdir()                              # a submodule that is not filled in yet
+    assert first_boot.sdk_option(str(proj), str(beside)) == "-UXBOXRECOMP_DIR"
+    (inside / "CMakeLists.txt").write_text("")
+    assert first_boot.sdk_option(str(proj), str(inside)) == "-UXBOXRECOMP_DIR"
+    assert first_boot.sdk_option(str(proj), str(beside)) == given(beside)

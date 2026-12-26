@@ -344,11 +344,11 @@ usually moves the stall rather than fixing it. Find the probe that failed.
 
 ### Stack Overflow
 
-**Symptom**: access violation at an address far below the stack base.
+**Symptom**: `[CRASH] Stack overflow` in the log. In a project whose `main.c` is older than that report, the program ends without a word.
 
-**Cause**: usually recursive `RECOMP_ICALL` dispatch -- function A calls function B calls function A via indirect calls, and the dispatch lookup burns through the native Windows stack (not the simulated Xbox stack).
+**Cause**: every guest call is a native call, and the native stack (not the simulated Xbox stack) is full. Usually a cycle: function A calls function B calls function A, often through `RECOMP_ICALL`, or a wrapper in `recomp_manual.c` calls `sub_X()` where it means `sub_X_gen()`.
 
-**Fix**: increase the native stack size in the linker settings, or break the recursion by stubbing one of the functions in the cycle.
+**Fix**: on Windows the report's `Native stack` shows the functions in the cycle. Break it by stubbing one of them. If there is no cycle and the game really goes that deep, raise the stack size in the project's `CMakeLists.txt` (`/STACK`, 8 MB in `templates/new-game`; a project without it has 1 MB).
 
 ### Crash After Hours of Gameplay
 

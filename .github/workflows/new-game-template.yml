@@ -1,0 +1,52 @@
+# Builds a new game out of templates/new-game, on the three systems it is for:
+# does it start, and does every kind of crash end in a report? It needs no game.
+# What each test checks: tests/new_game_template/README.md.
+name: New game template
+
+on:
+  pull_request:
+    paths:
+      - "templates/new-game/**"
+      - "tests/new_game_template/**"
+      - "src/kernel/**"
+      - "src/platform/**"
+      - ".github/workflows/new-game-template.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# After another push, nobody needs the answer for the one before it.
+concurrency:
+  group: new-game-template-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get the libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libsdl2-dev libepoxy-dev libssl-dev
+
+      - name: Get the libraries (macOS)
+        if: runner.os == 'macOS'
+        run: brew install sdl2 libepoxy pkg-config openssl@3
+
+      - name: Build a new game
+        run: |
+          cmake -S tests/new_game_template -B build/new-game-template
+          cmake --build build/new-game-template --config Release --parallel
+
+      - name: Start it, and crash it in every way
+        run: ctest --test-dir build/new-game-template -C Release --output-on-failure

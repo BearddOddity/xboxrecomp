@@ -7,9 +7,11 @@ is set, and stay silent otherwise. The run half compiles the generated stub
 file against a minimal recomp_types.h and skips itself without a C compiler.
 """
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import pytest
@@ -38,11 +40,15 @@ class _FakeTranslator:
         return None
 
 
-def _emit(output_dir):
+def _emit(output_dir, calls_missing=True):
     batch = BatchTranslator.__new__(BatchTranslator)
     batch.translator = _FakeTranslator()
+    if not calls_missing:
+        batch.translator.lifter.referenced_calls = {}
     batch.translate_batch_split(
         [(CALLER, {"name": f"sub_{CALLER:08X}"})], output_dir)
+    if not calls_missing:
+        return None
     with open(os.path.join(output_dir, "recomp_stubs_unresolved.c")) as f:
         return f.read()
 
@@ -105,3 +111,41 @@ def test_stub_logs_once_only_when_asked(value, lines):
     if lines:
         assert logged[0] == ("[STUB] unresolved 0x00130000 reached, "
                              "return 0x00120005 esp 0x00000010")
+
+
+def test_the_stub_file_goes_when_nothing_is_unresolved_any_more():
+    # it defined functions that were found since: two definitions at link
+    with tempfile.TemporaryDirectory() as out:
+        _emit(out)
+        _emit(out, calls_missing=False)
+        assert not os.path.exists(os.path.join(out, "recomp_stubs_unresolved.c"))
+        assert os.path.exists(os.path.join(out, "recomp_0000.c"))
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_an_own_function_the_detector_missed_gets_no_stub(tmp_path, own):
+    """The one it calls is not in functions.json; the project wrote it by hand."""
+    root = os.path.join(os.path.dirname(__file__), "..", "..")
+    with open(os.path.join(root, "tools", "conformance", "test.xbe"), "rb") as f:
+        xbe = bytearray(f.read())
+    xbe[0x1000:0x1006] = bytes.fromhex("e80b000000c3")      # 11000: call 11010; ret
+    (tmp_path / "default.xbe").write_bytes(xbe)
+    (tmp_path / "functions.json").write_text(json.dumps([
+        {"start": "0x00011000", "end": "0x00011006", "size": 6, "name": "sub_00011000"}]))
+    (tmp_path / "manual.c").write_text(
+        "void sub_00011010(void)\n{\n    g_esp += 4;\n}\n"
+        "void sub_DEADBEEF(void)\n{\n}\n" if own else "")     # no address of this game
+    here = str(tmp_path)
+    done = subprocess.run(
+        [sys.executable, "-m", "tools.recomp", os.path.join(here, "default.xbe"),
+         "--all", "--split", "250", "--disasm-dir", here, "--func-id-dir", here,
+         "--abi-dir", here, "--output-dir", here, "--gen-dir", os.path.join(here, "gen"),
+         "--exclude-manual", os.path.join(here, "manual.c")],
+        cwd=root, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    gen = {p.name: p.read_text() for p in (tmp_path / "gen").iterdir()}
+    assert ("recomp_stubs_unresolved.c" in gen) != own
+    if own:
+        assert "void sub_00011010(void);" in gen["recomp_funcs.h"]
+        assert "sub_00011010 }" in gen["recomp_dispatch.c"]    # indirect calls get it too
+        assert not any("DEADBEEF" in text for text in gen.values())

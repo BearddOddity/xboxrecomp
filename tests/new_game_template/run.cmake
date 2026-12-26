@@ -1,9 +1,9 @@
 # Run the built game once and check what it printed. MODE:
 #   boot          the guest runs and returns: exit code 0
-#   crash         the guest writes where nothing is mapped: the report names the
-#                 guest address, the guest function (not on Windows) and the
-#                 return address, and the exit code is not 0
-#   window, window_crash   the same with the picture window on
+#   crash_<how>   the guest crashes that way (guest.c): the report says what
+#                 happened, in which function (not on Windows without a .pdb)
+#                 and where it was called from, and the exit code is not 0
+#   window, window_crash_<how>   the same with the picture window on
 set(ENV{RECOMP_GAME_DIR} "${DISC}")
 set(ENV{RECOMP_MUTE} 1)
 if(MODE MATCHES "window")
@@ -12,23 +12,56 @@ if(MODE MATCHES "window")
 else()
     set(ENV{RECOMP_HEADLESS} 1)
 endif()
-if(MODE MATCHES "crash")
-    set(ENV{TEST_GUEST_CRASH} 1)
+string(REGEX MATCH "crash_(.*)" _ "${MODE}")
+set(how "${CMAKE_MATCH_1}")
+if(how)
+    set(ENV{TEST_GUEST_CRASH} ${how})
 endif()
 
-execute_process(COMMAND "${GAME}" RESULT_VARIABLE code OUTPUT_VARIABLE text ERROR_VARIABLE text
+execute_process(COMMAND ${RUNNER} "${GAME}" RESULT_VARIABLE code OUTPUT_VARIABLE text ERROR_VARIABLE text
                 TIMEOUT 50)
-if(MODE MATCHES "crash")
-    set(want "\\[CRASH\\] Access violation at RIP=0x[0-9A-F]+, fault addr=0x[0-9A-F]+"
-             "Xbox VA of fault: 0xC0000000" "\\[esp\\+[0-9]+ *\\] 0x00011008")
-    if(NOT CMAKE_HOST_WIN32)    # there the name needs a .pdb, which Release does not make
-        list(APPEND want "in guest_writes_nowhere\\+0x")
+set(want "\\[GUEST\\] ran, 41 \\+ 1 is 42, esp kept")
+if(how)
+    set(at "at RIP=0x[0-9A-F]+")
+    set(access "\\[CRASH\\] Access violation ${at}, fault addr=0x[0-9A-F]+")
+    set(caller "\\[esp\\+[0-9]+ *\\] 0x00011008")
+    set(where guest_crashes)
+    if(how STREQUAL "write")
+        list(APPEND want "${access}" "Xbox VA of fault: 0xC0000000" "${caller}")
+    elseif(how STREQUAL "gpu")
+        list(APPEND want "${access}" "Xbox VA of fault: 0xFCFF8000" "${caller}")
+    elseif(how STREQUAL "divide")
+        list(APPEND want "\\[CRASH\\] Divide by zero \\(or overflow\\) ${at}" "${caller}")
+    elseif(how STREQUAL "stack")
+        list(APPEND want "\\[CRASH\\] Stack overflow \\([^)]*\\) ${at}" "${caller}")
+        set(where calls_itself)
+    elseif(how STREQUAL "host")
+        list(APPEND want "${access}" "Xbox VA of fault: none" "${caller}")
+    elseif(how STREQUAL "esp")
+        list(APPEND want "${access}" "Xbox VA of fault: 0xCDCDCDCD"
+                         "esp is not in guest memory" "recent ICALL targets:")
+    endif()
+    if(MINGW_GAME)              # a name needs a .pdb there, and MinGW makes none
+        set(where "(${where}|your_game_recomp\\.exe)")
+    endif()
+    list(APPEND want "  in ${where}\\+0x")
+    set(called "\\[rsp\\+[0-9]+ *\\]")
+    if(WINDOWS_GAME AND how STREQUAL "stack")   # the same name again and again
+        list(APPEND want "${called} ${where}\\+0x[0-9A-F]+\r?\n *${called} ${where}\\+0x")
+    elseif(WINDOWS_GAME)
+        list(APPEND want "${called} ([A-Za-z_]+|your_game_recomp\\.exe)\\+0x")
     endif()
     if(code STREQUAL "0")
         message(SEND_ERROR "exit code 0 from a crash")
     endif()
+    string(REGEX MATCHALL "\\[CRASH\\]" reports "${text}")
+    list(LENGTH reports reports)
+    if(NOT reports EQUAL 1)
+        message(SEND_ERROR "${reports} crash reports from one crash")
+        set(show 1)
+    endif()
 else()
-    set(want "\\[GUEST\\] ran" "Game returned")
+    list(APPEND want "Game returned")
     if(NOT code STREQUAL "0")
         message(SEND_ERROR "exit code ${code}")
     endif()

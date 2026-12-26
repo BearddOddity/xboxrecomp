@@ -1,98 +1,98 @@
 /**
- * Manual function overrides and ICALL diagnostics
+ * Your own versions of the game's functions, and ICALL diagnostics
  *
  * This file provides:
- *   - recomp_lookup_manual()  : intercept specific Xbox VAs with hand-written code
+ *   - your own functions      : each used in place of the generated one
+ *   - recomp_lookup_manual()  : the same, for indirect calls only
  *   - recomp_icall_fail_log() : log when an indirect call target can't be resolved
- *   - ICALL trace ring buffer  : globals used by the RECOMP_ICALL macro
  *
- * The recomp pipeline generates an auto-dispatch table (recomp_lookup) that
- * resolves most function addresses. recomp_lookup_manual() is called FIRST,
- * giving you a chance to override any function with a custom implementation.
- *
- * Common reasons to add manual overrides:
- *   - Trace a function to understand call flow (wrap the generated version)
- *   - Fix a function the lifter translated incorrectly
- *   - Stub out a function that crashes (return early, set eax to a safe value)
- *   - Redirect a function to a native implementation (e.g., skip CRT init)
+ * Common reasons to write your own version of a function:
+ *   - Trace it to understand call flow (wrap the generated version)
+ *   - Fix one the lifter translated incorrectly
+ *   - Stub out one that crashes (return early, set eax to a safe value)
+ *   - Redirect it to a native implementation (e.g., skip CRT init)
  *   - Intercept D3D/audio calls for custom rendering or sound
  */
 
 #include <stdio.h>
-#include <stdint.h>
-#include <stddef.h>   /* ptrdiff_t */
+#include <stdlib.h>
 
-/* ── ICALL trace ring buffer ───────────────────────────────── */
-
-/*
- * These globals are written by the RECOMP_ICALL macro (defined in
- * recomp_types.h) every time an indirect call is dispatched. When a
- * crash occurs, the VEH handler or recomp_icall_fail_log() can dump
- * the last 16 call targets to help you trace what happened.
+/* The guest's registers (g_eax, g_ecx, g_esp ...), its memory (MEM32 and the
+ * like), recomp_func_t and the ICALL trace below. tools.recomp writes it into
+ * src/recomp/gen, and the generated code includes the same one.
  *
- * The runtime owns them: xbox_kernel defines all three in
- * src/kernel/xbox_memory_layout.c, and recomp_types.h declares them extern.
- * Declare, do not define -- a definition here as well is a duplicate symbol,
- * and a project copied from this template failed to link on all three:
+ * Declare none of it by hand. The registers are thread-local: with a plain
+ * `extern uint32_t g_eax;` this file compiles, and sets a g_eax that the game
+ * never reads. And a definition is a duplicate symbol, because the runtime has
+ * them already (src/kernel/xbox_memory_layout.c):
  *
  *   xbox_memory_layout.obj : error LNK2005: g_icall_count already defined
  *                            in recomp_manual.obj
  */
-extern volatile uint32_t g_icall_trace[16];
-extern volatile uint32_t g_icall_trace_idx;
-extern volatile uint64_t g_icall_count;
+#include "recomp_types.h"
 
-typedef void (*recomp_func_t)(void);
-
-/* ── Register state (defined in xbox_memory_layout.c) ──────── */
-
-extern uint32_t g_eax;
-extern ptrdiff_t g_xbox_mem_offset;
-
-/* ── Manual function overrides ─────────────────────────────── */
+/* ── Your own functions ────────────────────────────────────── */
 
 /*
- * Return a function pointer to override the given Xbox VA, or NULL
- * to fall through to the auto-generated dispatch table.
+ * Write a function here under its generated name, and every call in the game
+ * reaches yours: tools.recomp reads this file (--exclude-manual, which start.py
+ * gives it) and leaves the generated one out. So recompile after you add or
+ * remove one. The line has to start with `void sub_XXXXXXXX(void)`.
  *
- * This is called on every indirect call (RECOMP_ICALL) and every
- * direct call through the dispatch table, so keep it fast. A chain
- * of if-statements on uint32_t compiles to a simple comparison
- * sequence; for large override tables, consider a sorted array
- * with binary search.
- *
- * Examples of common override patterns:
- *
- *   // Trace wrapper: log entry/exit around the generated function
- *   extern void sub_00012345(void);
- *   static void traced_sub_00012345(void) {
- *       fprintf(stderr, "[TRACE] sub_00012345 entered, eax=0x%08X\n", g_eax);
- *       sub_00012345();
- *       fprintf(stderr, "[TRACE] sub_00012345 returned, eax=0x%08X\n", g_eax);
- *   }
+ * A call leaves its return address on the guest's stack, and the function takes
+ * it off. End yours with the number that the generated function's last line has:
+ * g_esp += 4 for a plain `ret`, g_esp += 12 for `ret 8`. With another number the
+ * game crashes later, in a place that has nothing to do with it.
  *
  *   // Stub: skip a function entirely (return 0 in eax)
- *   static void stub_00067890(void) {
+ *   void sub_XXXXXXXX(void)
+ *   {
  *       g_eax = 0;
+ *       g_esp += 4;
  *   }
  *
  *   // Fix: replace a broken lifted function with correct C
- *   static void fixed_sub_000ABCDE(void) {
+ *   void sub_XXXXXXXX(void)
+ *   {
  *       // Read arguments from stack/registers per calling convention
- *       uint32_t arg1 = g_ecx;
- *       uint32_t arg2 = MEM32(g_esp + 4);
+ *       uint32_t self = g_ecx;
+ *       uint32_t arg1 = MEM32(g_esp + 4);
  *       // ... correct implementation ...
  *       g_eax = result;
+ *       g_esp += 8;    // this one is a `ret 4`
  *   }
+ *
+ *   // Trace wrapper: log entry/exit around the generated function, which is
+ *   // then called sub_XXXXXXXX_gen and pops its own return address
+ *   extern void sub_XXXXXXXX_gen(void);
+ *   void sub_XXXXXXXX(void)
+ *   {
+ *       fprintf(stderr, "[TRACE] entered, eax=0x%08X\n", g_eax);
+ *       sub_XXXXXXXX_gen();
+ *       fprintf(stderr, "[TRACE] returned, eax=0x%08X\n", g_eax);
+ *   }
+ */
+
+/* ── Overrides for indirect calls ──────────────────────────── */
+
+/*
+ * Return a function to call for the given Xbox VA, or NULL to fall through to
+ * the auto-generated dispatch table (recomp_lookup).
+ *
+ * Only indirect calls ask (RECOMP_ICALL: a vtable, a function pointer). A
+ * direct call is a plain C call that never comes by here, so to replace a
+ * function for all its callers, write it under its generated name instead.
+ *
+ * This is called on every indirect call, so keep it fast. A chain of
+ * if-statements on uint32_t compiles to a simple comparison sequence; for
+ * large override tables, consider a sorted array with binary search.
  */
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
     /*
-     * TODO: Add your overrides here. Examples:
+     * TODO: Add your overrides here. Example:
      *
-     * if (xbox_va == 0x00012345) return traced_sub_00012345;
-     * if (xbox_va == 0x00067890) return stub_00067890;
-     * if (xbox_va == 0x000ABCDE) return fixed_sub_000ABCDE;
+     * if (xbox_va == 0x000ABCDE) return my_version;
      */
 
     (void)xbox_va;
@@ -117,7 +117,7 @@ void recomp_icall_fail_log(uint32_t va)
     fprintf(stderr, "[ICALL] Failed to resolve VA 0x%08X (total calls: %llu)\n",
             va, (unsigned long long)g_icall_count);
 
-    /* Dump last 16 call targets from the ring buffer */
+    /* The last 16 call targets, from the ring buffer that RECOMP_ICALL keeps */
     fprintf(stderr, "  Recent ICALL targets:\n");
     for (int i = 0; i < 16; i++) {
         int idx = (g_icall_trace_idx - 16 + i) & 15;
@@ -180,8 +180,6 @@ void recomp_icall_not_code_log(uint32_t va)
  * instruction is still a no-op; this only stops the omission being silent.
  * RECOMP_UNIMPL_TRAP=1 aborts at the first hit, at the guest address of the
  * cause rather than wherever the damage surfaces. */
-#include <stdlib.h>
-
 void recomp_unimpl(const char *text, uint32_t va)
 {
     static int printed;

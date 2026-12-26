@@ -362,6 +362,39 @@ static void test_case_folding(void)
 }
 #endif
 
+#if defined(_WIN32)
+/* A game in C:\Users\José: getenv() and argv give a Windows program its paths
+ * in the system's code page, not in UTF-8. Either has to reach the same folder,
+ * or default.xbe loads and the title then finds none of its files. */
+static void test_accents(void)
+{
+    static const WCHAR name[] = { 'J', 'o', 's', 0xE9, 0 };
+    char utf8[16], ansi[16], dir[700], want[1200];
+    BOOL lost = FALSE;
+
+    printf("\na folder with an accent in its name (Windows)\n");
+    WideCharToMultiByte(CP_UTF8, 0, name, -1, utf8, sizeof utf8, NULL, NULL);
+    snprintf(dir, sizeof dir, "%s\\%s", g_root, utf8);
+    set_env("RECOMP_SAVE_DIR", NULL);
+    xbox_path_init(dir, g_save);
+    snprintf(want, sizeof want, "%s\\%s\\default.xbe", g_root, utf8);
+    expect("D:\\default.xbe", want, "the game dir, in UTF-8");
+
+    if (!WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof ansi, NULL, &lost) || lost) {
+        printf("  this system's code page has no such letter: rest not checked\n");
+        return;
+    }
+    snprintf(dir, sizeof dir, "%s\\%s", g_root, ansi);
+    set_env("RECOMP_SAVE_DIR", dir);
+    xbox_path_init(dir, g_save);
+    expect("D:\\default.xbe", want, "the game dir, in the system's code page");
+    snprintf(want, sizeof want, "%s\\%s\\UDATA\\x", g_root, utf8);
+    expect("\\Device\\Harddisk0\\Partition1\\UDATA\\x", want,
+           "RECOMP_SAVE_DIR, in the system's code page");
+    set_env("RECOMP_SAVE_DIR", NULL);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     /* argv[1]: write the report there (Proton drops a console exe's stdout) */
@@ -392,7 +425,9 @@ int main(int argc, char **argv)
     test_default_root();
     test_save_dir_root();
     test_legacy_saves();
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    test_accents();
+#else
     test_case_folding();
 #endif
     remove_root();

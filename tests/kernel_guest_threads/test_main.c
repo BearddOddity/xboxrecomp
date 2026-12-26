@@ -7,6 +7,9 @@
  * never read, and more than 64 workers over a run (the table's size) still
  * leaves room for the live ones.
  *
+ * Each worker also has stack set aside for a crash report
+ * (xbox_GuestThreadSpareStack), for a crash because its stack is full.
+ *
  * Runs the real memory layout on the small synthetic XBE from
  * tools/conformance, so no title and no game files are needed.
  */
@@ -25,6 +28,7 @@
 #define close_fd _close
 #define fileno_fd _fileno
 #else
+#include <signal.h>
 #include <unistd.h>
 #define idle_ms(ms) usleep((ms) * 1000)
 #define dup_fd dup
@@ -60,8 +64,21 @@ static uint32_t *G(uint32_t va)
     return (uint32_t *)((uintptr_t)va + xbox_GetMemoryOffset());
 }
 
+static volatile int s_no_spare;     /* workers with nothing set aside */
+
 static void worker_returns(void)
 {
+#ifdef _WIN32
+    ULONG size = 0;                 /* 0 asks */
+
+    if (!SetThreadStackGuarantee(&size) || size < 64 * 1024)
+        s_no_spare++;
+#else
+    stack_t spare;
+
+    if (sigaltstack(NULL, &spare) != 0 || (spare.ss_flags & SS_DISABLE))
+        s_no_spare++;
+#endif
     g_eax = 0;
 }
 
@@ -214,6 +231,10 @@ int main(int argc, char **argv)
     capture_dump();
     if (thread_lines(0) != 0) {
         printf("dump lists %d ended worker(s) FAIL\n", thread_lines(0));
+        failures++;
+    }
+    if (s_no_spare) {
+        printf("%d workers have no stack for a crash report FAIL\n", s_no_spare);
         failures++;
     }
 

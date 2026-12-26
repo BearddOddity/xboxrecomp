@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -442,3 +444,72 @@ def test_bad_xbe_leaves_no_copy(tmp_path):
     dest = tmp_path / "my-game"
     assert new_game.main([str(dest), "--xbe", str(bad)]) == 1
     assert not dest.exists()
+
+
+@pytest.mark.parametrize("folder, title, slug", [
+    ("ゲーム", "Halo 2", "halo-2"),
+    ("ゲーム", "ゲーム", "game"),               # nothing a slug can use in either
+    ("My Game [USA]", "ゲーム", "my-game-usa"),
+])
+def test_folder_and_title_in_any_script(tmp_path, folder, title, slug):
+    xbe = _fake_xbe(tmp_path / "default.xbe", name=title)
+    dest = tmp_path / folder
+    assert new_game.main([str(dest), "--xbe", str(xbe), "--toml", "--toolkit-tag", "v1.0.0"]) == 0
+    doc = load_toml((dest / "game.toml").read_text(encoding="utf-8"))
+    assert doc["game"]["slug"] == slug
+    exe = slug.replace("-", "_") + "_recomp"
+    cmake = (dest / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "project(%s C)" % exe in cmake and "YOUR_GAME_NAME" not in cmake
+    main_c = (dest / "src" / "main.c").read_text(encoding="utf-8")
+    assert "=== %s - Static" % ("Untitled" if title == "ゲーム" else title) in main_c
+    assert (dest / "README.md").read_text(encoding="utf-8").startswith("# %s\n" % title)
+
+
+def test_the_printed_commands_work_as_they_are(tmp_path, monkeypatch, capsys):
+    """No && (PowerShell 5 has none), and nothing to put quotes around."""
+    fork = _fake_fork(tmp_path, monkeypatch)
+    dest = tmp_path / "my game"
+    assert new_game.main([str(dest), "--fork", str(fork)]) == 0
+    out = capsys.readouterr().out
+    assert "in %s:\n" % dest in out
+    commands = [line.strip() for line in out[out.index("next:"):].splitlines()[1:]]
+    assert commands == ["git remote add origin <game repo url>", "git add -A",
+                        "git commit -m init", "git push -u origin HEAD"]
+
+
+@pytest.mark.skipif(not shutil.which("cmake") or not (os.name == "nt" or shutil.which("cc")),
+                    reason="needs CMake and a C compiler")
+def test_cmake_finds_the_sdk_and_the_generated_code(tmp_path):
+    """The SDK is looked for again on every run: one kept from the first would
+    go on being built after the fork came into the project. And the folder's name
+    is no pattern."""
+    proj = tmp_path / "my game [USA]"
+    shutil.copytree(TEMPLATE, proj)
+    (proj / "src" / "recomp" / "gen").mkdir(parents=True)
+    (proj / "src" / "recomp" / "gen" / "recomp_0000.c").write_text("")
+    with open(proj / "CMakeLists.txt", "a") as fh:
+        fh.write('message(STATUS "GEN=${RECOMP_GEN_SOURCES}")\n')
+
+    def an_sdk(folder):
+        folder.mkdir()
+        (folder / "CMakeLists.txt").write_text(
+            'add_library(xboxrecomp INTERFACE)\n'
+            'get_filename_component(here "${CMAKE_CURRENT_SOURCE_DIR}" REALPATH)\n'
+            'message(STATUS "SDK=${here}")\n')
+        return str(folder)
+
+    def used(*args):
+        out = subprocess.run(["cmake", "-S", str(proj), "-B", str(proj / "build"), *args],
+                             cwd=tmp_path, capture_output=True, text=True)
+        assert out.returncode == 0, out.stdout + out.stderr
+        assert "recomp_0000.c" in re.search("GEN=(.*)", out.stdout).group(1)
+        return os.path.normpath(re.search("SDK=(.*)", out.stdout).group(1))
+    beside, other = an_sdk(tmp_path / "xboxrecomp"), an_sdk(tmp_path / "other")
+    assert used() == beside
+    inside = an_sdk(proj / "xboxrecomp")
+    assert used() == inside
+    assert used("-DXBOXRECOMP_DIR=other") == other      # as typed, from where cmake is run
+    assert used() == other                              # a path somebody gave is kept
+    assert used("-DXBOXRECOMP_DIR=") == inside
+    shutil.rmtree(inside)
+    assert used() == beside

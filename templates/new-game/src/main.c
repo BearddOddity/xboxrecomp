@@ -121,18 +121,68 @@ extern int recomp_dispatch_init(void);
 /* ── Crash handler ─────────────────────────────────────────── */
 
 /*
- * Crash diagnostics: a vectored exception handler on Windows, a
- * SIGSEGV/SIGBUS handler on Linux and macOS.
+ * Crash diagnostics: a vectored exception handler on Windows, a signal
+ * handler on Linux and macOS.
  *
- * When the recompiled game hits an access violation, the handler prints
- * the faulting address, all Xbox register values, and the guest call chain.
- * This is your primary debugging tool during bring-up.
+ * When the recompiled game hits an access violation, divides by zero or runs
+ * out of stack, the handler prints the faulting address, all Xbox register
+ * values, and the guest call chain. This is your primary debugging tool during
+ * bring-up.
  *
  * Customize this for your game:
  *   - Add game-specific address checks (GPU register probes, etc.)
  *   - Add dumps of game-specific globals (heap handles, state flags)
  *   - Add SEH simulation if your game uses __try/__except
  */
+
+/* Name the native function an address is in: sub_XXXXXXXX for guest code. With
+ * no symbol, the file and the offset in it, since the system loads the program
+ * at another address every time. */
+static void print_function_at(void *pc)
+{
+#ifdef _WIN32
+    /* SYMBOL_INFO is variable-length: the name is written past the struct, so
+     * it must be over-allocated with MaxNameLen set to the slack. */
+    char buf[sizeof(SYMBOL_INFO) + 256];
+    SYMBOL_INFO *sym = (SYMBOL_INFO *)buf;
+    HANDLE self = GetCurrentProcess();
+    DWORD64 disp = 0;
+    PVOID image = NULL;
+
+    memset(buf, 0, sizeof(buf));
+    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    sym->MaxNameLen = 255;
+    if (SymFromAddr(self, (DWORD64)(uintptr_t)pc, &disp, sym)
+            /* or it is in a DLL that was loaded after SymInitialize */
+            || (SymRefreshModuleList(self)
+                && SymFromAddr(self, (DWORD64)(uintptr_t)pc, &disp, sym))) {
+        fprintf(stderr, "%s+0x%llX\n", sym->Name, (unsigned long long)disp);
+        return;
+    }
+    if (RtlPcToFileHeader(pc, &image)
+            && GetModuleFileNameA((HMODULE)image, buf, sizeof(buf))) {
+        const char *name = strrchr(buf, '\\');
+        fprintf(stderr, "%s+0x%llX\n", name ? name + 1 : buf,
+                (unsigned long long)((uintptr_t)pc - (uintptr_t)image));
+        return;
+    }
+#else
+    Dl_info at;
+
+    if (dladdr(pc, &at)) {
+        const char *file = at.dli_fname ? strrchr(at.dli_fname, '/') : NULL;
+        const char *name = at.dli_sname ? at.dli_sname : file ? file + 1 : at.dli_fname;
+        uintptr_t start = (uintptr_t)(at.dli_sname ? at.dli_saddr : at.dli_fbase);
+
+        fprintf(stderr, "%s+0x%llX\n", name ? name : "?",
+                (unsigned long long)((uintptr_t)pc - start));
+        return;
+    }
+#endif
+    fprintf(stderr, "no part of the program (0x%llX)\n",
+            (unsigned long long)(uintptr_t)pc);
+}
+
 /* Name the guest function a fault happened in, and recover the call chain.
  *
  * Recompiled code faults as ordinary native code, so the exception record
@@ -154,37 +204,26 @@ extern int recomp_dispatch_init(void);
  * since addresses from returned-from calls linger below esp, but naming the
  * guest function is the whole question at a fault.
  *
- * On Windows this requires linking dbghelp and keeping the .pdb beside the .exe.
+ * On Windows this requires linking dbghelp and keeping the .pdb beside the .exe
+ * (CMakeLists.txt sees to both).
  */
 static void print_guest_context(void *rip)
 {
-#ifdef _WIN32
-    /* SYMBOL_INFO is variable-length: the name is written past the struct, so
-     * it must be over-allocated with MaxNameLen set to the slack. */
-    char buf[sizeof(SYMBOL_INFO) + 256];
-    SYMBOL_INFO *sym = (SYMBOL_INFO *)buf;
-    DWORD64 disp = 0;
+    size_t mapped = xbox_GetMappedSize();   /* 0 until guest memory is up */
 
-    memset(buf, 0, sizeof(buf));
-    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
-    sym->MaxNameLen = 255;
-    if (SymFromAddr(GetCurrentProcess(), (DWORD64)(uintptr_t)rip, &disp, sym))
-        fprintf(stderr, "  in %s+0x%llX\n",
-                sym->Name, (unsigned long long)disp);
-#else
-    Dl_info at;
+    fprintf(stderr, "  in ");
+    print_function_at(rip);
 
-    if (dladdr(rip, &at) && at.dli_sname)
-        fprintf(stderr, "  in %s+0x%llX\n", at.dli_sname,
-                (unsigned long long)((uintptr_t)rip - (uintptr_t)at.dli_saddr));
-#endif
-
-    if (g_xbox_mem_offset && g_esp) {
+    if (mapped && g_esp) {
         const uint32_t *sp =
             (const uint32_t *)((uintptr_t)g_xbox_mem_offset + g_esp);
+        /* How much of the stack there is to read: none with a wild esp, and
+         * reading it here would be a second crash instead of a report. */
+        int words = g_esp < XBOX_BASE_ADDRESS || g_esp >= mapped ? 0
+                  : (mapped - g_esp) / 4 < 256 ? (int)((mapped - g_esp) / 4) : 256;
         int shown = 0, i;
         fprintf(stderr, "  guest stack (return addresses, innermost first):\n");
-        for (i = 0; i < 256 && shown < 24; i++) {
+        for (i = 0; i < words && shown < 24; i++) {
             uint32_t v = sp[i];
             if (v > g_xbox_code_lo && v < g_xbox_code_hi) {
                 fprintf(stderr, "    [esp+%-4d] 0x%08X\n", i * 4, v);
@@ -200,7 +239,8 @@ static void print_guest_context(void *rip)
          * needed -- and an empty list under a promising heading reads like
          * "nothing to see" rather than "the evidence is destroyed". */
         if (!shown)
-            fprintf(stderr, "    (no return addresses in range)\n");
+            fprintf(stderr, words ? "    (no return addresses in range)\n"
+                                  : "    (esp is not in guest memory)\n");
 
         /* Everything below only pays for itself when the scan came back
          * empty. A crash where the chain was recovered already says what
@@ -216,7 +256,7 @@ static void print_guest_context(void *rip)
              * the route the fault actually took.
              *
              * Declared here rather than included: main.c does not pull in
-             * recomp_types.h, and recomp_manual.c spells it the same way. */
+             * recomp_types.h, which declares it the same way. */
             extern volatile uint32_t g_icall_trace[16];
             extern volatile uint32_t g_icall_trace_idx;
 
@@ -232,7 +272,7 @@ static void print_guest_context(void *rip)
              * was written for, one of these words was the end of the mapped
              * RAM mirror -- which is what identified the fault as a copy
              * running off its buffer rather than a stray pointer. */
-            for (i = 0; i < 20; i++)
+            for (i = 0; i < 20 && i < words; i++)
                 fprintf(stderr, "    raw[esp+%-4d] 0x%08X\n", i * 4, sp[i]);
         }
     }
@@ -255,17 +295,28 @@ typedef struct MCPXAPUState MCPXAPUState;
 extern MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
 extern MCPXAPUState *g_apu_state;
 
-/* What the guest was doing at a fault: the same report on every host. */
-static void report_guest_state(void *pc, uintptr_t fault_addr, const char *access)
+#define ACCESS_VIOLATION "Access violation"
+#define DIVIDE_BY_ZERO   "Divide by zero (or overflow)"
+#define STACK_OVERFLOW   "Stack overflow (a function that keeps calling itself?)"
+
+/* What the guest was doing at a fault: the same report on every host. access is
+ * how it touched fault_addr, or NULL where the address says nothing. */
+static void report_guest_state(const char *what, void *pc, uintptr_t fault_addr,
+                               const char *access)
 {
-    fprintf(stderr, "[CRASH] Access violation at RIP=0x%llX, fault addr=0x%llX (%s)\n",
-        (unsigned long long)(uintptr_t)pc, (unsigned long long)fault_addr, access);
-    fprintf(stderr, "  Xbox regs: eax=0x%08X ecx=0x%08X edx=0x%08X esp=0x%08X\n",
+    uintptr_t va = fault_addr - (uintptr_t)g_xbox_mem_offset;
+
+    fprintf(stderr, "[CRASH] %s at RIP=0x%llX", what, (unsigned long long)(uintptr_t)pc);
+    if (access)
+        fprintf(stderr, ", fault addr=0x%llX (%s)", (unsigned long long)fault_addr, access);
+    fprintf(stderr, "\n  Xbox regs: eax=0x%08X ecx=0x%08X edx=0x%08X esp=0x%08X\n",
         g_eax, g_ecx, g_edx, g_esp);
     fprintf(stderr, "  Xbox regs: ebx=0x%08X esi=0x%08X edi=0x%08X\n",
         g_ebx, g_esi, g_edi);
-    fprintf(stderr, "  Xbox VA of fault: 0x%08X\n",
-        (uint32_t)(fault_addr - (uintptr_t)g_xbox_mem_offset));
+    if (access && va <= 0xFFFFFFFFu)
+        fprintf(stderr, "  Xbox VA of fault: 0x%08X\n", (uint32_t)va);
+    else if (access)
+        fprintf(stderr, "  Xbox VA of fault: none, the address is not in the game's memory\n");
     print_guest_context(pc);
 
     /*
@@ -282,46 +333,58 @@ static void report_guest_state(void *pc, uintptr_t fault_addr, const char *acces
 }
 
 #ifdef _WIN32
+/* The program's own functions on the native stack: the calls that led here. */
+static void print_native_stack(const uintptr_t *sp)
+{
+    const BYTE *exe = (const BYTE *)GetModuleHandleW(NULL);
+    const IMAGE_OPTIONAL_HEADER *image = &((const IMAGE_NT_HEADERS *)
+        (exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew))->OptionalHeader;
+    const uintptr_t code = (uintptr_t)exe + image->BaseOfCode;
+    const uintptr_t *end = (const uintptr_t *)((const NT_TIB *)NtCurrentTeb())->StackBase;
+    int shown = 0, i;
+
+    fprintf(stderr, "  Native stack (first 8 return addrs):\n");
+    for (i = 0; i < 1024 && sp + i < end && shown < 8; i++) {
+        if (sp[i] - code < image->SizeOfCode) {
+            fprintf(stderr, "    [rsp+%-4d] ", i * 8);
+            print_function_at((void *)sp[i]);
+            shown++;
+        }
+    }
+}
+
 static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
 {
-    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
-        uintptr_t fault_addr = ep->ExceptionRecord->ExceptionInformation[1];
+    static RECOMP_TLS int reporting;
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    int access = code == EXCEPTION_ACCESS_VIOLATION;
+    const char *what = access ? ACCESS_VIOLATION
+        : code == EXCEPTION_STACK_OVERFLOW ? STACK_OVERFLOW
+        : code == EXCEPTION_INT_DIVIDE_BY_ZERO || code == EXCEPTION_INT_OVERFLOW
+        ? DIVIDE_BY_ZERO : NULL;
 
-        /*
-         * GPU register probe at 0xFD000000 range.
-         * Some games probe NV2A registers directly. On real hardware this
-         * returns GPU state; here we just skip the instruction.
-         * TODO: Implement mini x86-64 decoder for instruction skipping,
-         * or connect to the xbox_nv2a library for proper handling.
-         */
-        if (fault_addr >= 0xFD000000 && fault_addr < 0xFE000000) {
-            return EXCEPTION_CONTINUE_SEARCH;
-        }
+    if (!what)
+        return EXCEPTION_CONTINUE_SEARCH;
 
-        /* Trapped hardware registers (APU, USB OHCI) -> their models.
-         *
-         * The other half of RECOMP_AC97_READY: reporting the codec ready is
-         * what lets DirectSoundCreate past its first gate, and from there it
-         * drives the APU directly, so the registers have to fault to be seen.
-         * "Handled" means the access was decoded and the instruction stepped
-         * over, so execution resumes instead of unwinding. */
-        if (xbox_VehMmioFault(ep))
-            return EXCEPTION_CONTINUE_EXECUTION;
+    /* Trapped hardware registers (APU, USB OHCI) -> their models.
+     *
+     * The other half of RECOMP_AC97_READY: reporting the codec ready is
+     * what lets DirectSoundCreate past its first gate, and from there it
+     * drives the APU directly, so the registers have to fault to be seen.
+     * "Handled" means the access was decoded and the instruction stepped
+     * over, so execution resumes instead of unwinding. */
+    if (access && xbox_VehMmioFault(ep))
+        return EXCEPTION_CONTINUE_EXECUTION;
 
-        report_guest_state((void *)ep->ContextRecord->Rip, fault_addr,
-            ep->ExceptionRecord->ExceptionInformation[0] ? "write" : "read");
-
-        /* Print native stack return addresses for debugging */
-        {
-            uintptr_t *sp = (uintptr_t *)ep->ContextRecord->Rsp;
-            fprintf(stderr, "  Native stack (first 8 return addrs):\n");
-            for (int i = 0; i < 64 && sp[i]; i++) {
-                if (sp[i] >= 0x140000000ULL && sp[i] < 0x150000000ULL) {
-                    fprintf(stderr, "    [%d] 0x%llX\n", i, (unsigned long long)sp[i]);
-                }
-            }
-        }
+    /* A fault in the report itself comes back here: one report is enough. */
+    if (!reporting) {
+        reporting = 1;
+        report_guest_state(what, (void *)ep->ContextRecord->Rip,
+            access ? ep->ExceptionRecord->ExceptionInformation[1] : 0,
+            !access ? NULL : ep->ExceptionRecord->ExceptionInformation[0] ? "write" : "read");
+        print_native_stack((const uintptr_t *)ep->ContextRecord->Rsp);
         fflush(stderr);
+        reporting = 0;
     }
 
     return EXCEPTION_CONTINUE_SEARCH;
@@ -331,7 +394,7 @@ static void install_crash_handler(void)
 {
     /* Load symbols up front rather than from inside the handler: at fault
      * time the process is already in a bad way, and SymInitialize
-     * allocates. Failure is not fatal -- the handler prints no name. */
+     * allocates. Failure is not fatal -- the handler prints offsets. */
     SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
     SymInitialize(GetCurrentProcess(), NULL, TRUE);
     AddVectoredExceptionHandler(1, veh_handler);
@@ -339,25 +402,33 @@ static void install_crash_handler(void)
 #else
 static void on_fault(int sig, siginfo_t *si, void *ucv)
 {
-    uintptr_t pc = 0;
+    uintptr_t pc = 0, sp = 0, fault = (uintptr_t)si->si_addr;
     ucontext_t *uc = (ucontext_t *)ucv;
+    int full;
 
     /* Trapped hardware registers (APU, AC'97, USB OHCI) -> their models, as
      * in the Windows handler. Serviced: the program counter is past it. */
-    if (xbox_PosixMmioFault(ucv, (uintptr_t)si->si_addr))
+    if (sig != SIGFPE && xbox_PosixMmioFault(ucv, fault))
         return;
 
 #if defined(__APPLE__) && defined(__aarch64__)
     pc = (uintptr_t)uc->uc_mcontext->__ss.__pc;
+    sp = (uintptr_t)uc->uc_mcontext->__ss.__sp;
 #elif defined(__APPLE__)
     pc = (uintptr_t)uc->uc_mcontext->__ss.__rip;
+    sp = (uintptr_t)uc->uc_mcontext->__ss.__rsp;
 #elif defined(__aarch64__)
     pc = (uintptr_t)uc->uc_mcontext.pc;
+    sp = (uintptr_t)uc->uc_mcontext.sp;
 #elif defined(__x86_64__)
     pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
-    report_guest_state((void *)pc, (uintptr_t)si->si_addr,
-                       sig == SIGBUS ? "SIGBUS" : "SIGSEGV");
+    /* A fault right where the stack pointer is: the stack ends there. */
+    full = sig != SIGFPE && sp && fault - sp + 4096 < 65536;
+    report_guest_state(sig == SIGFPE ? DIVIDE_BY_ZERO : full ? STACK_OVERFLOW : ACCESS_VIOLATION,
+                       (void *)pc, fault,
+                       sig == SIGFPE || full ? NULL : sig == SIGBUS ? "SIGBUS" : "SIGSEGV");
     fflush(stderr);
 #ifdef __linux__
     /* No core file: guest memory makes it so large that the process stayed
@@ -374,10 +445,11 @@ static void install_crash_handler(void)
 
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = on_fault;
-    sa.sa_flags = SA_SIGINFO;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;  /* xbox_GuestThreadSpareStack */
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);   /* macOS reports a protected page so */
+    sigaction(SIGFPE, &sa, NULL);   /* a division by zero, whole numbers too */
 }
 #endif
 
@@ -406,6 +478,8 @@ static int run_game(void)
 {
     void *xbe_data = NULL;
     size_t xbe_size = 0;
+
+    xbox_GuestThreadSpareStack();   /* the game runs on this thread */
 
     printf("=== YOUR_GAME_NAME - Static Recompilation ===\n");
     printf("Loading XBE...\n");

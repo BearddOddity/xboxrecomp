@@ -240,6 +240,58 @@ def test_fork_turns_the_clone_into_the_submodule(world, capsys):
     assert git(pc / "xboxrecomp", "remote", "get-url", "origin") == str(fork)
 
 
+def is_submodule_of(pc, url):
+    assert git(pc, "ls-files", "-s", "xboxrecomp").split()[0] == "160000"
+    assert str(url) in (pc / ".gitmodules").read_text().replace("\\\\", "\\")
+    assert "/xboxrecomp/" not in (pc / ".gitignore").read_text().splitlines()
+
+
+def test_submodule_route_in_one_command(world):
+    # a sibling clone is not the submodule: the fork is still fetched
+    git(world, "clone", "-q", str(world / "server" / "sdk"), str(world / "pc1" / "xboxrecomp"))
+    fork = world / "server" / "fork"
+    git(world, "clone", "-q", "--bare", str(world / "server" / "sdk"), str(fork))
+    git(fork, "branch", "-m", "contribution", "main")    # a fork without SDK_BRANCH
+    pc = template_repo(world)
+    boot(world, pc, "--submodule", str(fork))
+    is_submodule_of(pc, fork)
+    assert not (pc / "game.toml").exists()
+    assert "0x00012345" in (pc / "src" / "main.c").read_text()
+    assert [c[0] for c in calls(world)] == ["setup_check", "first_boot"]
+    commit(pc)
+    boot(world, pc, "--submodule", str(fork))            # given again: nothing to do
+    assert git(pc, "status", "--short") == ""
+    other = world / "pc2" / "my-game"                    # and another PC needs no option
+    git(world, "clone", "-q", str(pc), str(other))
+    boot(world, other)
+    assert git(other, "status", "--short") == ""
+
+
+def test_no_submodule_route_becomes_the_submodule_route(world):
+    pc = template_repo(world)
+    boot(world, pc)
+    pinned = git(pc / "xboxrecomp", "rev-parse", "HEAD")
+    commit(pc)
+    sdk = world / "server" / "sdk"
+    (sdk / "new.txt").write_text("newer\n")
+    commit(sdk)
+    other = world / "pc2" / "my-game"                    # no SDK here yet, only its pin
+    git(world, "clone", "-q", str(pc), str(other))
+    for project in (pc, other):
+        boot(world, project, "--submodule", str(sdk))
+        is_submodule_of(project, sdk)
+        assert git(project / "xboxrecomp", "rev-parse", "HEAD") == pinned
+        assert (project / ".gitignore").read_text() == (TEMPLATE / ".gitignore").read_text()
+
+
+def test_submodule_added_by_hand_to_the_template_repo(world):
+    pc = template_repo(world)
+    git(pc, "submodule", "add", "-q", str(world / "server" / "sdk"), "xboxrecomp")
+    boot(world, pc)
+    is_submodule_of(pc, world / "server" / "sdk")
+    assert "0x00012345" in (pc / "src" / "main.c").read_text()
+
+
 def test_no_game_files_stops_before_anything(world):
     pc = template_repo(world)
     out = start(world, pc, ok=False)
@@ -285,6 +337,8 @@ def start_py():
 @pytest.mark.parametrize("have, venv_works, does", [
     ("none", True, ["venv", "pip"]),
     ("none", False, ["venv"]),              # Debian without python3-venv
+    ("no pip", True, ["ensurepip", "pip"]),     # what that leaves, once it is installed
+    ("no pip", False, ["ensurepip"]),           # and before
     ("removed", True, ["venv", "pip"]),     # its Python was upgraded away
     ("empty", True, ["pip"]),
     ("ready", True, []),
@@ -299,16 +353,17 @@ def test_capstone_goes_into_a_venv_of_the_sdk(start_py, tmp_path, monkeypatch, h
         assert cmd[0] == exe
         if have == "none":
             raise FileNotFoundError(exe)
-        return subprocess.CompletedProcess(cmd, {"removed": 1, "empty": int("capstone" in cmd[2]),
-                                                 "ready": 0}[have])
+        return subprocess.CompletedProcess(cmd, {
+            "removed": 1, "ready": 0, "empty": int("capstone" in cmd[2]),
+            "no pip": int("import" in cmd[2])}[have])
 
     def call(cmd):
         done.append(cmd[2])
         if cmd[2] == "venv":
             assert cmd[0] == sys.executable and cmd[-1] == str(tmp_path / ".venv")
             return 0 if venv_works else 1
-        assert cmd[0] == exe and cmd[-1] == "capstone"
-        return 0
+        assert cmd[0] == exe
+        return 0 if venv_works or cmd[2] != "ensurepip" else 1
     monkeypatch.setattr(start_py.importlib.util, "find_spec", lambda name: None)
     monkeypatch.setattr(start_py.subprocess, "run", run)
     monkeypatch.setattr(start_py.subprocess, "call", call)
@@ -368,6 +423,10 @@ def test_template_keeps_game_files_and_frames_out_of_git(tmp_path):
              "first_boot/round1/logs/best_frame.bmp", "env_probe/x.log", "build_watch.log",
              "xbox_kernel.log"]
     assert git(tmp_path, "check-ignore", *paths).splitlines() == paths
+    code = tmp_path / "src" / "game" / "fix.c"          # only the game folder at the top
+    code.parent.mkdir(parents=True)
+    code.write_text("int x;\n")
+    assert "src/" in git(tmp_path, "status", "--short")
 
 
 def test_game_files_git_would_commit_stop_the_start(world):
@@ -381,3 +440,265 @@ def test_game_files_git_would_commit_stop_the_start(world):
     (pc / "default.xbe").unlink()
     shutil.rmtree(pc / "My Game")
     start(world, pc, "--game-dir", str(pc / "game"))       # ignored: fine
+
+
+def newer_sdk(world):
+    """One more commit on the server's SDK."""
+    (world / "server" / "sdk" / "new.txt").write_text("newer\n")
+    return commit(world / "server" / "sdk")
+
+
+def fork_of_the_original(world, *branches):
+    """A fork whose default branch is the original's main, without the tools start.py runs."""
+    work, fork = world / "work", world / "server" / "fork"
+    git(world, "clone", "-q", str(world / "server" / "sdk"), str(work))
+    git(work, "checkout", "-q", "--orphan", "main")
+    git(work, "rm", "-rqf", "tools/first_boot.py", "tools/setup_check.py")
+    commit(work, "original")
+    git(world, "init", "-q", "--bare", str(fork))
+    git(work, "push", "-q", str(fork), "main", *branches)
+    git(fork, "symbolic-ref", "HEAD", "refs/heads/main")
+    return fork
+
+
+def printed_git(out, cwd, first="git "):
+    """Run the git commands a message says to run."""
+    lines = [line.strip() for line in out.splitlines() if line.startswith("  " + first)]
+    assert lines, out
+    for line in lines:
+        git(cwd, *line.split()[1:])
+
+
+@pytest.mark.parametrize("on_a_branch", [True, False])
+def test_update_never_drops_commits_in_the_submodule(world, on_a_branch):
+    pc = template_repo(world)
+    boot(world, pc, "--submodule", str(world / "server" / "sdk"))
+    commit(pc)
+    other = world / "pc2" / "my-game"           # there a submodule is on no branch
+    git(world, "clone", "-q", "--recursive", str(pc), str(other))
+    sub = (pc if on_a_branch else other) / "xboxrecomp"
+    if on_a_branch:
+        git(sub, "checkout", "-q", "-b", "fix/mine")
+    (sub / "fix.txt").write_text("mine\n")
+    mine = commit(sub)
+    new = newer_sdk(world)
+    out = start(world, sub.parent, "--update", ok=False)
+    assert "has commits of its own" in out
+    assert git(sub, "rev-parse", "HEAD") == mine and (sub / "fix.txt").exists()
+    printed_git(out, sub.parent)                # and what it says to do does it
+    assert git(sub, "merge-base", new, "HEAD") == new and (sub / "fix.txt").exists()
+
+
+def test_a_fork_with_the_tools_on_another_branch(world):
+    fork = fork_of_the_original(world, "contribution")
+    pc = template_repo(world)
+    boot(world, pc, "--submodule", str(fork))
+    is_submodule_of(pc, fork)
+    assert "branch = contribution" in (pc / ".gitmodules").read_text()
+    work = world / "work"
+    git(work, "checkout", "-q", "contribution")
+    (work / "new.txt").write_text("newer\n")
+    new = commit(work)
+    git(work, "push", "-q", str(fork), "contribution")
+    start(world, pc, "--update")                # not to main, which has no tools
+    assert git(pc / "xboxrecomp", "rev-parse", "HEAD") == new
+
+
+def test_a_fork_without_the_tools_says_how_to_get_them(world):
+    fork = fork_of_the_original(world)
+    pc = template_repo(world)
+    out = boot(world, pc, "--submodule", str(fork), ok=False)
+    assert "does not have the tools start.py runs" in out
+    printed_git(out, pc)
+    boot(world, pc, "--submodule", str(fork))
+    is_submodule_of(pc, fork)
+
+
+def test_a_release_tag_in_game_toml_is_the_pin(world):
+    sdk = world / "server" / "sdk"
+    git(sdk, "tag", "v1")
+    newer_sdk(world)
+    git(sdk, "tag", "v2")
+    pc = template_repo(world)
+    toml = "[toolkit]   # mine\nurl = %s\ntag = '%s'\n"
+    (pc / "game.toml").write_text(toml % (json.dumps(str(sdk)), "v1"))
+    boot(world, pc)
+    assert git(pc / "xboxrecomp", "describe", "--tags") == "v1"
+    assert "change its tag" in start(world, pc, "--update", ok=False)
+    (pc / "game.toml").write_text(toml % (json.dumps(str(sdk)), "v2"))
+    out = boot(world, pc)
+    assert "game.toml pins v2" in out
+    printed_git(out, pc, "git -C xboxrecomp")
+    assert git(pc / "xboxrecomp", "describe", "--tags") == "v2"
+    assert "game.toml pins" not in boot(world, pc)
+
+
+def test_the_sdk_beside_the_project_not_at_the_pin(world):
+    pc = template_repo(world)
+    boot(world, pc)
+    commit(pc)
+    other = world / "pc2" / "my-game"
+    git(world, "clone", "-q", str(pc), str(other))
+    newer_sdk(world)
+    git(world, "clone", "-q", str(world / "server" / "sdk"), str(other.parent / "xboxrecomp"))
+    out = boot(world, other)
+    assert "game.toml pins" in out and not (other / "xboxrecomp").exists()
+    printed_git(out, other, "git -C ..")
+    assert "game.toml pins" not in boot(world, other)
+
+
+def test_a_clone_that_stopped_halfway_goes_on(world):
+    pc = template_repo(world)
+    own = pc / "xboxrecomp"
+    git(world, "init", "-q", str(own))          # git clone, stopped before it wrote the rest
+    git(own, "config", "remote.origin.url", str(world / "server" / "sdk"))
+    boot(world, pc)
+    (own / "CMakeLists.txt").unlink()           # and files deleted from one that was done
+    (own / "tools" / "first_boot.py").unlink()
+    boot(world, pc)
+    assert git(own, "status", "--short") == ""
+    assert "xboxrecomp" not in git(pc, "status", "--short", "--untracked-files=all")
+
+
+def test_a_first_submodule_run_that_failed(world, monkeypatch):
+    pc = template_repo(world)
+    url = str(world / "server" / "sdk")
+    monkeypatch.setenv("SETUP_FAILS", "1")
+    boot(world, pc, "--submodule", url, ok=False)
+    # until it is the submodule, git add -A must not see it
+    assert "xboxrecomp" not in git(pc, "status", "--short", "--untracked-files=all")
+    monkeypatch.setenv("SETUP_FAILS", "0")
+    boot(world, pc, "--submodule", url)
+    is_submodule_of(pc, url)
+
+
+def test_a_zip_of_a_repo_with_the_submodule(world):
+    pc = template_repo(world)
+    boot(world, pc, "--submodule", str(world / "server" / "sdk"))
+    commit(pc)
+    unzipped = world / "zip" / "my-game-main"
+    unzipped.mkdir(parents=True)
+    git(pc, "archive", "--format=zip", "-o", str(world / "my-game.zip"), "HEAD")
+    shutil.unpack_archive(str(world / "my-game.zip"), str(unzipped))
+    assert "a zip does not say" in boot(world, unzipped)
+    is_submodule_of(unzipped, world / "server" / "sdk")
+    assert "a zip does not say" not in boot(world, unzipped)
+
+
+def test_another_fork_for_a_submodule_that_is_there(world):
+    pc = template_repo(world)
+    boot(world, pc, "--submodule", str(world / "server" / "sdk"))
+    commit(pc)
+    fork = world / "server" / "fork"
+    git(world, "clone", "-q", "--bare", str(world / "server" / "sdk"), str(fork))
+    out = boot(world, pc, "--submodule", str(fork), ok=False)
+    printed_git(out, pc)
+    is_submodule_of(pc, fork)
+    boot(world, pc, "--submodule", str(fork))
+
+
+def test_a_repo_with_files_of_its_own_gets_the_project_around_them(world):
+    pc = template_repo(world)
+    for name in ("docs/plan.md", ".github/FUNDING.yml", "notes.txt"):
+        (pc / name).parent.mkdir(exist_ok=True)
+        (pc / name).write_text("mine\n")
+    commit(pc)
+    boot(world, pc)
+    assert (pc / "notes.txt").read_text() == "mine\n"
+    assert "0x00012345" in (pc / "src" / "main.c").read_text()
+
+
+def test_not_inside_the_sdk_itself(world):
+    sdk = world / "pc1" / "xboxrecomp"
+    git(world, "clone", "-q", str(world / "server" / "sdk"), str(sdk))
+    out = boot(world, sdk / "templates" / "new-game", ok=False)
+    assert "Copy this folder" in out and git(sdk, "status", "--short") == ""
+
+
+def test_an_sdk_without_the_tools_is_too_old(world):
+    pc = template_repo(world)
+    old = pc.parent / "xboxrecomp"
+    fork_of_the_original(world)
+    git(world, "clone", "-q", str(world / "work"), str(pc / "xboxrecomp"))
+    out = boot(world, pc, ok=False)
+    assert "too old" in out and "start.py --update" in out and calls(world) == []
+    # beside the project it is somebody's own: start.py gets another one
+    shutil.move(str(pc / "xboxrecomp"), str(old))
+    boot(world, pc)
+    assert git(pc / "xboxrecomp", "rev-parse", "--abbrev-ref", "HEAD") == "contribution"
+
+
+def test_a_password_in_the_sdk_address_stays_on_this_pc(world):
+    pc = template_repo(world)
+    boot(world, pc)
+    (pc / "game.toml").unlink()
+    (pc / "CMakeLists.txt").unlink()            # as before the first fill
+    git(pc / "xboxrecomp", "remote", "set-url", "origin", "https://me:secret@example.com/sdk.git")
+    boot(world, pc)
+    toml = (pc / "game.toml").read_text()
+    assert 'url = "https://example.com/sdk.git"' in toml and "secret" not in toml
+
+
+def test_game_files_git_has_already(world):
+    pc = template_repo(world)
+    shutil.copytree(world / "My Game Files", pc / "game")
+    git(pc, "add", "-f", "game")
+    git(pc, "commit", "-qm", "oops")
+    out = start(world, pc, ok=False)
+    assert "keeps your game files in this repo already" in out
+    for line in ("git rm -r -q --cached game", 'git commit -m "Take the game files out"'):
+        assert "  " + line in out
+    git(pc, "rm", "-r", "-q", "--cached", "game")
+    git(pc, "commit", "-qm", "Take the game files out")
+    start(world, pc)
+    assert (pc / "game" / "default.xbe").exists() and git(pc, "ls-files", "game") == ""
+
+
+@pytest.mark.parametrize("link", [False, pytest.param(True, marks=pytest.mark.skipif(
+    os.name == "nt", reason="links need more rights on Windows"))])
+def test_the_game_folder_is_ignored_whatever_gitignore_says(world, link):
+    pc = template_repo(world)
+    if link:                                    # "game/" does not match a link
+        (pc / ".gitignore").write_text("game/")
+        (pc / "game").symlink_to(world / "My Game Files")
+    else:                                       # GitHub's own .gitignore, say
+        (pc / ".gitignore").write_text("*.obj")
+        shutil.copytree(world / "My Game Files", pc / "game")
+    commit_ignored = git(pc, "status", "--short", "--untracked-files=all")
+    assert "game" in commit_ignored
+    start(world, pc)
+    assert "game" not in [line[3:].split("/")[0] for line in
+                          git(pc, "status", "--short", "--untracked-files=all").splitlines()]
+
+
+def test_the_last_lines_say_what_there_is(world):
+    pc = template_repo(world)
+    out = boot(world, pc)
+    assert "drew no picture yet" in out and "  git push" in out
+    for number in (2, 10):
+        logs = pc / "first_boot" / ("round%d" % number) / "logs"
+        logs.mkdir(parents=True)
+        (logs / "best_frame.bmp").write_text("x")
+    git(pc, "remote", "remove", "origin")
+    out = boot(world, pc)
+    assert os.path.join("first_boot", "round10", "logs", "best_frame.bmp") in out
+    assert "drew no picture" not in out and "  git push" not in out
+
+
+def test_the_tools_keep_this_pythons_own_path(start_py, monkeypatch):
+    seen = []
+    monkeypatch.setenv("PYTHONPATH", "mine")
+    monkeypatch.setattr(start_py.subprocess, "call", lambda cmd, **kw: seen.append(kw["env"]) or 0)
+    assert start_py.tool("py", "sdk", "setup_check")
+    assert seen[0]["PYTHONPATH"] == os.pathsep.join(["sdk", "mine"])
+
+
+def test_a_title_the_pc_has_no_letters_for(world, monkeypatch):
+    """Into a file, Windows prints in its own code page. Plain ASCII stands in for it."""
+    _fake_xbe(world / "My Game Files" / "default.xbe", name="ゲーム")
+    for name, value in (("LC_ALL", "C"), ("PYTHONCOERCECLOCALE", "0"), ("PYTHONUTF8", "0")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    pc = template_repo(world)
+    boot(world, pc)
+    assert (pc / "README.md").read_text(encoding="utf-8").startswith("# ゲーム\n")
