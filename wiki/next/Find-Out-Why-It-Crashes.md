@@ -118,7 +118,6 @@ The report is at the end of `log.txt`, and it starts with `[CRASH]`. If you also
 
 <!-- swap: 001A3F50 => 00011030 -->
 <!-- swap: 0x001B2C4E => 0x0001101E -->
-<!-- again: ../my-game/play.cmd -->
 ```text
 [CRASH] Access violation at RIP=0x..., fault addr=0x...CDD5 (read)
   Xbox regs: eax=0x00000007 ecx=0xCDCDCDCD edx=0x00000000 esp=0x00F7FFE4
