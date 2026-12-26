@@ -279,9 +279,10 @@ def looks_like_template(dest):
 
 
 # What a repo may hold and still count as having no project in it: what GitHub
-# puts in a new one, the three files of the template repo, and git-ignored folders.
+# puts in a new one, the three files of the template repo, the SDK as a submodule,
+# and git-ignored folders.
 FRESH_REPO = re.compile(
-    r"\.git|\.gitignore|\.gitattributes|readme(\..*)?|licen[cs]e(\..*)?|start\.py"
+    r"\.git|\.gitignore|\.gitattributes|\.gitmodules|readme(\..*)?|licen[cs]e(\..*)?|start\.py"
     r"|__pycache__|xboxrecomp|game|game_files", re.I)
 
 

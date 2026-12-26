@@ -240,6 +240,57 @@ def test_fork_turns_the_clone_into_the_submodule(world, capsys):
     assert git(pc / "xboxrecomp", "remote", "get-url", "origin") == str(fork)
 
 
+def is_submodule_of(pc, url):
+    assert git(pc, "ls-files", "-s", "xboxrecomp").split()[0] == "160000"
+    assert str(url) in (pc / ".gitmodules").read_text().replace("\\\\", "\\")
+    assert "/xboxrecomp/" not in (pc / ".gitignore").read_text().splitlines()
+
+
+def test_submodule_route_in_one_command(world):
+    # a sibling clone is not the submodule: the fork is still fetched
+    git(world, "clone", "-q", str(world / "server" / "sdk"), str(world / "pc1" / "xboxrecomp"))
+    fork = world / "server" / "fork"
+    git(world, "clone", "-q", "--bare", str(world / "server" / "sdk"), str(fork))
+    git(fork, "branch", "-m", "contribution", "main")    # a fork without SDK_BRANCH
+    pc = template_repo(world)
+    boot(world, pc, "--submodule", str(fork))
+    is_submodule_of(pc, fork)
+    assert not (pc / "game.toml").exists()
+    assert "0x00012345" in (pc / "src" / "main.c").read_text()
+    assert [c[0] for c in calls(world)] == ["setup_check", "first_boot"]
+    commit(pc)
+    boot(world, pc, "--submodule", str(fork))            # given again: nothing to do
+    assert git(pc, "status", "--short") == ""
+    other = world / "pc2" / "my-game"                    # and another PC needs no option
+    git(world, "clone", "-q", str(pc), str(other))
+    boot(world, other)
+    assert git(other, "status", "--short") == ""
+
+
+def test_no_submodule_route_becomes_the_submodule_route(world):
+    pc = template_repo(world)
+    boot(world, pc)
+    pinned = git(pc / "xboxrecomp", "rev-parse", "HEAD")
+    commit(pc)
+    sdk = world / "server" / "sdk"
+    (sdk / "new.txt").write_text("newer\n")
+    commit(sdk)
+    other = world / "pc2" / "my-game"                    # no SDK here yet, only its pin
+    git(world, "clone", "-q", str(pc), str(other))
+    for project in (pc, other):
+        boot(world, project, "--submodule", str(sdk))
+        is_submodule_of(project, sdk)
+        assert git(project / "xboxrecomp", "rev-parse", "HEAD") == pinned
+
+
+def test_submodule_added_by_hand_to_the_template_repo(world):
+    pc = template_repo(world)
+    git(pc, "submodule", "add", "-q", str(world / "server" / "sdk"), "xboxrecomp")
+    boot(world, pc)
+    is_submodule_of(pc, world / "server" / "sdk")
+    assert "0x00012345" in (pc / "src" / "main.c").read_text()
+
+
 def test_no_game_files_stops_before_anything(world):
     pc = template_repo(world)
     out = start(world, pc, ok=False)

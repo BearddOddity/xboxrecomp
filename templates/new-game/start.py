@@ -20,7 +20,13 @@ never overwrites a file you edited. It runs, in order:
   4. tools.first_boot: lift, build, find the RECOMP_* switches the game needs.
      Options this script does not know go to it (--final-secs 300, ...).
 
+    start.py --submodule [URL]   keep the SDK in this repo as the xboxrecomp/
+                             submodule: URL is your fork, so fixes to the SDK
+                             go to it. Give it once, on any run; a clone that
+                             is there already becomes the submodule
     start.py --update        move the SDK to its newest commit, and stop
+
+Rather do every step yourself? README.md, "By hand": no start.py needed.
 
 Only the standard library is used: this runs before the SDK is there.
 """
@@ -88,9 +94,14 @@ def is_sdk(path):
     return os.path.isfile(os.path.join(path, "tools", "first_boot.py"))
 
 
-def clone_sdk():
-    """The SDK in xboxrecomp/, at game.toml's pin or the newest SDK_BRANCH."""
+def clone_sdk(fork=""):
+    """The SDK in xboxrecomp/, at game.toml's pin or the newest SDK_BRANCH. With
+    no pin, a fork is cloned at its own default branch: it may have no SDK_BRANCH."""
     pin = toolkit_pin()
+    if fork and not pin and not is_clone():
+        print("getting the SDK: %s -> xboxrecomp/" % fork)
+        git("clone", "-q", fork, OWN_SDK)
+        return
     url = pin.get("url", SDK_URL)
     if not is_clone():      # a clone whose checkout failed: only that is tried again
         print("getting the SDK: %s -> xboxrecomp/" % url)
@@ -109,8 +120,9 @@ def ignore_clone():
                      % ("" if not text or text.endswith("\n") else "\n", IGNORE_LINE))
 
 
-def find_sdk():
-    """The SDK folder, in the order the project's CMakeLists.txt looks."""
+def find_sdk(fork=""):
+    """The SDK folder, in the order the project's CMakeLists.txt looks. One that
+    is to be the submodule has to be in xboxrecomp/, so ../xboxrecomp is passed over."""
     if is_submodule():
         if not os.path.isfile(os.path.join(OWN_SDK, "CMakeLists.txt")):
             print("getting the SDK: the xboxrecomp/ submodule")
@@ -125,8 +137,8 @@ def find_sdk():
                   "  git -C xboxrecomp fetch && git -C xboxrecomp checkout %s" % (have, want, want))
     else:
         sdk = os.path.join(os.path.dirname(HERE), "xboxrecomp")
-        if not is_sdk(sdk):
-            clone_sdk()
+        if fork or not is_sdk(sdk):
+            clone_sdk(fork)
             sdk = OWN_SDK
     if not is_sdk(sdk):
         sys.exit("%s has no tools/first_boot.py: that SDK is too old for this project.\n"
@@ -226,6 +238,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--game-dir", default="", help="the folder with your default.xbe")
+    ap.add_argument("--submodule", nargs="?", const=SDK_URL, default="", metavar="URL",
+                    help="keep the SDK as the xboxrecomp/ submodule, from your fork's URL")
     ap.add_argument("--update", action="store_true", help="move the SDK to its newest commit")
     args, extra = ap.parse_known_args(argv)
     sys.stdout.reconfigure(line_buffering=True)
@@ -242,16 +256,19 @@ def main(argv=None):
                       stderr=subprocess.DEVNULL).returncode == 1:
         sys.exit("%s is inside this repo, so \"git add -A\" would commit your game files.\n"
                  "Move them to game/ here (git ignores it) or out of the repo." % game)
-    sdk = find_sdk()
+    fork = "" if is_submodule() else args.submodule
+    sdk = find_sdk(fork)
     print("SDK: %s" % sdk)
-    if is_clone():
+    if is_clone() and not fork:
         ignore_clone()
     python = sdk_python(sdk)
     if not tool(python, sdk, "setup_check", "--xbe", xbe, "--log", ""):
         print("Commands in the Fix lines run from %s. Then run start.py again." % sdk)
         return 1
     fill = [HERE, "--xbe", xbe]
-    if is_clone() and not os.path.exists(GAME_TOML):
+    if fork:                   # the submodule is the pin: no [toolkit] needed
+        fill += ["--fork", fork]
+    elif is_clone() and not os.path.exists(GAME_TOML):
         branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=sdk)
         fill += ["--toml", "--toolkit-url", git("remote", "get-url", "origin", cwd=sdk),
                  "--toolkit-branch", SDK_BRANCH if branch == "HEAD" else branch,
