@@ -620,7 +620,7 @@ def link_fork(dest, url):
     if convert and not git_out(sub, "branch", "-r", "--contains", "HEAD"):
         print("note: your fork does not have the SDK commit this game uses yet, so nobody\n"
               "else can clone it. Sync your fork on GitHub, or push the commit:\n"
-              "  git -C %s push origin HEAD:refs/heads/my-sdk-work" % sub)
+              "  git -C \"%s\" push origin HEAD:refs/heads/my-sdk-work" % sub)
     return sub
 
 
@@ -695,12 +695,12 @@ def main(argv=None):
     if sub:
         print("linked fork %s at %s" % (args.fork, sub))
         if "origin" in git_out(dest, "remote").split():
-            print("next:")
+            print("next, in %s:" % dest)
         else:
-            print("next: create an EMPTY repo on GitHub for this game, then")
-            print("  git -C %s remote add origin <game repo url>" % dest)
-        for step in ("add -A", "commit -m init", "push -u origin HEAD"):
-            print("  git -C %s %s" % (dest, step))      # on their own: PowerShell 5 has no &&
+            print("next: create an EMPTY repo on GitHub for this game, then in %s:" % dest)
+            print("  git remote add origin <game repo url>")
+        # each on its own: PowerShell 5 has no &&
+        print("  git add -A\n  git commit -m init\n  git push -u origin HEAD")
     return 0
 
 

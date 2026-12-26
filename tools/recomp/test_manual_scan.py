@@ -25,7 +25,8 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from tools.recomp.manual_scan import scan, strip_disabled, definition_names  # noqa: E402
+from tools.recomp.manual_scan import (  # noqa: E402
+    scan, strip_disabled, definition_names, entry_hooks)
 
 
 SAMPLE = """\
@@ -100,6 +101,47 @@ def test_strip_disabled_handles_nested_conditionals():
     live = strip_disabled(src)
     assert "void a" in live and "void d" in live
     assert "void b" not in live and "void c" not in live
+
+
+def _scan_text(text):
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, "recomp_manual.c")
+        with open(p, "w") as f:
+            f.write(text)
+        return scan(p), entry_hooks(p)
+
+
+def test_what_is_commented_out_is_not_there():
+    body = "\n{\n    g_esp += 4;\n}\n"
+    for text in ("/*\nvoid sub_00011000(void)" + body + "void sub_00011000_enter(void)" + body + "*/\n",
+                 "// void sub_00011000(void) { }\n"):
+        assert _scan_text(text) == ((set(), set(), set()), set()), text
+    # what looks like a comment in a string does not hide what comes after it
+    (skip, _, _), _ = _scan_text('char *a = "/*", b = \'"\';\nvoid sub_00011000(void)' + body
+                                 + 'char *c = "*/ // \\"";\nvoid sub_00022000(void)' + body)
+    assert skip == {0x11000, 0x22000}
+
+
+def test_other_ways_to_write_the_same_definition():
+    for text in ("void sub_00011000(void)  /* skip the intro */\n{\n}\n",
+                 "void sub_00011000(void) // skip the intro\n{\n}\n",
+                 "/* intro */ void sub_00011000 (void)\n{\n}\n",
+                 "void sub_00011000()\n{\n}\n"):
+        assert _scan_text(text)[0][0] == {0x11000}, text
+    wrapper = "void sub_00011000_gen(void);\nvoid sub_00011000(void) { sub_00011000_gen(); }\n"
+    assert _scan_text(wrapper)[0][1] == {0x11000}, "extern is optional in C"
+    assert _scan_text("void sub_00011000_enter()\n{\n}\n")[1] == {0x11000}
+    assert _scan_text("void f(void)\n{\n    sub_00011000();\n}\n")[0][:2] == (set(), set())
+
+
+def test_the_new_game_template_replaces_nothing_yet():
+    path = os.path.join(os.path.dirname(__file__), "..", "..",
+                        "templates", "new-game", "src", "recomp_manual.c")
+    assert scan(path) == (set(), set(), set()) and entry_hooks(path) == set()
+    with open(path, encoding="utf-8") as f:
+        live = strip_disabled(f.read())
+    # the registers are thread-local: declared by hand they are other variables
+    assert '#include "recomp_types.h"' in live and "extern" not in live
 
 
 def test_missing_file_excludes_nothing():
