@@ -541,7 +541,8 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count);
  * Path Translation (kernel_path.c)
  * ============================================================================ */
 
-/* Initialize path translation with base directories */
+/* Initialize path translation with base directories (on Windows in UTF-8 or in
+ * the system's code page, as getenv() gives them) */
 void xbox_path_init(const char* game_dir, const char* save_dir);
 
 /*

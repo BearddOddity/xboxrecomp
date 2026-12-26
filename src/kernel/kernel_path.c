@@ -417,6 +417,16 @@ static BOOL xbox_partition_device_path(const char *xbox_path, WCHAR *out, DWORD 
     return TRUE;
 }
 
+/* A path from the host program, in UTF-16; 0 when it does not fit. What is no
+ * UTF-8 is in the system's code page: getenv() and argv give a Windows program
+ * that. Read as UTF-8, C:\Users\José became a folder that is not there, and a
+ * title in it found none of its files. */
+static int host_path_to_wide(const char *path, WCHAR *out)
+{
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, out, MAX_PATH);
+    return n ? n : MultiByteToWideChar(CP_ACP, 0, path, -1, out, MAX_PATH);
+}
+
 void xbox_path_init(const char* game_dir, const char* save_dir)
 {
     WCHAR save_base[MAX_PATH];
@@ -426,7 +436,7 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
      * game's folders. Generic now -- a caller that wants a title-specific
      * location should pass one. */
     if (game_dir) {
-        MultiByteToWideChar(CP_UTF8, 0, game_dir, -1, s_game_dir, MAX_PATH);
+        host_path_to_wide(game_dir, s_game_dir);
     } else {
         /* Neutral default: the CWD's "game" subdirectory, which is the
          * layout the game projects use (see templates/new-game). */
@@ -434,7 +444,7 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
     }
 
     if (save_dir) {
-        MultiByteToWideChar(CP_UTF8, 0, save_dir, -1, s_save_dir, MAX_PATH);
+        host_path_to_wide(save_dir, s_save_dir);
     } else {
         if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, save_base))) {
             swprintf_s(s_save_dir, MAX_PATH, L"%s\\xboxrecomp", save_base);
@@ -519,8 +529,7 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
         const char *ov = getenv("RECOMP_SAVE_DIR");
         /* Room for the longest suffix the rules append (UDATA\<title id>\
          * <save>\<file>); a longer root would only truncate later. */
-        int n = (ov && ov[0])
-              ? MultiByteToWideChar(CP_UTF8, 0, ov, -1, s_user_dir, MAX_PATH) : 0;
+        int n = (ov && ov[0]) ? host_path_to_wide(ov, s_user_dir) : 0;
         if (ov && ov[0] && (n == 0 || n > MAX_PATH - 96)) {
             xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH,
                      "RECOMP_SAVE_DIR %s: %s; using the default save dir",
