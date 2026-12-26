@@ -44,7 +44,9 @@ You can [change from A or C to B](#start-contributing-later) later with one comm
 
    ```bash
    py -3 start.py --game-dir "D:/games/My Game"
-   git add -A && git commit -m "First boot" && git push
+   git add -A
+   git commit -m "First boot"
+   git push
    ```
 
 The template repo holds three files (`README.md`, `.gitignore`, `start.py`). `start.py` adds the rest from the SDK it gets, so a new game always starts from the current `templates/new-game`.
@@ -68,7 +70,9 @@ The template repo holds three files (`README.md`, `.gitignore`, `start.py`). `st
 
 ```bash
 py -3 start.py --submodule https://github.com/YOU/xboxrecomp.git --game-dir "D:/games/My Game"
-git add -A && git commit -m "First boot" && git push
+git add -A
+git commit -m "First boot"
+git push
 ```
 
 Without the template repo:
@@ -91,7 +95,9 @@ Without the template repo:
    ```bash
    cd ../my-game-recomp
    git remote add origin https://github.com/YOU/my-game-recomp.git
-   git add -A && git commit -m "init" && git push -u origin HEAD
+   git add -A
+   git commit -m "init"
+   git push -u origin HEAD
    ```
 
 5. **Fixed something in the SDK?** Do it inside `xboxrecomp/` (the submodule), on a branch:
@@ -106,7 +112,7 @@ Without the template repo:
    Open a pull request from that branch to `sp00nznet/xboxrecomp`, following [CONTRIBUTING.md](../CONTRIBUTING.md). Then commit the new submodule pointer in your game repo, so the game builds against your fix today.
 
 6. **Cloning your game repo on another PC?** Use `git clone --recursive`, or run `git submodule update --init` after a plain clone. Without it `xboxrecomp/` is empty and the build falls back to `../xboxrecomp`.
-7. **Getting newer SDK changes:** click "Sync fork" on your fork's GitHub page, then in the game repo run `git submodule update --remote xboxrecomp` and commit the new pointer.
+7. **Getting newer SDK changes:** click "Sync fork" on your fork's GitHub page, then in the game repo run `py -3 start.py --update`. It keeps the branch and the commits you are on, and prints the command that saves the new pointer.
 
 `start.py` works here too: it uses the submodule, and gets it first if you cloned without `--recursive`.
 
@@ -144,9 +150,15 @@ Without the template repo:
    | `README.md` | The title |
 
 4. **Go on** by hand: the project's README lists every command under **By hand**, and [Getting Started, Step 1](GETTING_STARTED.md#step-1-extract-the-xbe) explains each one. `start.py` is not needed, so you can delete it; or let it take over from here.
-5. **Save it:** `git add -A && git commit -m "init"`, and on GitHub `git push -u origin HEAD`.
+5. **Save it**, the last line only for a GitHub project:
 
-The build looks for the SDK in `xboxrecomp/` inside your project, then in `../xboxrecomp`. For any other place pass `-DXBOXRECOMP_DIR=<path>` to CMake.
+   ```bash
+   git add -A
+   git commit -m "init"
+   git push -u origin HEAD
+   ```
+
+The build looks for the SDK in `xboxrecomp/` inside your project, then in `../xboxrecomp`. For any other place pass `-DXBOXRECOMP_DIR=<path>` to CMake, once for each new `build/`.
 
 ## Start contributing later
 

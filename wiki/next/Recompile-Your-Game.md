@@ -59,7 +59,7 @@ A *switch* is a setting that changes how xboxrecomp stands in for the Xbox. Some
 When you see this, it's done:
 
 ```text
-Done. The last picture is first_boot/round<N>/logs/best_frame.bmp, the switches
+Done. The switches this game needs are in recomp.env.
 ```
 
 **`build\Release\my_game_recomp.exe` is your game, recompiled.**
@@ -75,13 +75,13 @@ The last lines of each round tell you:
 | `alive 30 files 41 lit 85 flips 212 threads 9` | The game ran for 30 seconds, opened 41 files, showed a picture that is 85% not black, drew 212 times, and started 9 threads. Higher is better |
 | `CRASH` | It crashed. That's for later |
 
-Now look at the picture. In File Explorer, open `C:\recomp\my-game\first_boot`, then the `round` folder with the highest number, then `logs`, and double-click **best_frame.bmp**. That's the last thing your game drew.
+Did your game draw something? Then the line under `Done.` says where the last picture is. In File Explorer, open `C:\recomp\my-game\first_boot`, then the `round` folder with the highest number, then `logs`, and double-click **best_frame.bmp**.
 
 | You see | Go to |
 |---|---|
 | A title screen or a menu | Wow. [[Run Your Game]], and play it yourself |
 | A logo, a movie or a loading screen | [[Run Your Game]], then [[Get to the Title Screen]] |
-| Nothing but black, or there is no picture | [[Run Your Game]], and read what its log says |
+| Nothing but black, or it says `It drew no picture yet` | [[Run Your Game]], and read what its log says |
 
 ## Good to know
 

@@ -39,8 +39,8 @@ build_watch.log
 xbox_kernel.log
 
 # Game files (user must provide their own legally-owned copies)
-game/
-game_files/
+/game
+/game_files
 *.xbe
 *.iso
 *.xiso

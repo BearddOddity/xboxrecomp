@@ -43,7 +43,7 @@ def stalled(build_dir, since, stall_secs, now=None):
     """Names of generated chunks whose .obj is still empty after stall_secs."""
     now = time.time() if now is None else now
     out = []
-    for obj in glob.glob(os.path.join(build_dir, "**", "recomp_*.obj"), recursive=True):
+    for obj in glob.glob(os.path.join(glob.escape(build_dir), "**", "recomp_*.obj"), recursive=True):
         try:
             st = os.stat(obj)
         except OSError:
@@ -107,7 +107,7 @@ def job_count(gen, cpus=None, ram=None):
     the largest chunk would then not fit in three quarters of the memory."""
     cpus = cpus or os.cpu_count() or 1
     ram = ram or os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    largest = max([os.path.getsize(p) for p in glob.glob(os.path.join(gen, "*.c"))] or [0])
+    largest = max([os.path.getsize(p) for p in glob.glob(os.path.join(glob.escape(gen), "*.c"))] or [0])
     # ponytail: 140 bytes per byte of C, measured once with GCC 13 at -O3
     return max(1, min(cpus, int(ram * 0.75 / (140 * largest + 100e6))))
 
@@ -166,8 +166,8 @@ def build_once(project, build, config, stall_secs, log, max_gb=0, jobs=0):
     cmd = ["cmake", "--build", build, "--config", config, "--parallel"]
     if jobs:
         cmd.append(str(jobs))
-    if glob.glob(os.path.join(project, build, "*.sln")) or \
-            glob.glob(os.path.join(project, build, "*.slnx")):
+    folder = glob.escape(os.path.join(project, build))
+    if glob.glob(os.path.join(folder, "*.sln")) or glob.glob(os.path.join(folder, "*.slnx")):
         cmd += ["--", "/nodeReuse:false"]   # no MSBuild node outliving a stop
     since = time.time() - 1
     proc = subprocess.Popen(cmd, cwd=project, stdout=log, stderr=subprocess.STDOUT,
@@ -185,8 +185,7 @@ def build_once(project, build, config, stall_secs, log, max_gb=0, jobs=0):
         if slow and proc.poll() is None:
             kill_tree(proc)
             for c in slow:   # the stopped compile left its empty .obj behind
-                for obj in glob.glob(os.path.join(project, build, "**",
-                                                  c[:-2] + ".obj"), recursive=True):
+                for obj in glob.glob(os.path.join(folder, "**", c[:-2] + ".obj"), recursive=True):
                     if os.path.getsize(obj) == 0:
                         os.remove(obj)
             return None, slow

@@ -8,7 +8,7 @@ You need to read a little C for this page. You don't need to understand the whol
 
 ## Step 1: Make a quick recompile script
 
-`start.py` tries out every switch each time, and that takes a while. While you fix crashes, you want to be faster. This script only recompiles and builds. It also makes crash reports show the name of the function.
+`start.py` tries out every switch each time, and that takes a while. While you fix crashes, you want to be faster. This script only recompiles and builds. It also keeps small functions apart, so that a crash report names exactly the right one.
 
 ```powershell
 cd C:\recomp\my-game
@@ -52,8 +52,8 @@ py -3 -m tools.recomp "%XBE%" --all --split 250 --split-functions 1000 --exclude
 
 echo.
 echo === 4 of 4: Build
-rem /Ob1 and /DEBUG let a crash report name the function that crashed.
-cmake -S "%GAME%." -B "%GAME%build" -DCMAKE_C_FLAGS_RELEASE="/O2 /Ob1 /DNDEBUG" -DCMAKE_EXE_LINKER_FLAGS_RELEASE="/DEBUG /INCREMENTAL:NO" || goto stopped
+rem /Ob1 keeps every function of the game apart, so a crash report names the right one.
+cmake -S "%GAME%." -B "%GAME%build" -DCMAKE_C_FLAGS_RELEASE="/O2 /Ob1 /DNDEBUG" || goto stopped
 py -3 -m tools.build_watch "%GAME%." || goto stopped
 
 echo.
@@ -110,7 +110,7 @@ Double-click **recompile.cmd**, then **play.cmd**. The first time, it builds eve
 <!-- see: Done. Now run play.cmd. -->
 <!-- run: ../my-game/play.cmd -->
 
-**From now on, use `recompile.cmd` instead of `start.py`.** In this release, `start.py` can't build a project that has your own functions in it, and you're about to write one.
+**While you fix crashes, use `recompile.cmd`.** `start.py` uses your fixes too, but it tries out every switch again. Run it again when your game gets a lot further: it may need other switches by then.
 
 ## Step 2: Read the crash report
 
@@ -139,7 +139,9 @@ Three lines tell you most of the story:
 
 The numbers under `guest stack` show who called this function, the latest first.
 
-**Is the line that starts with `in` missing?** Start the game again. About one report in ten comes without it.
+**Does the `in` line name the program, such as `my_game_recomp.exe+0x1F1B`?** Then Windows couldn't find the function's name this time. Start the game again.
+
+**Does it say `Divide by zero (or overflow)` instead of `Access violation`?** Then there is no fault address. Look in the function for a `/` or a `%`, and find out why the number after it is zero.
 
 ## Step 3: Look at the function
 
@@ -196,16 +198,7 @@ Your own code goes in `src\recomp_manual.c`:
 notepad src\recomp_manual.c
 ```
 
-**The first time only:** find the line `extern uint32_t g_eax;` and change it to this:
-
-<!-- edit: ../my-game/src/recomp_manual.c, the line "extern uint32_t g_eax;" -->
-```c
-#include "recomp/gen/recomp_types.h"
-```
-
-This gives your code the same registers that the generated code uses.
-
-Then add your function at the end of the file, with the same name as the one that crashed:
+Add your function at the end of the file, with the same name as the one that crashed:
 
 <!-- append: ../my-game/src/recomp_manual.c -->
 ```c
@@ -219,7 +212,7 @@ void sub_001A3F50(void)
 
 Two things to get right:
 
-- **Keep the name exactly the same.** `recompile.cmd` sees that you wrote this function yourself, and uses yours instead of the generated one.
+- **Keep the name exactly the same.** The tools see that you wrote this function yourself, and use yours instead of the generated one.
 - **Copy the number after `g_esp +=`** from the last line of the generated function. It's usually 4. If the last line says `esp += 12; return;`, write `g_esp += 12`. With the wrong number, the game crashes later in a place that has nothing to do with it.
 
 ## Step 6: Try it

@@ -32,7 +32,7 @@ Is one of the numbers after `Xbox regs` close to the fault address? Then that re
 | `0xFE000000` to `0xFE0005E7` | Stand-ins for the Xbox's system functions | The game read a system function as if it were data. That needs a fix in xboxrecomp: [[Ask for Help]] |
 | `0xFE800000` to `0xFEFFFFFF` | The sound, USB and network chips | Turn on `RECOMP_AC97_READY=1` |
 | `0xFF000000` to `0xFFFEFFFF` | The Xbox's start-up software | Look for a `WARNING` about the `flash aperture` |
-| `0xFFFF0000` and up | Nothing | A negative number such as -1, usually an error code, was used as an address. Is `fault addr` a tiny number? Then see [Addresses in other lines](#addresses-in-other-lines) |
+| `0xFFFF0000` and up | Nothing | A negative number such as -1, usually an error code, was used as an address |
 
 These are the addresses for most games. A big game can push some of them up a little. The lines at the top of your log always show the real ones:
 
@@ -63,7 +63,7 @@ In each case the function that crashed is usually fine. Find out where the bad n
 | `Failed to resolve VA 0x...` | Usually a function that the tools missed. `recompile.cmd` adds it. If the address comes back every time, it was probably never a function: treat it like a crash, and find out who wanted to call it |
 | `target 0x... is not code` | The game tried to call something that isn't a function, often because it's empty (`0x00000000`). The log counts how often |
 | `guest stack` | Each address is in the middle of a function. Find the function that starts just before it: that's one of the callers |
-| `fault addr` is tiny, such as `0x8`, or as long as `0x7FF6A1234567` | The crash is in C code, either yours or a part of xboxrecomp, and not in the game's code |
+| `Xbox VA of fault: none, the address is not in the game's memory` | The crash is in C code, either yours or a part of xboxrecomp, and not in the game's code |
 
 ## More detail
 

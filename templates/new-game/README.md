@@ -72,16 +72,21 @@ a C compiler. On Linux and macOS type `python3` for `py -3`.
    py -3 -m tools.disasm GAME --analysis-json my_analysis.json
    py -3 -m tools.func_id GAME
    py -3 -m tools.abi_analysis GAME
-   py -3 -m tools.recomp GAME --all --split 250 --split-functions 1000 --gen-dir ../my-game/src/recomp/gen
+   py -3 -m tools.recomp GAME --all --split 250 --split-functions 1000 --exclude-manual ../my-game/src/recomp_manual.c --gen-dir ../my-game/src/recomp/gen
    ```
 
-5. Build it, back in this repo's folder. The program is in `build/`:
+   `--exclude-manual` leaves out the functions you write in `recomp_manual.c`
+   yourself. Lift and build again after each change to which ones those are.
+5. Build it, back in this repo's folder:
 
    ```bash
    cd ../my-game
    cmake -S . -B build
    cmake --build build --config Release
    ```
+
+   The program is in `build\Release\` with Visual Studio, else in `build/`.
+   Start it from this folder: `YOUR_GAME_DIR` counts from where you are.
 
 What each step does, and what to do when the game crashes:
 [Getting Started](https://github.com/BearddOddity/xboxrecomp/blob/contribution/docs/GETTING_STARTED.md).
