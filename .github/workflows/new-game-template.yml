@@ -48,12 +48,13 @@ jobs:
           cmake -S tests/new_game_template -B build/new-game-template
           cmake --build build/new-game-template --config Release --parallel
 
-      - name: Crash it a hundred times
+      - name: Crash it a thousand times
         shell: bash
         run: |
           cd build/new-game-template
           export TEST_GUEST_CRASH=write RECOMP_GAME_DIR="$(cygpath -m "$PWD/disc")" RECOMP_HEADLESS=1 RECOMP_MUTE=1
           exe=game-build/Release/your_game_recomp.exe; ls -la game-build/Release
-          for i in $(seq 1 100); do ./$exe > out_$i.txt 2>&1 || true; done
-          echo "named: $(grep -l '  in guest_crashes' out_*.txt | wc -l), not named: $(grep -L '  in guest_crashes' out_*.txt | wc -l)"
-          for f in $(grep -l '  in guest_crashes' out_*.txt | head -1) $(grep -L '  in guest_crashes' out_*.txt | head -4); do echo "== $f"; tail -45 $f; done || true
+          for i in $(seq 1 1000); do ./$exe > out_$i.txt 2>&1 || true; done 2> /dev/null
+          grep -L 'guest_crashes+0x' out_*.txt > bad.txt || true
+          echo "not named: $(wc -l < bad.txt) of $(ls out_*.txt | wc -l)"
+          for f in $(head -12 bad.txt); do echo "== $f"; grep -n "debug SymInit" $f; sed -n '/CRASH/,$p' $f; done || true
