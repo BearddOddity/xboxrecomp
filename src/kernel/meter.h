@@ -9,7 +9,7 @@
 #include "platform/host_time.h"
 
 static volatile LONG s_meter_flush, s_meter_rings;
-static LONG s_meter_puts;
+static LONG s_meter_puts, s_meter_early;  /* early: asleep at once, the title still ringing */
 
 static int meter_cmp(const void *a, const void *b)
 {
@@ -74,15 +74,15 @@ static void meter_pass(uint32_t put, uint32_t get)
         fprintf(stderr, "[METER] %.1f fps | frame ms: median %.2f p95 %.2f p99 %.2f max %.2f"
                 " | GPU thread %.1f %% of a core, whole process %.1f %%"
                 " | %.0f flushes/s, %.0f submissions/s, %.0f wakes/s"
-                " | waits/s: %.0f under 50 us, %.0f to 200, %.0f to 1000, %.0f longer\n",
+                " | waits/s: %.0f under 50 us, %.0f to 200, %.0f to 1000, %.0f longer | %.0f early sleeps/s\n",
                 n / s, n ? ft[n / 2] : 0.f, n ? ft[n * 95 / 100] : 0.f,
                 n ? ft[n * 99 / 100] : 0.f, n ? ft[n - 1] : 0.f,
                 100 * (c - c0) / s, 100 * (p - p0) / s,
                 InterlockedExchange(&s_meter_flush, 0) / s, s_meter_puts / s,
                 InterlockedExchange(&s_meter_rings, 0) / s,
-                waits[0] / s, waits[1] / s, waits[2] / s, waits[3] / s);
+                waits[0] / s, waits[1] / s, waits[2] / s, waits[3] / s, s_meter_early / s);
         fflush(stderr);
-        waits[0] = waits[1] = waits[2] = waits[3] = 0;
+        waits[0] = waits[1] = waits[2] = waits[3] = 0; s_meter_early = 0;
         n = 0; s_meter_puts = 0; t0 = xbox_HostNowNs(); c0 = meter_cpu(0); p0 = meter_cpu(1);
     }
 }

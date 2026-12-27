@@ -202,6 +202,10 @@ static void steps(void)
 #ifdef GPU_REST_DECODE
     *reg(PFB_FLUSH) = 0x10055;
     ok = *reg(PFB_FLUSH) == 0x55;
+#if defined(__linux__) && defined(__x86_64__)
+    __asm__ ("orl $0x10000, %0" : "+m"(*reg(PFB_FLUSH)) : : "cc");  /* clang's */
+    ok &= *reg(PFB_FLUSH) == 0x55;
+#endif
     *reg(DMA_PUT) = 0x55;
     check(ok && *reg(DMA_PUT) == 0x55 && s_rest.closed && !s_rest.rung,
           "a kickoff without work is answered and rings nothing");
@@ -218,6 +222,12 @@ static void steps(void)
 
     gpu_rest();
     until_closed();
+    *reg(DMA_PUT) = 0x77;
+    s_rest.ringing = 1;                     /* the GPU thread has its core */
+    gpu_rest();
+    check(s_rest.closed && !s_rest.rung, "while the title still rings, they close at once");
+    s_rest.ringing = 0;
+
     VirtualProtect(s_foreign, 0x10000, PAGE_NOACCESS, &old);
     cell = s_foreign + 0x1234;
     *cell = 1;

@@ -34,10 +34,10 @@
 #define NV2A_GPU_REST_H
 
 #include "platform/host_time.h"
-#include "meter.h"
 #include "platform/mmio_decode.h"
 #include "platform/mmio_decode_a64.h"
 #include "platform/mmio_decode_x86_64.h"
+#include "meter.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,6 +98,7 @@ static struct {
     uint32_t get;               /* DMA_GET at the last pass */
     uint64_t busy_ns;           /* the last sign of GPU work */
     volatile LONG rung;         /* a store has opened the pages */
+    volatile LONG ringing;      /* the title is still in SetEvent */
     volatile LONG asleep;
 } s_rest;
 
@@ -122,7 +123,28 @@ static int gpu_rest_protect(DWORD prot)
 #elif defined(__aarch64__)
 #define GPU_REST_DECODE mmio_emulate_a64
 #elif defined(__linux__) && defined(__x86_64__)
-#define GPU_REST_DECODE mmio_emulate_x86_64
+#define GPU_REST_DECODE gpu_rest_decode
+/* clang makes one instruction of the title's `flush |= 0x10000`: OR r/m32,
+ * imm32. The decoder has no form that reads and writes, so that one is here. */
+static int gpu_rest_decode(ucontext_t *uc, uint32_t off, void *dev,
+                           mmio_x86_read_fn rd, mmio_x86_write_fn wr)
+{
+    const uint8_t *op = (const uint8_t *)MMIO_CTX_PC(uc);
+    greg_t *flags = &uc->uc_mcontext.gregs[REG_EFL];
+    int mod, reg, rm, rip_rel, len, ilen;
+    uint32_t v;
+
+    op += (*op & 0xF8) == 0x40;                 /* REX without W */
+    if (op[0] != 0x81 || (op[1] >> 3 & 7) != 1)
+        return mmio_emulate_x86_64(uc, off, dev, rd, wr);
+    len = 1 + mmio_x86_modrm(op + 1, 0, 0, &mod, &reg, &rm, &rip_rel);
+    v = (uint32_t)(rd(dev, off, 4) | mmio_x86_imm(op + len, 4, &ilen));
+    wr(dev, off, v, 4);
+    *flags &= ~(greg_t)0x8C5;                   /* OF, SF, ZF, PF, CF */
+    *flags |= v >> 31 << 7 | !v << 6 | !__builtin_parity(v & 0xFF) << 2;
+    MMIO_CTX_SET_PC(uc, op + len + ilen);
+    return 1;
+}
 #endif
 
 #ifdef GPU_REST_DECODE
@@ -156,9 +178,11 @@ static void gpu_rest_write(void *ok, uint32_t off, uint64_t v, int size)
         InterlockedExchange((volatile LONG *)reg, (LONG)v);
     else
         memcpy(s_rest.regs + off, &v, (size_t)size);
-    InterlockedExchange(&s_rest.rung, 1);
+    s_rest.ringing = 1;
     InterlockedIncrement(&s_meter_rings);
+    InterlockedExchange(&s_rest.rung, 1);
     SetEvent(s_rest.bell);
+    s_rest.ringing = 0;
 }
 #endif
 
@@ -345,8 +369,11 @@ static void gpu_rest(void)
         s_rest.get = get;
         s_rest.busy_ns = now;
     }
-    if ((int64_t)(now - s_rest.busy_ns) < GPU_REST_SPIN_NS)
+    /* Still ringing: with every core busy this thread woke on the title's, and
+     * polling there would hold up the one that has the work for it. */
+    if ((int64_t)(now - s_rest.busy_ns) < GPU_REST_SPIN_NS && !s_rest.ringing)
         return;
+    s_meter_early += !s_rest.closed && (int64_t)(now - s_rest.busy_ns) < GPU_REST_SPIN_NS;
     if (!gpu_rest_handler()) {
         gpu_rest_protect(PAGE_READWRITE);
         s_rest.regs = NULL;
