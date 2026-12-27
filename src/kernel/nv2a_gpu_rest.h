@@ -35,11 +35,11 @@
 #include <signal.h>
 #endif
 
-/* Keep polling this long after the last submission. The store that ends a
- * sleep takes 30 to 80 us (Linux, in a VM), so even a title that submits just
- * after the thread has gone to sleep, every time, loses only a few percent. */
+/* Keep polling this long after the last submission. Nearly every wait for the
+ * next one is either under 50 us or over 1 ms (ten titles, in play), so a
+ * longer time would poll more and save hardly any wake. */
 #ifndef GPU_REST_SPIN_NS
-#define GPU_REST_SPIN_NS 1000000ll
+#define GPU_REST_SPIN_NS 200000ll
 #endif
 /* A store that submits nothing, to an interrupt word say, keeps it up for this
  * long: the vblank alone makes sixty a second. */

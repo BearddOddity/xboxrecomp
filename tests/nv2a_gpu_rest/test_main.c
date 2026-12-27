@@ -17,8 +17,6 @@
 #include "kernel.h"
 #include "xbox_memory_layout.h"
 
-#define GPU_REST_SPIN_NS  200000ll
-#define GPU_REST_RING_NS  50000ll
 static int s_nap_ms = 60000;
 #define GPU_REST_NAP_MS   s_nap_ms
 #define GPU_REST_START_NS 0ull
