@@ -1,0 +1,52 @@
+# RECOMP_GPU_REST before and after, and every C test with it alone on upstream main.
+# Only on this work branch; not part of any pull request.
+name: GPU rest check
+on:
+  push:
+    branches: [claude/project-thread-mdamoe]
+permissions:
+  contents: read
+env:
+  OLD: 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5
+  NEW: 8d626b95d283950fa6cd34b916539e9324fc9c1f
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
+        what: [bench, alone]
+    name: ${{ matrix.what }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      RECOMP_MUTE: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: A screen of 1920 x 1080
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: The machine
+        run: |
+          uname -a; cmake --version | head -1
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1; lscpu | grep "Model name"; fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            sysctl -n machdep.cpu.brand_string
+            git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL ../sdl
+            cmake -S ../sdl -B ../sdl-b -DCMAKE_BUILD_TYPE=Release -DSDL_TEST=OFF -DSDL_STATIC=OFF "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl2" > ../sdl.log 2>&1 && cmake --build ../sdl-b -j 4 >> ../sdl.log 2>&1 && cmake --install ../sdl-b >> ../sdl.log 2>&1 || { tail -30 ../sdl.log; exit 1; }
+            echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl2" >> "$GITHUB_ENV"
+          fi
+      - name: Before and after
+        if: matrix.what == 'bench'
+        run: bash ci/rest2.sh $OLD $NEW
+      - name: Every C test, alone on main
+        if: matrix.what == 'alone'
+        run: bash ci/alone.sh $NEW=gpu-rest=RECOMP_GPU_REST
