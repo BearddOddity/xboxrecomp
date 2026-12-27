@@ -18,5 +18,10 @@ both() { # both SECONDS: every version, the switch off and on
     lim $1 "$(exe $2 gr)" "$xbe" | grep -E "idle|kick"; lim $1 "$(exe $2 fw)" "$xbe" 1 | grep apart; RECOMP_PB_SCAN=1 lim $1 "$(exe $2 wk)" "$xbe" | grep segment; done; unset RECOMP_GPU_REST; }
 echo; echo "######## quiet"; both 40; echo; echo "######## again"; both 40
 echo; echo "######## every core busy"; p=(); for i in $(seq "$n"); do (while :; do :; done) & p+=($!); done; both 25
+kill "${p[@]}"; p=()
+if [ "$RUNNER_OS" = Linux ]; then echo; echo "######## one core for all"
+  for c in "new 0" "old 1" "new 1" "new 1"; do set -- $c; echo "== $1 version, RECOMP_GPU_REST=$2"; export RECOMP_GPU_REST=$2
+    lim 14 taskset -c 0 "$(exe $1 fw)" "$xbe" 1 | grep apart; done; unset RECOMP_GPU_REST; fi
+echo; echo "######## every core busy again"; for i in $(seq "$n"); do (while :; do :; done) & p+=($!); done
 for i in 1 2; do lim 90 "$t" threads | tr -d '\r' | grep -E "FAIL|closed the pages [0-9]|: ok"; done
 kill "${p[@]}"; exit $rc

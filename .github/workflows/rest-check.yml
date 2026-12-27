@@ -8,13 +8,13 @@ permissions:
   contents: read
 env:
   OLD: 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5
-  NEW: 301d5f63b19121245d3211d079bc5cca085cdcea
+  NEW: 2f713e5c444255534c32dcc4ac98a2b5fa34f092
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
+        os: [windows-2025, ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15, macos-26]
         what: [bench, alone]
     name: ${{ matrix.what }} ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
