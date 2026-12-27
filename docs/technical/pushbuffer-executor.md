@@ -70,8 +70,8 @@ the thread that would otherwise answer.
   it. Titles kick off over and over while they wait for a flip, and those
   kickoffs carry none. An idle runtime went from 100 % of a core to 1 % on
   Linux. The first kickoff after a sleep took the title about 20 µs instead of
-  0.3, and one without work 2 to 3 µs. On a host with every core busy the GPU side
-  waits for the scheduler's next turn, 2 to 4 ms there.
+  0.3, and one without work 2 to 3 µs. With every core of the host busy the GPU
+  side can start some milliseconds late.
 - **Fence mirrors.** A project that registers `xbox_Nv2aMirrorFence` has the
   poll thread copy the title's "submitted" fence into its "consumed" one. The
   walk now follows every CALL and JUMP, so a pass can be long, and a mirror

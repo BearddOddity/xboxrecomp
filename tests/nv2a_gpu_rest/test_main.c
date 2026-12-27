@@ -266,7 +266,6 @@ static DWORD WINAPI gpu_thread(LPVOID unused)
         put = *reg(DMA_PUT);
         if (*reg(DMA_GET) != put)
             *reg(DMA_GET) = put;
-        Sleep(0);
     }
     return 0;
 }
