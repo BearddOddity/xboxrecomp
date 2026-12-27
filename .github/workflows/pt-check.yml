@@ -1,0 +1,19 @@
+# How often one short test fails on ARM, on main and with the change. Only on this work branch.
+name: PT check
+on:
+  push:
+    branches: [claude/project-thread-mdamoe]
+    paths: ['ci/pt.sh', 'ci/pt/**', '.github/workflows/pt-check.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    name: pt ubuntu-24.04-arm
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1
+      - run: bash ci/pt.sh e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5=live 2f713e5c444255534c32dcc4ac98a2b5fa34f092=new

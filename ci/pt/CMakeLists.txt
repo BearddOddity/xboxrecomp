@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(pt C)
+set(CMAKE_C_STANDARD 11)
+add_subdirectory(${SRC} runtime)
+add_executable(pt ${SRC}/tests/pgraph_trap/test_main.c)
+target_include_directories(pt PRIVATE ${SRC}/src/kernel)
+target_link_libraries(pt PRIVATE xboxrecomp)

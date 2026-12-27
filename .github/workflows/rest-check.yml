@@ -4,6 +4,7 @@ name: GPU rest check
 on:
   push:
     branches: [claude/project-thread-mdamoe]
+    paths: ['ci/rest2.sh', 'ci/rest/**', 'ci/alone.sh', 'ci/super/**']
 permissions:
   contents: read
 env:
