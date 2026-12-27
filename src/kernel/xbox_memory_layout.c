@@ -1933,10 +1933,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
         *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
                                + g_memory_offset) = GetTickCount();
 
-        /* Yield; the waiter is spinning on another core. Not with
-         * RECOMP_GPU_REST: awake only for a moment, this thread would lose
-         * its core for milliseconds each time on a busy host. */
-        if (!s_rest.regs)
+        /* Yield; the waiter is spinning on another core. Not any more once
+         * RECOMP_GPU_REST has put this thread to sleep: up for a moment at a
+         * time, it would lose its core for milliseconds on a busy host. */
+        if (!s_rest.regs || !s_rest.thread)
             Sleep(0);
     }
     return 0;
