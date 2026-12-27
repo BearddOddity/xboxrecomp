@@ -168,10 +168,14 @@ static void steps(void)
     check(until_closed() > 1, "closes the pages when nothing happens");
     *reg(DMA_PUT) = 0x1000;
     gpu_rest();
-    t = s_rest.busy_ns;
+    t = xbox_HostNowNs();                   /* the GPU takes its time over it */
+    while (xbox_HostNowNs() - t < 2 * GPU_REST_SPIN_NS)
+        ;
+    *reg(DMA_GET) = 0x1000;
+    t = xbox_HostNowNs();
     check(until_closed() > 1 && xbox_HostNowNs() - t >= GPU_REST_SPIN_NS
               && *reg(DMA_PUT) == 0x1000,
-          "a submission opens them for the whole spin time");
+          "a submission opens them, for the whole spin time after its end");
     for (ok = 1, i = 0; i < N_ACKED; i++)
         ok &= *reg(ACKED[i]) == 0;
     check(ok && *reg(DMA_PUT) == 0x1000 && s_rest.closed && !s_rest.rung,

@@ -1735,8 +1735,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * its segment and the two are the same; a segment carrying two
          * flips paces only the last. */
         extern int nv2a_pb_exec_flip_poll(void);
-        meter_pass(regs[NV2A_USER_DMA_PUT / 4]);
         gpu_rest();
+        meter_pass(regs[NV2A_USER_DMA_PUT / 4], regs[NV2A_USER_DMA_GET / 4]);
         int flip_held = nv2a_pb_exec_flip_poll();
         s_rest.held = flip_held;    /* its fault handler answers none either */
         nv2a_ack_busy_bits(flip_held);
