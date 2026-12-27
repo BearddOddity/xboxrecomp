@@ -16,19 +16,6 @@
 typedef void (*recomp_func_t)(void);
 recomp_func_t recomp_lookup(uint32_t va){(void)va;return NULL;}
 recomp_func_t recomp_lookup_manual(uint32_t va){(void)va;return NULL;}
-static double cpu_other(void)   /* seconds of CPU used by every thread but this one */
-{
-#ifdef _WIN32
-    FILETIME c,e,k,u,k2,u2; ULARGE_INTEGER a,b,d,f;
-    GetProcessTimes(GetCurrentProcess(),&c,&e,&k,&u); GetThreadTimes(GetCurrentThread(),&c,&e,&k2,&u2);
-    a.LowPart=k.dwLowDateTime;a.HighPart=k.dwHighDateTime;b.LowPart=u.dwLowDateTime;b.HighPart=u.dwHighDateTime;
-    d.LowPart=k2.dwLowDateTime;d.HighPart=k2.dwHighDateTime;f.LowPart=u2.dwLowDateTime;f.HighPart=u2.dwHighDateTime;
-    return (double)(a.QuadPart+b.QuadPart-d.QuadPart-f.QuadPart)/1e7;
-#else
-    struct timespec p,t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&p); clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);
-    return (p.tv_sec-t.tv_sec)+(p.tv_nsec-t.tv_nsec)/1e9;
-#endif
-}
 static int cmp(const void*a,const void*b){double x=*(double*)a,y=*(double*)b;return x<y?-1:x>y;}
 static void until(uint64_t t){ while(xbox_HostNowNs()<t) { cpu_pause(); } }
 static volatile uint32_t *get;

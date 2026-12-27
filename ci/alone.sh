@@ -15,7 +15,7 @@ run() { # run LABEL: every test, then the failed ones again up to 5 times; the r
   ctest --test-dir "$W/b" -C Release --rerun-failed --repeat until-pass:5 --timeout 90 --output-on-failure > "$W/$1.again.log" 2>&1
   sed -n 's/^[[:space:]]*[0-9]* - \([^ ]*\) .*/\1/p' <(sed -n '/tests passed/,$p' "$W/$1.again.log") | tr -d '\r' | sort -u > "$W/$1.bad"
   grep -q "tests failed out of 0\|No tests were found" "$W/$1.log" && echo "$1: NO TESTS"
-  echo "$1: ${n:-?}, still failing after 5 tries: $(tr '\n' ' ' < "$W/$1.bad")"
+  echo "$1: ${n:-all pass}, still failing after 5 tries: $(tr '\n' ' ' < "$W/$1.bad") (failed at first: $(grep -aE '\*\*\*' "$W/$1.log" | sed -E 's/.*Test +#[0-9]+: ([^ ]+).*\*\*\*([A-Za-z]+).*/\1:\2/' | sort -u | tr '\n' ' '))"
 }
 bad=0
 for a in $MAIN=main "$@"; do
