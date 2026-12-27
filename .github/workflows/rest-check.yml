@@ -4,12 +4,12 @@ name: GPU rest check
 on:
   push:
     branches: [claude/project-thread-mdamoe]
-    paths: ['ci/rest2.sh', 'ci/rest/**', 'ci/alone.sh', 'ci/super/**']
+    paths: ['.github/workflows/rest-check.yml', 'ci/rest2.sh', 'ci/rest/**', 'ci/alone.sh', 'ci/super/**']
 permissions:
   contents: read
 env:
   OLD: 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5
-  NEW: 2f713e5c444255534c32dcc4ac98a2b5fa34f092
+  NEW: f0ef5c7948c8a4105beaf5a4831dabbfe0697449
 jobs:
   test:
     strategy:
