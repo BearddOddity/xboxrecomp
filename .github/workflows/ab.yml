@@ -1,0 +1,29 @@
+# Two versions in turn on the same busy machine. Only on this work branch.
+name: Busy host A and B
+on:
+  push:
+    branches: [claude/project-thread-mdamoe]
+    paths: ['ci/ab.sh', '.github/workflows/ab.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022, ubuntu-24.04, ubuntu-24.04-arm]
+    name: ab ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      RECOMP_MUTE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1
+      - run: bash ci/ab.sh 6 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5=live 301d5f63b19121245d3211d079bc5cca085cdcea=noyield 3e3687ea25b3c63a8ca4aca6932c2bbbce84d84a=final
