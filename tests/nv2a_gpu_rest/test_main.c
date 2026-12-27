@@ -222,6 +222,12 @@ static void steps(void)
 
     gpu_rest();
     until_closed();
+    *reg(DMA_PUT) = 0x77;
+    s_rest.ringing = 1;                     /* the GPU thread has its core */
+    gpu_rest();
+    check(s_rest.closed && !s_rest.rung, "while the title still rings, they close at once");
+    s_rest.ringing = 0;
+
     VirtualProtect(s_foreign, 0x10000, PAGE_NOACCESS, &old);
     cell = s_foreign + 0x1234;
     *cell = 1;
@@ -274,7 +280,6 @@ static DWORD WINAPI gpu_thread(LPVOID unused)
         put = *reg(DMA_PUT);
         if (*reg(DMA_GET) != put)
             *reg(DMA_GET) = put;
-        Sleep(0);
     }
     return 0;
 }
