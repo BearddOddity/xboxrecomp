@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(ml C)
+set(CMAKE_C_STANDARD 11)
+add_subdirectory(${SRC} runtime)
+add_executable(ml ${SRC}/tests/memory_layout_posix/test_main.c)
+target_include_directories(ml PRIVATE ${SRC}/src/kernel)
+target_link_libraries(ml PRIVATE xboxrecomp)

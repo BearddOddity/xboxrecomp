@@ -1,0 +1,21 @@
+# How often one test fails at start on ARM, on main too. Only on this work branch.
+name: Start-up noise check
+on:
+  push:
+    branches: [claude/project-thread-mdamoe]
+    paths: ['ci/ml.sh', 'ci/ml/**', '.github/workflows/ml.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ml ubuntu-24.04-arm
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      RECOMP_MUTE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1
+      - run: bash ci/ml.sh 1000 e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5=live 04c21e0db708f9a4e20e714e86b09116a65e7675=final
