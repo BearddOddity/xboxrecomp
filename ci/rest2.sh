@@ -15,7 +15,7 @@ t=$(exe new nv2a_gpu_rest_test); rc=0
 for i in 1 2; do for k in steps threads runtime; do "$t" $k "$xbe" 2>&1 | tr -d '\r' | grep -E "FAIL|closed the pages [0-9]|used|: ok|undecod"; [ "${PIPESTATUS[0]}" = 0 ] || rc=1; done; done
 both() { # both SECONDS: every version, the switch off and on
   for c in "new 0" "old 1" "new 1"; do set -- $1 $c; echo "== $2 version, RECOMP_GPU_REST=$3"; export RECOMP_GPU_REST=$3
-    lim $1 "$(exe $2 gr)" "$xbe" | grep -E "idle|kick"; lim $1 "$(exe $2 fw)" "$xbe" 1 | grep apart; done; unset RECOMP_GPU_REST; }
+    lim $1 "$(exe $2 gr)" "$xbe" | grep -E "idle|kick"; lim $1 "$(exe $2 fw)" "$xbe" 1 | grep apart; RECOMP_PB_SCAN=1 lim $1 "$(exe $2 wk)" "$xbe" | grep segment; done; unset RECOMP_GPU_REST; }
 echo; echo "######## quiet"; both 40; echo; echo "######## again"; both 40
 echo; echo "######## every core busy"; p=(); for i in $(seq "$n"); do (while :; do :; done) & p+=($!); done; both 25
 for i in 1 2; do lim 90 "$t" threads | tr -d '\r' | grep -E "FAIL|closed the pages [0-9]|: ok"; done
