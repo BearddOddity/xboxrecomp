@@ -1,19 +1,34 @@
-# How often one short test fails on ARM, on main and with the change. Only on this work branch.
-name: PT check
+# How often tests fail that fail now and then, with the switch off and on. Only on this work branch.
+name: Flake check
 on:
   push:
     branches: [claude/project-thread-mdamoe]
-    paths: ['ci/pt.sh', 'ci/pt/**', '.github/workflows/pt-check.yml']
+    paths: ['ci/flake.sh', '.github/workflows/pt-check.yml']
 permissions:
   contents: read
 jobs:
   test:
-    name: pt ubuntu-24.04-arm
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04-arm]
+    name: flake ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      RECOMP_MUTE: 1
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1
-      - run: bash ci/pt.sh e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5=live 2f713e5c444255534c32dcc4ac98a2b5fa34f092=new
+      - name: A screen of 1920 x 1080
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libssl-dev libsdl2-dev | tail -1
+      - run: bash ci/flake.sh 5 e71693bb389e604cefd2f39dc35cc18b1a8ff5c2=main= 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5=live=1 2f713e5c444255534c32dcc4ac98a2b5fa34f092=noyield=1 3e3687ea25b3c63a8ca4aca6932c2bbbce84d84a=fixed=1
