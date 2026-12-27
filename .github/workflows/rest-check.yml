@@ -8,7 +8,7 @@ permissions:
   contents: read
 env:
   OLD: 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5
-  NEW: 8d626b95d283950fa6cd34b916539e9324fc9c1f
+  NEW: 04c1405a332a30e5c5278885bb4f9c9801affcae
 jobs:
   test:
     strategy:
