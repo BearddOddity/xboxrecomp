@@ -97,6 +97,7 @@ static struct {
     uint32_t get;               /* DMA_GET at the last pass */
     uint64_t busy_ns;           /* the last sign of GPU work */
     volatile LONG rung;         /* a store has opened the pages */
+    volatile LONG ringing;      /* the title is still in SetEvent */
     volatile LONG asleep;
 } s_rest;
 
@@ -173,8 +174,10 @@ static void gpu_rest_write(void *ok, uint32_t off, uint64_t v, int size)
         InterlockedExchange((volatile LONG *)reg, (LONG)v);
     else
         memcpy(s_rest.regs + off, &v, (size_t)size);
+    s_rest.ringing = 1;
     InterlockedExchange(&s_rest.rung, 1);
     SetEvent(s_rest.bell);
+    s_rest.ringing = 0;
 }
 #endif
 
@@ -360,7 +363,9 @@ static void gpu_rest(void)
         s_rest.get = get;
         s_rest.busy_ns = now;
     }
-    if ((int64_t)(now - s_rest.busy_ns) < GPU_REST_SPIN_NS)
+    /* Still ringing: with every core busy this thread woke on the title's, and
+     * polling there would hold up the one that has the work for it. */
+    if ((int64_t)(now - s_rest.busy_ns) < GPU_REST_SPIN_NS && !s_rest.ringing)
         return;
     if (!gpu_rest_handler()) {
         gpu_rest_protect(PAGE_READWRITE);
