@@ -5,9 +5,11 @@
  *   steps    One thread, one call at a time, on a register file of its own:
  *            what closes the pages, what opens them, and whose faults are
  *            whose.
- *   threads  A GPU thread against three threads that store at random moments.
- *            A nap lasts a minute here, so a store that failed to wake the
- *            thread waits for its answer until the test gives up on it.
+ *   threads  A GPU thread against three threads that store at random moments,
+ *            for two seconds and until it has slept often enough: some hosts
+ *            take tens of milliseconds to wake a thread. A nap lasts a minute
+ *            here, so a store that failed to wake the thread waits for its
+ *            answer until the test gives up on it.
  *   runtime  The switch in the real memory layout, on the synthetic XBE from
  *            tools/conformance: an idle runtime uses next to no CPU, KeTickCount
  *            still counts, and the next kickoff is answered.
@@ -17,7 +19,8 @@
 
 #define GPU_REST_SPIN_NS  200000ll
 #define GPU_REST_RING_NS  50000ll
-#define GPU_REST_NAP_MS   60000
+static int s_nap_ms = 60000;
+#define GPU_REST_NAP_MS   s_nap_ms
 #define GPU_REST_START_NS 0ull
 #include "nv2a_gpu_rest.h"
 
@@ -126,6 +129,7 @@ static int until_closed(void)
 
 static void steps(void)
 {
+    volatile char *cell;    /* or the compiler moves the store past the check */
     DWORD old;
     uint64_t t;
     size_t i;
@@ -149,6 +153,19 @@ static void steps(void)
 
     gpu_rest_init(s_file);
     check(s_rest.regs != NULL, "RECOMP_GPU_REST=1 is on");
+#ifdef _WIN32
+    /* Nothing here has raised the timer resolution, so a nap that went by the
+     * system tick would take 15.6 ms and these 780. */
+    s_nap_ms = 1;
+    t = xbox_HostNowNs();
+    for (i = 0; i < 50; i++)
+        gpu_rest_nap();
+    t = xbox_HostNowNs() - t;
+    s_nap_ms = 60000;
+    printf("  50 naps of 1 ms took %.0f ms\n", (double)t / 1e6);
+    check(t < 400000000ull, "a nap keeps to its length at the default timer resolution");
+    gpu_rest_init(s_file);                  /* the spin time starts again */
+#endif
     check(until_closed() > 1, "closes the pages when nothing happens");
     *reg(DMA_PUT) = 0x1000;
     gpu_rest();
@@ -178,8 +195,9 @@ static void steps(void)
     gpu_rest();
     until_closed();
     VirtualProtect(s_foreign, 0x10000, PAGE_NOACCESS, &old);
-    s_foreign[0x1234] = 1;
-    check(s_foreign_faults == 1 && s_foreign[0x1234] == 1 && !s_rest.rung,
+    cell = s_foreign + 0x1234;
+    *cell = 1;
+    check(s_foreign_faults == 1 && *cell == 1 && !s_rest.rung,
           "a fault elsewhere goes to the title's handler");
 
     *reg(DMA_PUT) = 0x2000;
@@ -206,6 +224,7 @@ static void steps(void)
 
 /* ── threads ───────────────────────────────────────────────── */
 
+#define ENOUGH_CLOSINGS 20
 static volatile LONG s_stop, s_closings, s_late;
 
 static DWORD WINAPI gpu_thread(LPVOID unused)
@@ -247,9 +266,10 @@ static DWORD WINAPI title_thread(LPVOID arg)
 {
     LONG bit = (LONG)1 << (int)(intptr_t)arg;
     uint32_t rnd = 0x9E3779B9u * (uint32_t)((intptr_t)arg + 1);
-    uint64_t end = xbox_HostNowNs() + 2000000000ull;
+    uint64_t start = xbox_HostNowNs(), ran;
 
-    while (!s_late && xbox_HostNowNs() < end) {
+    while (!s_late && ((ran = xbox_HostNowNs() - start) < 2000000000ull
+                       || (s_closings <= ENOUGH_CLOSINGS && ran < 60000000000ull))) {
         uint64_t gap;
         rnd = rnd * 1664525u + 1013904223u;
         /* From none to three spin times: before, just as and after it naps. */
@@ -291,7 +311,7 @@ static void threads(void)
     }
     printf("  it closed the pages %ld times\n", (long)s_closings);
     check(!s_late, "every store was answered");
-    check(s_closings > 20, "and it slept in between");
+    check(s_closings > ENOUGH_CLOSINGS, "and it slept in between");
     s_stop = 1;
     *reg(PFB_FLUSH) = 1;                    /* ends the last nap */
     WaitForSingleObject(gpu, INFINITE);

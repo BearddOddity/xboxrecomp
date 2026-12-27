@@ -27,6 +27,7 @@
 #define NV2A_GPU_REST_H
 
 #include "platform/host_time.h"
+#include "meter.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,7 +76,7 @@ static struct {
     char    *regs;              /* the register file; NULL while switched off */
     int      pgraph_trapped;    /* RECOMP_PGRAPH_TRAP owns PGRAPH's page */
     HANDLE   bell;              /* auto-reset, rung by the fault handler */
-    HANDLE   timer;             /* Windows: a nap that is not 15.6 ms long */
+    HANDLE   timer;             /* Windows: keeps a nap to its 1 ms */
     DWORD    thread;            /* the GPU thread */
     int      handler;           /* the fault handler is installed */
     int      closed;            /* the pages are read-only */
@@ -119,14 +120,17 @@ static int gpu_rest_fault(uintptr_t addr)
     if (!gpu_rest_protect(PAGE_READWRITE))
         return 0;
     InterlockedExchange(&s_rest.rung, 1);
+    InterlockedIncrement(&s_meter_rings);
     if (GetCurrentThreadId() == s_rest.thread)
         return 1;                       /* its own store: it is awake */
     SetEvent(s_rest.bell);
     /* Bounded, so a GPU thread the host does not schedule holds nothing up
-     * for longer than it would hold up the title's own spin. */
+     * for longer than it would hold up the title's own spin. It must not yield:
+     * with every core busy that let the other threads go first for as long as
+     * 0.4 s (Linux 6.18). */
     start = xbox_HostNowNs();
     while (s_rest.asleep && xbox_HostNowNs() - start < 2000000u)
-        Sleep(0);
+        ;
     return 1;
 }
 
@@ -191,18 +195,17 @@ static void gpu_rest_nap(void)
 {
 #if defined(_WIN32)
     /* A timeout of 1 ms lasts up to 15.6 ms unless the process has raised the
-     * timer resolution; a high-resolution timer keeps to it. */
-    if (s_rest.timer) {
-        HANDLE any[2] = { s_rest.bell, s_rest.timer };
-        LARGE_INTEGER due;
-        due.QuadPart = -10000ll * GPU_REST_NAP_MS;
-        if (SetWaitableTimer(s_rest.timer, &due, 0, NULL, NULL, FALSE)) {
-            WaitForMultipleObjects(2, any, FALSE, INFINITE);
-            return;
-        }
-    }
-#endif
+     * timer resolution, which only some vblank modes do. A high-resolution
+     * timer keeps to it either way. */
+    HANDLE any[2] = { s_rest.bell, s_rest.timer };
+    LARGE_INTEGER due;
+
+    due.QuadPart = -10000ll * GPU_REST_NAP_MS;
+    if (SetWaitableTimer(s_rest.timer, &due, 0, NULL, NULL, FALSE))
+        WaitForMultipleObjects(2, any, FALSE, INFINITE);
+#else
     WaitForSingleObject(s_rest.bell, GPU_REST_NAP_MS);
+#endif
 }
 
 /* Before the GPU thread starts. */
@@ -231,6 +234,12 @@ static void gpu_rest_init(void *regs)
         s_rest.timer = CreateWaitableTimerExW(NULL, NULL,
                                               CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                               TIMER_ALL_ACCESS);
+    if (!s_rest.timer) {
+        /* Windows before 10 1803. Naps of 15.6 ms would show in the title. */
+        fprintf(stderr, "  GPU rest: off, this Windows has no high-resolution"
+                        " timer\n");
+        return;
+    }
 #endif
     s_rest.pgraph_trapped = trap && *trap == '1';
     s_rest.closed = 0;

@@ -20,6 +20,7 @@
 #include "guest_vmem.h"
 #include "kernel_missing.h"
 #include "nv2a_flip_hold.h"
+#include "meter.h"                /* test only */
 #include "nv2a_gpu_rest.h"        /* RECOMP_GPU_REST */
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 #include <stdio.h>
@@ -1455,6 +1456,8 @@ static void nv2a_ack_busy_bits(int flip_held)
          * bits of the same word meanwhile. */
         if (v & mask)
             InterlockedAnd((volatile LONG *)r, (LONG)~mask);
+        if ((v & mask) && NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH)
+            InterlockedIncrement(&s_meter_flush);
     }
 }
 
@@ -1732,6 +1735,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * its segment and the two are the same; a segment carrying two
          * flips paces only the last. */
         extern int nv2a_pb_exec_flip_poll(void);
+        meter_pass(regs[NV2A_USER_DMA_PUT / 4]);
         gpu_rest();
         int flip_held = nv2a_pb_exec_flip_poll();
         nv2a_ack_busy_bits(flip_held);
