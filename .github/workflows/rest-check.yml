@@ -4,12 +4,12 @@ name: GPU rest check
 on:
   push:
     branches: [claude/project-thread-mdamoe]
-    paths: ['.github/workflows/rest-check.yml', 'ci/rest2.sh', 'ci/rest/**', 'ci/alone.sh', 'ci/super/**']
+    paths: ['.github/workflows/rest-check.yml', 'ci/last.sh', 'ci/rest/**', 'ci/alone.sh', 'ci/super/**']
 permissions:
   contents: read
 env:
   OLD: 723ce156bcbf288aa4a4d82f93f4700f4a2e98a5
-  NEW: f0ef5c7948c8a4105beaf5a4831dabbfe0697449
+  NEW: 733977a988611bac82de8af756681855cd217d23
 jobs:
   test:
     strategy:
@@ -47,7 +47,7 @@ jobs:
           fi
       - name: Before and after
         if: matrix.what == 'bench'
-        run: bash ci/rest2.sh $OLD $NEW
+        run: bash ci/last.sh $OLD $NEW
       - name: Every C test, alone on main
         if: matrix.what == 'alone'
         run: bash ci/alone.sh $NEW=gpu-rest=RECOMP_GPU_REST
