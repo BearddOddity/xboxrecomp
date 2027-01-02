@@ -28,7 +28,7 @@ endif()
 find_program(GLSLANG_VALIDATOR glslangValidator)
 if(GLSLANG_VALIDATOR)
     foreach(e IN ITEMS "vert;vs_screen;pipeline" "geom;gs_cull;pipeline_gs"
-                       "frag;ps_comb;pipeline" "vert;vs_quad;pipeline"
+                       "frag;ps_comb;pipeline" "frag;ps_comb_z;pipeline" "vert;vs_quad;pipeline"
                        "frag;ps_fill;pipeline" "frag;ps_depth;pipeline"
                        "vert;vs_vp;vp_epilogue"
                        "vert;vs_vp;vp_ops")

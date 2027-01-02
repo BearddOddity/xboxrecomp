@@ -91,7 +91,7 @@ static ID3D11Device          *s_dev;
 static ID3D11DeviceContext   *s_ctx;
 static ID3D11VertexShader    *s_vs_screen, *s_vs_quad;
 static ID3D11GeometryShader  *s_gs_cull;
-static ID3D11PixelShader     *s_ps_comb, *s_ps_fill, *s_ps_depth;
+static ID3D11PixelShader     *s_ps_comb, *s_ps_comb_z, *s_ps_fill, *s_ps_depth;
 static ID3D11InputLayout     *s_layout_screen;
 static ID3D11Buffer          *s_cb_draw, *s_cb_comb, *s_cb_vpc;
 /* Vertex and index data, appended draw after draw (gpu_ring.h). */
@@ -1486,9 +1486,9 @@ static BlendSlot s_blend[128];
 
 static ID3D11BlendState *blend_state(const Nv2aRenderState *r)
 {
-    uint32_t k[5] = { r->blend_enable ? 1u : 0u, r->blend_enable ? r->blend_src : 0,
-                      r->blend_enable ? r->blend_dst : 0, r->blend_enable ? r->blend_eq : 0,
-                      r->color_mask };
+    int on = r->blend_enable && !r->logic_op;      /* which takes blending's place */
+    uint32_t k[5] = { on ? 1u : 0u, on ? r->blend_src : 0, on ? r->blend_dst : 0,
+                      on ? r->blend_eq : 0, r->color_mask };
     uint32_t h = (k[0] * 31u + k[1] * 131u + k[2] * 1031u + k[3] * 7u + k[4] * 13u);
     BlendSlot *e = &s_blend[(h ^ (h >> 9)) & 127];
     D3D11_BLEND_DESC d;
@@ -1709,11 +1709,48 @@ static uint32_t stage_dot_bits(const Nv2aCombiner *rc, int i, const Nv2aTexture 
 {
     uint32_t mode = (rc->stage_program >> (i * 5)) & 31, from;
 
-    if (!i || (mode != 0x11 && stage_reads(mode) == mode))
+    if (!i || (mode != 0x11 && mode != 0x0A && stage_reads(mode) == mode))
         return 0;
     from = i == 1 ? 0 : (rc->other_stage_input >> (8 + i * 4)) & 15;
     return GPU_STAGE_DOT | GPU_STAGE_INPUT(from) | (t && t->pitch ? GPU_STAGE_TEXELS : 0)
          | GPU_STAGE_MAPPING((rc->dot_mapping >> (i * 4 - 4)) & 7);
+}
+
+/* What the executor hands over only under a switch of its own: window clip, logic
+ * ops, depth replacement, alpha kill and colour keys. `on` and `zt` are the
+ * stages' as bound: a stage that reads depths has no texels to cut by. */
+static void opt_fill(GpuCombCB *c, const Nv2aRenderState *r, const Nv2aTexture *const st[4],
+                     const uint32_t on[4], const uint32_t zt[4][4], uint32_t zeta16)
+{
+    /* GL_CLEAR 0x1500 to GL_SET 0x150F as GPU_LOGIC wants them. */
+    static const uint8_t logic[16] = { 0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE,
+                                       0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF };
+    int i, j;
+
+    c->opt[0] = r->window_clip;
+    c->opt[1] = r->logic_op ? GPU_LOGIC(logic[r->logic_op & 15]) : 0;
+    c->opt[2] = r->depth_replace_stage;
+    c->zlim[0] = 0.0f;
+    c->zlim[1] = zeta16 ? 65535.0f : 16777215.0f;
+    if (r->depth_max > r->depth_min) {
+        c->zlim[0] = r->depth_min;
+        c->zlim[1] = r->depth_max;
+    }
+    if (r->window_clip)
+        for (i = 0; i < 8; i++)
+            for (j = 0; j < 4; j++)
+                c->wclip[i][j] = r->window_clip_rects[i][j];
+    for (i = 0; i < 4; i++) {
+        if (!st[i] || !st[i]->texel_kill || !(on[i] & 1) || zt[i][2])
+            continue;
+        c->cut[i][0] = (st[i]->texel_kill & 7) | GPU_CUT_ADDR(st[i]->addr_u, st[i]->addr_v)
+                     | (alpha_one(st[i]->color) ? GPU_CUT_NO_ALPHA : 0);
+        if (st[i]->depth)
+            c->cut[i][0] &= ~3u;            /* a volume has no key, as on the CPU route */
+        c->cut[i][1] = st[i]->color_key;
+        c->cut[i][2] = st[i]->width;
+        c->cut[i][3] = st[i]->height;
+    }
 }
 
 static void comb_fill(GpuCombCB *c, const Nv2aCombiner *rc, const uint32_t on[4],
@@ -1784,6 +1821,8 @@ static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aV
     c.zclip[2] = 1e-6f;
     c.zclip[3] = r->depth_max > r->depth_min ? 1.0f : 0.0f;
     c.fogp[3] = r->poly_offset_bias;
+    if (r->depth_replace_stage)             /* ps_comb_z: z neither counts nor clips */
+        c.scr[2] = c.zclip[3] = 0.0f;
     if (vp) {
         c.aa[0] = vp->aa_sx;
         c.aa[1] = vp->aa_sy;
@@ -1893,6 +1932,11 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
         memcpy(cc.bumpl[i], &rc->bump[i][4], 2 * sizeof(float));
     }
     memcpy(cc.zt, zt, sizeof cc.zt);
+    opt_fill(&cc, r, st, on, (const uint32_t (*)[4])zt, zeta_bits(ns) == 16);
+    if (r->logic_op && s) {
+        ID3D11ShaderResourceView *before = surf_copy_srv(s);
+        ID3D11DeviceContext_PSSetShaderResources(s_ctx, 12, 1, &before);
+    }
     cbuffer_set(s_cb_comb, &cc, sizeof cc);
     ID3D11DeviceContext_GSSetShader(s_ctx, draw_cb(w, h, r, vp) ? s_gs_cull : NULL, NULL, 0);
     cbs[0] = s_cb_draw;
@@ -1906,7 +1950,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
         if (srv[i])
             ID3D11ShaderResourceView_Release(srv[i]);
     ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 4, smp);
-    ID3D11DeviceContext_PSSetShader(s_ctx, s_ps_comb, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(s_ctx, r->depth_replace_stage ? s_ps_comb_z : s_ps_comb, NULL, 0);
     if (z && ((r->depth_test_enable && r->depth_write) || r->stencil_enable))
         z->wseq = ++s_wseq;
     if (s) {
@@ -2425,8 +2469,9 @@ static int make_shaders(void)
     ID3DBlob *ps = compile(src, "pipeline", "ps_comb", "ps_5_0", fl);
     ID3DBlob *vq = compile(src, "pipeline", "vs_quad", "vs_5_0", fl);
     ID3DBlob *pf = compile(src, "pipeline", "ps_fill", "ps_5_0", fl);
+    ID3DBlob *pz = compile(src, "pipeline", "ps_comb_z", "ps_5_0", fl);
     ID3DBlob *pd = compile(src, "pipeline", "ps_depth", "ps_5_0", fl);
-    int ok = vs && gs && ps && vq && pf && pd;
+    int ok = vs && gs && ps && vq && pf && pd && pz;
 
     if (ok)
         ok = SUCCEEDED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(vs),
@@ -2442,6 +2487,8 @@ static int make_shaders(void)
                            ID3D10Blob_GetBufferSize(vq), NULL, &s_vs_quad))
           && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pf),
                            ID3D10Blob_GetBufferSize(pf), NULL, &s_ps_fill))
+          && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pz),
+                           ID3D10Blob_GetBufferSize(pz), NULL, &s_ps_comb_z))
           && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pd),
                            ID3D10Blob_GetBufferSize(pd), NULL, &s_ps_depth));
     if (vs) ID3D10Blob_Release(vs);
@@ -2449,6 +2496,7 @@ static int make_shaders(void)
     if (ps) ID3D10Blob_Release(ps);
     if (vq) ID3D10Blob_Release(vq);
     if (pf) ID3D10Blob_Release(pf);
+    if (pz) ID3D10Blob_Release(pz);
     if (pd) ID3D10Blob_Release(pd);
     return ok;
 }

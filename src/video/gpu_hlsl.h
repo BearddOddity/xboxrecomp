@@ -101,6 +101,14 @@ typedef struct {
 #define GPU_DEPTH_16      0x100u    /* D16, not D24S8 */
 #define GPU_DEPTH_BORDER  0x200u    /* outside a BORDER axis: the border's depth */
 
+/* GpuCombCB.cut[i][0]: Nv2aTexture.texel_kill in bits 0-2, the address modes in
+ * bits 4-7 (u) and 8-11 (v). */
+#define GPU_CUT_NO_ALPHA  0x1000u   /* the key's alpha is not compared */
+#define GPU_CUT_ADDR(u, v) (((u) & 15u) << 4 | ((v) & 15u) << 8)
+/* GpuCombCB.opt[1] for a logic op as its truth table: bit 3 is what becomes of
+ * drawn 1 over 1, bit 2 of 1 over 0, bit 1 of 0 over 1, bit 0 of 0 over 0. */
+#define GPU_LOGIC(table)  (0x10u | (table))
+
 typedef struct {
     uint32_t cw[8][4];      /* colour ICW, colour OCW, alpha ICW, alpha OCW */
     float    k0[9][4];      /* factor 0 per stage; [8]: final combiner's */
@@ -116,6 +124,12 @@ typedef struct {
                                does not), the border's depth */
     float    bump[4][4];    /* stage i's bump environment matrix, m00 m01 m10 m11 */
     float    bumpl[4][4];   /* and its luminance scale and offset, -, - */
+    /* The executor's opt-in parts; all 0 when a title uses none. */
+    uint32_t opt[4];        /* window clip (1 inside, 2 outside), logic op (GPU_LOGIC), the
+                               stage that replaces depth, - */
+    float    zlim[4];       /* the replaced depth's least and largest, -, - */
+    uint32_t cut[4][4];     /* stage i: GPU_CUT_*, the colour key, texture width, height */
+    int32_t  wclip[8][4];   /* window clip: left, top, right, bottom */
 } GpuCombCB;
 
 #endif /* XBOXRECOMP_GPU_HLSL_H */
