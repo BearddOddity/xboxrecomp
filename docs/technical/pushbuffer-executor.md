@@ -121,16 +121,19 @@ the thread that would otherwise answer.
 D3D's `CopyRects` is not a draw. It goes to the 2D engine: the two surfaces as
 `NV_CONTEXT_SURFACES_2D` on subchannel 3 and the rectangle as `NV_IMAGE_BLIT`
 on subchannel 2, where writing `SIZE` makes the copy. With `RECOMP_IMAGE_BLIT=1`
-the executor makes it in guest memory. Without the copy a title that draws a
+the executor makes it in guest memory, or a registered back end makes it
+itself (`Nv2aBackend.blit`; the Direct3D 11 one does). Without the copy a title that draws a
 glow from its finished scene paints an empty picture over the screen: the 3D
 world is black and only the HUD, drawn after, is there. The switch is off by
 default, because it changes what a title that uses the copy shows.
 
 Only `SRCCOPY` is done. Another operation or colour format, and a rectangle
 that is not guest memory, is counted as unhandled. A source that was drawn as
-a depth buffer is copied as guest memory has it, and so is one that only a
-registered back end drew, unless it is the surface its `present_sync` writes
-back: that is called before each copy, on the executor's thread. `tests/nv2a_image_blit` has the cases.
+a depth buffer is copied as guest memory has it. With a back end that has no
+`blit`, `present_sync` is called before each copy, on the executor's thread, and
+what the back end drew elsewhere is copied as guest memory has it.
+`tests/nv2a_image_blit` has the cases, and `tests/gpu_d3d11_image_blit` runs
+them on the Direct3D 11 back end too.
 
 ## Switches Read Once
 
@@ -644,6 +647,9 @@ the CPU rasteriser draws as before.
   (a part of a linear one through a coordinate scale and offset); one that
   reads it in another layout reads it back first. A surface the title's CPU
   wrote is uploaded again before it is drawn on.
+- **Copies by the 2D engine** (`be_blit`, only with `RECOMP_IMAGE_BLIT=1`) go
+  from target to target on the GPU when the source is one. Any other copy is
+  made in guest memory, after the targets over both rectangles are read back.
 - **Textures:** DXT goes up compressed (BC1-3), 32-bit formats are copied,
   the rest decoded by `nv2a_backend_decode_texture`, with every mip level the
   title stored. Cube faces the title drew as targets are copied in on the GPU.
