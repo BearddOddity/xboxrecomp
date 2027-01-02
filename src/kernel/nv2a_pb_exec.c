@@ -7893,8 +7893,8 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
  *
  * Only SRCCOPY is done; the blending operation stays unhandled. A source that
  * was drawn as a depth buffer is copied as guest memory has it, and so is one
- * that only a registered back end drew, unless it is the surface its
- * present_sync writes back. */
+ * that only a registered back end drew, unless the back end makes the copy
+ * itself (Nv2aBackend.blit) or it is the surface its present_sync writes back. */
 #define SUBCH_IMAGE_BLIT    2u
 #define SUBCH_SURFACES_2D   3u
 #define NV062_SET_COLOR_FORMAT      0x0300
@@ -7941,26 +7941,35 @@ static uint32_t blit_rect(uint32_t offset, uint32_t pitch, uint32_t at, uint32_t
 
 static int image_blit(uint32_t size)
 {
+    Nv2aBlit b;
     uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
-    uint32_t w = size & 0xFFFF, h = size >> 16, bpp = blit_bpp(s_blit.format);
-    uint32_t src_pitch = s_blit.pitch & 0xFFFF, dst_pitch = s_blit.pitch >> 16;
-    uint32_t src, dst, y;
+    uint32_t y;
 
-    if (!w || !h)
+    b.w = size & 0xFFFF;
+    b.h = size >> 16;
+    if (!b.w || !b.h)
         return 1;
-    if (!bpp || s_blit.op != NV09F_OPERATION_SRCCOPY)
+    b.bytes_per_pixel = blit_bpp(s_blit.format);
+    b.src_pitch = s_blit.pitch & 0xFFFF;
+    b.dst_pitch = s_blit.pitch >> 16;
+    if (!b.bytes_per_pixel || s_blit.op != NV09F_OPERATION_SRCCOPY)
         return 0;
-    src = blit_rect(s_blit.src, src_pitch, s_blit.in, bpp, w, h);
-    dst = blit_rect(s_blit.dst, dst_pitch, s_blit.out, bpp, w, h);
-    if (!src || !dst)
+    b.src_va = blit_rect(s_blit.src, b.src_pitch, s_blit.in, b.bytes_per_pixel, b.w, b.h);
+    b.dst_va = blit_rect(s_blit.dst, b.dst_pitch, s_blit.out, b.bytes_per_pixel, b.w, b.h);
+    if (!b.src_va || !b.dst_va)
         return 0;
-    if (s_backend_present_sync)
+    if (s_backend && s_backend->blit) {
+        if (s_backend->blit(&b))
+            return 1;
+    } else if (s_backend_present_sync) {
         s_backend_present_sync();
+    }
     /* Down the rows, or up them when the destination starts inside the source
      * and a row would be overwritten before it is read. */
-    for (y = 0; y < h; y++) {
-        uint32_t r = dst > src ? h - 1 - y : y;
-        memmove(mem + dst + (size_t)r * dst_pitch, mem + src + (size_t)r * src_pitch, (size_t)w * bpp);
+    for (y = 0; y < b.h; y++) {
+        uint32_t r = b.dst_va > b.src_va ? b.h - 1 - y : y;
+        memmove(mem + b.dst_va + (size_t)r * b.dst_pitch,
+                mem + b.src_va + (size_t)r * b.src_pitch, (size_t)b.w * b.bytes_per_pixel);
     }
     return 1;
 }
