@@ -4566,6 +4566,22 @@ static void xf_uv_step(const XfTri *T, float l0, float l1, float l2, int axis,
 
 #include "nv2a_raster_span.h"
 
+/* Can the grouped pixels (RECOMP_RASTER_SPANS) draw this triangle? They know the
+ * plain pixel stage; what the opt-in parts below add to it goes one by one. */
+static int spans_fit(const XfTri *T)
+{
+    int st;
+
+    if (T->is_line || T->wbuf || T->zstage || T->cuts || T->sb || s_wclip.on || logic_op())
+        return 0;
+    for (st = 0; st < 4; st++) {
+        uint32_t mode = rc_stage_mode(st);
+        if (mode > 5 || (mode == 2 && s_gpu.texs[st].depth && volume_textures_on()))
+            return 0;                        /* bump, dot products, a volume */
+    }
+    return 1;
+}
+
 /* Rows y0, y0+step, ... < maxy of triangle T. */
 static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
 {
@@ -4574,7 +4590,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
     int x, y, k, bilinear, aniso;
 
     tex_filter_config(&bilinear, &aniso);
-    if (span_rows(T, y0, step, cnt))          /* RECOMP_RASTER_SPANS */
+    if (spans_fit(T) && span_rows(T, y0, step, cnt))    /* RECOMP_RASTER_SPANS */
         return;
     for (y = y0; y < T->maxy; y += step) {
         for (x = T->minx; x < T->maxx; x++) {

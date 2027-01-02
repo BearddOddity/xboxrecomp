@@ -1136,7 +1136,7 @@ static uint64_t span_stage(SpanCtx *C, const XfTri *T, int st, uint64_t live)
     }
     if (x->mode == 5) {                       /* CLIPPLANE: its sign decides */
         for (j = 0; j < 4; j++) {
-            int ge = (SPAN_STATE.clip_plane_mode >> (st * 4 + j)) & 1;
+            int ge = (SPAN_STATE.rc.clip_plane_mode >> (st * 4 + j)) & 1;
             for (i = 0; i < C->n; i += 4) {
                 F4 c = f4_load(tc[j] + i), zero = f4(0.0f);
                 live &= ~((uint64_t)f4_bits(ge ? f4_le(zero, c) : f4_lt(c, zero)) << i);
