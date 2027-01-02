@@ -2096,6 +2096,74 @@ static void be_clear(const Nv2aSurface *ns, const Nv2aRenderState *rs,
         s->used = s_frame;
 }
 
+/* ---- the 2D engine's copy --------------------------------------------------------- */
+
+/* Target to target, when the source is one (the usual case: a title copies the
+ * scene it has just drawn). Anything else, such as a source the title's CPU
+ * wrote, goes through guest memory: both rectangles are brought up to date
+ * there, and what is kept of them is compared with it again. */
+static int be_blit(const Nv2aBlit *b)
+{
+    uint32_t sb = (b->h - 1) * b->src_pitch + b->w * b->bytes_per_pixel;
+    uint32_t db = (b->h - 1) * b->dst_pitch + b->w * b->bytes_per_pixel;
+    Surf *s, *d = NULL;
+    uint32_t i;
+
+    if (s_lost)
+        return 0;
+    s = surf_over(b->src_va, b->src_va + sb);
+    if (s && !s->swz && s->bpp == b->bytes_per_pixel && s->pitch == b->src_pitch
+        && b->src_va >= s->va && (b->src_va - s->va) % s->bpp == 0
+        && !spans_meet(b->src_va, sb, b->dst_va, db)) {
+        uint32_t off = b->src_va - s->va, x = off % s->pitch / s->bpp, y = off / s->pitch;
+        Nv2aSurface ns;
+
+        memset(&ns, 0, sizeof ns);
+        /* The target the destination is part of, or one of its own. */
+        d = surf_over(b->dst_va, b->dst_va + db);
+        ns.color_va = d && !d->swz && d->pitch == b->dst_pitch && d->va <= b->dst_va
+                      ? d->va : b->dst_va;
+        off = b->dst_va - ns.color_va;
+        ns.pitch = b->dst_pitch;
+        ns.bytes_per_pixel = b->bytes_per_pixel;
+        ns.clip_x = off % b->dst_pitch / b->bytes_per_pixel;
+        ns.clip_y = off / b->dst_pitch;
+        ns.width = b->w;
+        ns.height = b->h;
+        d = NULL;
+        if (x + b->w <= s->w && y + b->h <= s->h && off % b->bytes_per_pixel == 0) {
+            s->used = s_frame;              /* not the one a new target replaces */
+            surf_refresh(s);
+            d = surf_get(&ns);
+        }
+        if (d && d != s) {
+            D3D11_BOX box;
+            box.left = x;
+            box.top = y;
+            box.front = 0;
+            box.right = x + b->w;
+            box.bottom = y + b->h;
+            box.back = 1;
+            surf_begin(d, !ns.clip_x && !ns.clip_y && b->w == d->w && b->h == d->h);
+            ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 0, NULL, NULL);
+            ID3D11DeviceContext_CopySubresourceRegion(s_ctx, (ID3D11Resource *)d->tex, 0,
+                                                      ns.clip_x, ns.clip_y, 0,
+                                                      (ID3D11Resource *)s->tex, 0, &box);
+            surf_wrote(d);
+            s_stat.rt_copies++;
+            return 1;
+        }
+    }
+    surf_readback_over(b->src_va, b->src_va + sb);
+    surf_readback_over(b->dst_va, b->dst_va + db);
+    for (i = 0; i < MAX_SURF; i++)
+        if (s_surf[i].tex && spans_meet(s_surf[i].va, s_surf[i].bytes, b->dst_va, db))
+            s_surf[i].checked = s_frame - 1;
+    for (i = 0; i < TEX_SLOTS; i++)
+        s_tex[i].checked = s_frame - 1;
+    return 0;
+}
+
 /* ---- flip and present ------------------------------------------------------------ */
 
 /* Before the flip's window copy: the surface the window will show (the
@@ -2186,7 +2254,8 @@ static const Nv2aBackend s_backend = {
     be_clear, be_draw, be_flip,
     NV2A_BACKEND_WANT_PIPELINE | NV2A_BACKEND_CLIPS_HOMOGENEOUS | NV2A_BACKEND_GPU_VERTEX_PROGRAMS
         | NV2A_BACKEND_CUBE_MAPS,
-    be_draw_vp
+    be_draw_vp,
+    be_blit
 };
 
 static int make_shaders(void)
