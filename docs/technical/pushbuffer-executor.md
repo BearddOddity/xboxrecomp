@@ -283,7 +283,7 @@ renderers before (upstream pull request, date of the commit):
   on Metal and D3D11 (#184, 4e4e0b37, 6 November), and rtaranu put it on the CPU
   rasteriser (#375, 27 November).
 
-The same goes for the CPU rasteriser's opt-in parts:
+The same goes for the opt-in parts, on the CPU rasteriser and in this back end:
 
 - lines: vladislavdonchev (#196, 79fa062c, 7 October 2026), then apexJCL (#184,
   af5f4a84, 10 October), both on the GPU;
@@ -296,7 +296,8 @@ The same goes for the CPU rasteriser's opt-in parts:
 - flat shading: vladislavdonchev (#196, 79fa062c, 7 October 2026), the last vertex's
   colour;
 - colour keys handed to a back end: vladislavdonchev (#196, 79fa062c);
-- window clip: LeandroSSB (#222, f764d387, 16 October 2026). Here the far side of a
+- window clip: vladislavdonchev in D3D11 (#196, 79fa062c, 7 October 2026), then
+  LeandroSSB (#222, f764d387, 16 October). Here the far side of a
   rectangle belongs to it, as console pictures show.
 
 What a console does was read off the pictures and numbers abaire publishes with
@@ -489,6 +490,12 @@ the CPU rasteriser draws as before.
 - **Textures:** DXT goes up compressed (BC1-3), 32-bit formats are copied,
   the rest decoded by `nv2a_backend_decode_texture`, with every mip level the
   title stored. Cube faces the title drew as targets are copied in on the GPU.
+- **Volume textures** (only with `RECOMP_VOLUME_TEXTURES=1`): uploaded with
+  every mip level, each decoded by `nv2a_backend_decode_texture`, and sampled by
+  s, t and r over q with the third axis's own wrap mode. A render target read as
+  a volume is read back first. The CPU route reads level 0 only.
+  `tests/gpu_d3d11_volume` checks both routes against what each pixel has to
+  show.
 - **Shadow maps:** a pass with no colour surface (`Nv2aSurface.color_va` 0)
   draws into a depth surface as wide as its own pitch says. A stage with a
   depth texture at that address compares with the surface by the rules under
@@ -502,6 +509,14 @@ the CPU rasteriser draws as before.
   equally high, so there is a depth surface for each height, and the depths last
   written go along when the title changes from one to another. The stencil goes
   along to a higher surface only. `tests/gpu_d3d11_depth_resize` checks it.
+- **[W-buffers](#w-buffers)** (only with `RECOMP_WBUFFER=1`): D3D interpolates a
+  depth linearly over the screen and w is not linear there, so the pixel shader
+  `ps_comb_w` writes it, and a geometry shader works out the one slope the whole
+  triangle has. The graphics card cannot skip hidden pixels early in such a
+  batch. A triangle that reaches behind the eye can get another slope than on the
+  CPU route, which cuts it in two first, and `SET_ZMIN_MAX_CONTROL`'s clamping is
+  not done: w outside the limits is cut. `tests/gpu_d3d11_w_buffer` checks both
+  routes against what each pixel has to show.
 - **Matches the CPU route:** drawing cut at the clip rectangle, clears over
   the same rectangle, window z compared as it is, depth written whenever the
   depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING` is on, alpha
@@ -524,10 +539,18 @@ the CPU rasteriser draws as before.
   without a switch of their own. `tests/gpu_d3d11_state` compares them, the
   borders, polygon offset and visibility tests with the CPU rasteriser on D3D's
   software device.
-- **Not done yet:** `BRDF` stages, as on the CPU route, and what the
-  [opt-in parts](#opt-in-parts-of-the-pixel-stage) hand over in
-  `Nv2aRenderState` and `Nv2aTexture`. A vertex program that writes constants
-  sees only its own vertex's writes.
+- **The [opt-in parts](#opt-in-parts-of-the-pixel-stage)** of the pixel stage, each
+  only with its switch: the pixel shader drops pixels for the window clip, alpha
+  kill and colour keys, and `ps_comb_z` writes a replaced depth. D3D has logic ops
+  for integer targets alone, so the shader works them out from a copy of the
+  target made on the graphics card before the batch: where triangles of one batch
+  lie over each other, the later one does not see the earlier. Each such batch
+  costs a copy. All this is in versions of the pixel shader that are compiled
+  when a title first needs one, which takes some seconds: without the switches
+  the shader is the one without these parts. `tests/gpu_d3d11_pixel_opt_in` compares them with the CPU
+  rasteriser.
+- **Not done yet:** `BRDF` stages, as on the CPU route. A vertex program that
+  writes constants sees only its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
   reading back, uploading and hashing: where to look when a title runs

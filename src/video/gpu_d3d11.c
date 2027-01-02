@@ -91,7 +91,7 @@ static ID3D11Device          *s_dev;
 static ID3D11DeviceContext   *s_ctx;
 static ID3D11VertexShader    *s_vs_screen, *s_vs_quad;
 static ID3D11GeometryShader  *s_gs_cull;
-static ID3D11PixelShader     *s_ps_comb, *s_ps_fill, *s_ps_depth;
+static ID3D11PixelShader     *s_ps_comb[2][3], *s_ps_fill, *s_ps_depth;
 static ID3D11InputLayout     *s_layout_screen;
 static ID3D11Buffer          *s_cb_draw, *s_cb_comb, *s_cb_vpc;
 /* Vertex and index data, appended draw after draw (gpu_ring.h). */
@@ -259,11 +259,11 @@ static void cbuffer_set(ID3D11Buffer *b, const void *data, UINT bytes)
     }
 }
 
-static ID3DBlob *compile(const char *src, const char *name, const char *entry,
-                         const char *target, UINT flags)
+static ID3DBlob *compile_with(const char *src, const char *name, const char *entry,
+                              const char *target, UINT flags, const D3D_SHADER_MACRO *defs)
 {
     ID3DBlob *code = NULL, *err = NULL;
-    HRESULT hr = D3DCompile(src, strlen(src), name, NULL, NULL, entry, target,
+    HRESULT hr = D3DCompile(src, strlen(src), name, defs, NULL, entry, target,
                             flags, 0, &code, &err);
     if (FAILED(hr)) {
         LOG("%s (%s) did not compile: %s\n", entry, name,
@@ -278,6 +278,38 @@ static ID3DBlob *compile(const char *src, const char *name, const char *entry,
         ID3D10Blob_Release(err);
     s_stat.compiles++;
     return code;
+}
+
+static ID3DBlob *compile(const char *src, const char *name, const char *entry,
+                         const char *target, UINT flags)
+{
+    return compile_with(src, name, entry, target, flags, NULL);
+}
+
+enum { PS_Z, PS_W, PS_REPLACE };            /* where the depth is from */
+
+/* The pixel shader for a batch. All but [0][PS_Z] belong to the executor's opt-in
+ * parts and are made when a title first needs one, which takes seconds: a title
+ * that needs none starts as fast and draws with the same shader as without them. */
+static ID3D11PixelShader *ps_comb(int opt_in, int kind)
+{
+    static const char *const entry[3] = { "ps_comb", "ps_comb_w", "ps_comb_z" };
+    static const D3D_SHADER_MACRO on[] = { { "GPU_OPT_IN", "1" }, { NULL, NULL } };
+    static char tried[2][3];
+    ID3D11PixelShader **ps = &s_ps_comb[opt_in][kind];
+
+    if (!*ps && !tried[opt_in][kind]) {
+        ID3DBlob *code = compile_with(gpu_hlsl_pipeline(), "pipeline", entry[kind], "ps_5_0",
+                                      D3DCOMPILE_OPTIMIZATION_LEVEL3, opt_in ? on : NULL);
+        tried[opt_in][kind] = 1;
+        if (code) {
+            if (FAILED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(code),
+                                                      ID3D10Blob_GetBufferSize(code), NULL, ps)))
+                *ps = NULL;
+            ID3D10Blob_Release(code);
+        }
+    }
+    return *ps ? *ps : s_ps_comb[0][PS_Z];
 }
 
 /* ---- colour surfaces ------------------------------------------------------ */
@@ -915,7 +947,8 @@ static ID3D11ShaderResourceView *zeta_srv(Zeta *z, int bound)
 /* ---- textures ---------------------------------------------------------------- */
 
 typedef struct {
-    uint32_t offset, w, h, pitch, color, levels, palette, palette_len, cube, stride;
+    uint32_t offset, w, h, pitch, color, levels, palette, palette_len;
+    uint32_t kind, stride, depth;       /* TEX_*; a cube's bytes per face, a volume's slices */
     uint32_t built_levels;
     DXGI_FORMAT fmt;
     uint64_t hash;
@@ -926,6 +959,8 @@ typedef struct {
     ID3D11Texture2D *tex;
     ID3D11ShaderResourceView *srv;
 } Tex;
+
+enum { TEX_2D, TEX_CUBE, TEX_VOLUME };
 
 #define TEX_SLOTS 8192u
 static Tex *s_tex;
@@ -981,15 +1016,42 @@ static size_t tex_face_bytes(const Nv2aTexture *t, uint32_t levels)
     return (size_t)t->width * t->height * 4;
 }
 
-static size_t tex_bytes(const Nv2aTexture *t, uint32_t levels, int cube)
+/* A volume's level: where it starts after level 0 and its size. Each level is
+ * half the one before it in all three directions. 0: an unknown format. */
+static int volume_level(const Nv2aTexture *t, uint32_t level, uint32_t *off,
+                        uint32_t *lw, uint32_t *lh, uint32_t *ld)
 {
-    return cube ? (size_t)t->face_stride * 5 + tex_face_bytes(t, levels)
-                : tex_face_bytes(t, levels);
+    uint32_t i, one, w = t->width, h = t->height, d = t->depth;
+
+    *off = 0;
+    for (i = 0; i < level; i++) {
+        if (!d3d8_mip_level(t->color, w, h, 1, &one, lw, lh))
+            return 0;
+        *off += one * d;                    /* one: the bytes of a slice */
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+        d = d > 1 ? d / 2 : 1;
+    }
+    *lw = w;
+    *lh = h;
+    *ld = d;
+    return 1;
 }
 
-static uint64_t tex_hash(const Nv2aTexture *t, uint32_t levels, int cube)
+static size_t tex_bytes(const Nv2aTexture *t, uint32_t levels, int kind)
 {
-    uint64_t h = hash_bytes(guest(t->offset), tex_bytes(t, levels, cube));
+    uint32_t off, w, h, d;
+
+    if (kind == TEX_VOLUME)
+        return volume_level(t, levels, &off, &w, &h, &d) ? off
+             : (size_t)t->width * t->height * t->depth * 4;
+    return kind == TEX_CUBE ? (size_t)t->face_stride * 5 + tex_face_bytes(t, levels)
+                            : tex_face_bytes(t, levels);
+}
+
+static uint64_t tex_hash(const Nv2aTexture *t, uint32_t levels, int kind)
+{
+    uint64_t h = hash_bytes(guest(t->offset), tex_bytes(t, levels, kind));
     if (t->palette && t->palette_len)
         h ^= hash_bytes(guest(t->palette), (size_t)t->palette_len * 4) * 31;
     return h ? h : 1;
@@ -1184,6 +1246,82 @@ out:
     return ok;
 }
 
+/* A volume texture, every level decoded by the executor. e->tex holds an
+ * ID3D11Texture3D: it is only ever released or used as a resource. */
+static int tex_build_volume(Tex *e, const Nv2aTexture *t, uint32_t levels)
+{
+    D3D11_SUBRESOURCE_DATA init[16];
+    D3D11_TEXTURE3D_DESC d;
+    D3D11_SHADER_RESOURCE_VIEW_DESC vd;
+    uint32_t i, off, lw, lh, ld, *pix, *p;
+    size_t total = 0;
+    uint64_t t0 = ticks_now();
+    int ok = 0;
+
+    if (levels > 16)
+        levels = 16;
+    for (i = 0; i < levels; i++) {
+        if (!volume_level(t, i, &off, &lw, &lh, &ld))
+            return 0;
+        total += (size_t)lw * lh * ld;
+    }
+    if (!(pix = p = (uint32_t *)malloc(total * 4)))
+        return 0;
+    for (i = 0; i < levels; i++) {
+        Nv2aTexture lv = *t;
+        volume_level(t, i, &off, &lv.width, &lv.height, &lv.depth);
+        lv.offset = t->offset + off;
+        lv.levels = 1;
+        if (!nv2a_backend_decode_texture(&lv, p))
+            break;
+        init[i].pSysMem = p;
+        init[i].SysMemPitch = lv.width * 4;
+        init[i].SysMemSlicePitch = lv.width * lv.height * 4;
+        p += (size_t)lv.width * lv.height * lv.depth;
+    }
+    levels = i;
+    if (!levels)
+        goto out;
+    if (e->tex && e->built_levels == levels) {
+        for (i = 0; i < levels; i++)
+            ID3D11DeviceContext_UpdateSubresource(s_ctx, (ID3D11Resource *)e->tex, i, NULL,
+                                                  init[i].pSysMem, init[i].SysMemPitch,
+                                                  init[i].SysMemSlicePitch);
+        ok = 1;
+        goto out;
+    }
+    if (e->srv) ID3D11ShaderResourceView_Release(e->srv);
+    if (e->tex) ID3D11Texture2D_Release(e->tex);
+    e->srv = NULL;
+    e->tex = NULL;
+    memset(&d, 0, sizeof d);
+    d.Width = t->width;
+    d.Height = t->height;
+    d.Depth = t->depth;
+    d.MipLevels = levels;
+    d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    memset(&vd, 0, sizeof vd);
+    vd.Format = d.Format;
+    vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
+    vd.Texture3D.MipLevels = levels;
+    if (FAILED(ID3D11Device_CreateTexture3D(s_dev, &d, init, (ID3D11Texture3D **)&e->tex))
+        || FAILED(ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)e->tex, &vd, &e->srv))) {
+        if (e->tex) ID3D11Texture2D_Release(e->tex);
+        e->tex = NULL;
+        e->srv = NULL;
+        goto out;
+    }
+    e->built_levels = levels;
+    e->fmt = d.Format;
+    ok = 1;
+out:
+    free(pix);
+    s_stat.t_decode += ticks_now() - t0;
+    return ok;
+}
+
 /* A cube map's faces that the title drew as targets: their pixels are on
  * the GPU, newer than guest memory. */
 static void cube_faces_from_targets(Tex *e, const Nv2aTexture *t, const Surf *target)
@@ -1212,14 +1350,15 @@ static void cube_faces_from_targets(Tex *e, const Nv2aTexture *t, const Surf *ta
 
 /* The shader resource for a stage, or NULL (the stage then reads as a failed
  * fetch, as on the CPU path). *on gets the stage's flags (1 texture, 2 alpha
- * reads 1, 4 cube map), uvx where its coordinates land in what is bound. */
+ * reads 1, 4 cube map, 8 volume), uvx where its coordinates land in what is bound. */
 /* Whether cache entry e holds texture t as the stage reads it. */
-static int tex_is(const Tex *e, const Nv2aTexture *t, uint32_t levels, int cube)
+static int tex_is(const Tex *e, const Nv2aTexture *t, uint32_t levels, int kind)
 {
     return e->offset == t->offset && e->w == t->width && e->h == t->height
         && e->pitch == t->pitch && e->color == t->color && e->levels == levels
         && e->palette == t->palette && e->palette_len == t->palette_len
-        && e->cube == (uint32_t)cube && e->stride == (cube ? t->face_stride : 0u);
+        && e->kind == (uint32_t)kind && e->stride == (kind == TEX_CUBE ? t->face_stride : 0u)
+        && e->depth == (kind == TEX_VOLUME ? t->depth : 0u);
 }
 
 static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Surf *target,
@@ -1229,25 +1368,31 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
     uint64_t key;
     Tex *e;
     Surf *s;
-    int over = 0, cube = t && t->cube && mode == 3;
+    int over = 0, kind = !t ? TEX_2D : t->cube && mode == 3 ? TEX_CUBE
+                       : t->depth && mode == 2 ? TEX_VOLUME : TEX_2D;
 
     *on = 0;
     uvx[0] = uvx[1] = 1.0f;
     uvx[2] = uvx[3] = 0.0f;
     if (!t || !t->offset || !t->width || !t->height || t->width > 8192 || t->height > 8192)
         return NULL;
-    if (cube && (!t->face_stride || t->width != t->height))
+    if (kind == TEX_CUBE && (!t->face_stride || t->width != t->height))
+        return NULL;
+    if (kind == TEX_VOLUME && (t->pitch || t->width > 2048 || t->height > 2048 || t->depth > 2048))
         return NULL;
     levels = t->pitch ? 1 : (t->levels ? t->levels : 1);
     {
         uint32_t most = 1, big = t->width > t->height ? t->width : t->height;
+        if (kind == TEX_VOLUME && t->depth > big)
+            big = t->depth;
         while (big >> most)
             most++;
         if (levels > most)
             levels = most;          /* a level smaller than 1x1 cannot be made */
     }
-    if (!cube && (s = surf_over(t->offset, t->offset + (uint32_t)tex_bytes(t, levels, 0))) != NULL) {
-        if (surf_reads(s, t, uvx) && (s->bpp == 4 || !tex_depth_bits(t->color))) {
+    if (kind != TEX_CUBE
+        && (s = surf_over(t->offset, t->offset + (uint32_t)tex_bytes(t, levels, kind))) != NULL) {
+        if (kind == TEX_2D && surf_reads(s, t, uvx) && (s->bpp == 4 || !tex_depth_bits(t->color))) {
             *on = 1u | (alpha_one(t->color) ? 2u : 0u);
             surf_refresh(s);
             s->used = s_frame;
@@ -1259,7 +1404,7 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
         /* Read in another shape: from guest memory, compared again whenever
          * a target was read back since. Every target drawn over the bytes
          * puts them there, oldest first (mip levels drawn one by one). */
-        surf_readback_over(t->offset, t->offset + (uint32_t)tex_bytes(t, levels, 0));
+        surf_readback_over(t->offset, t->offset + (uint32_t)tex_bytes(t, levels, kind));
         uvx[0] = uvx[1] = 1.0f;
         uvx[2] = uvx[3] = 0.0f;
         over = 1;
@@ -1267,18 +1412,18 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
     key = (uint64_t)t->offset * 0x9E3779B97F4A7C15ull
         ^ ((uint64_t)t->color << 48) ^ ((uint64_t)t->width << 32)
         ^ ((uint64_t)t->height << 16) ^ t->pitch ^ ((uint64_t)levels << 60)
-        ^ ((uint64_t)t->palette * 0xC2B2AE3D27D4EB4Full) ^ ((uint64_t)cube << 59);
+        ^ ((uint64_t)t->palette * 0xC2B2AE3D27D4EB4Full) ^ ((uint64_t)kind << 58);
     /* Two ways per set: two textures a frame uses that land on one set both
      * stay; a third takes the one used longer ago. */
     slot = (uint32_t)(key ^ (key >> 29) ^ (key >> 47)) & (TEX_SLOTS - 2);
     e = &s_tex[slot];
-    if (!tex_is(e, t, levels, cube)) {
+    if (!tex_is(e, t, levels, kind)) {
         Tex *o = &s_tex[slot + 1];
-        if (tex_is(o, t, levels, cube) || (!o->tex && !o->bad)
+        if (tex_is(o, t, levels, kind) || (!o->tex && !o->bad)
             || ((e->tex || e->bad) && (int32_t)(e->used - o->used) > 0))
             e = o;
     }
-    if (!tex_is(e, t, levels, cube)) {
+    if (!tex_is(e, t, levels, kind)) {
         tex_free(e);
         e->offset = t->offset;
         e->w = t->width;
@@ -1288,8 +1433,9 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
         e->levels = levels;
         e->palette = t->palette;
         e->palette_len = t->palette_len;
-        e->cube = (uint32_t)cube;
-        e->stride = cube ? t->face_stride : 0u;
+        e->kind = (uint32_t)kind;
+        e->stride = kind == TEX_CUBE ? t->face_stride : 0u;
+        e->depth = kind == TEX_VOLUME ? t->depth : 0u;
     }
     e->used = s_frame;
     if (e->bad)
@@ -1298,7 +1444,7 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
         uint64_t h, t0 = ticks_now();
         e->checked = s_frame;
         e->rb_seq = s_rb_seq;
-        h = tex_hash(t, levels, cube);
+        h = tex_hash(t, levels, kind);
         s_stat.t_hash += ticks_now() - t0;
         if (h != e->hash || !e->srv) {
             if (e->srv) {
@@ -1307,7 +1453,8 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
             } else {
                 s_stat.tex_made++;
             }
-            if (!tex_build(e, t, levels, cube)) {
+            if (!(kind == TEX_VOLUME ? tex_build_volume(e, t, levels)
+                                     : tex_build(e, t, levels, kind == TEX_CUBE))) {
                 e->bad = !e->srv;
                 if (!e->srv)
                     return NULL;
@@ -1316,9 +1463,9 @@ static ID3D11ShaderResourceView *tex_srv(const Nv2aTexture *t, uint32_t mode, Su
             }
         }
     }
-    if (cube)
+    if (kind == TEX_CUBE)
         cube_faces_from_targets(e, t, target);
-    *on = 1u | (cube ? 4u : 0u);
+    *on = 1u | (kind == TEX_CUBE ? 4u : kind == TEX_VOLUME ? 8u : 0u);
     return e->srv;
 }
 
@@ -1336,7 +1483,9 @@ static ID3D11ShaderResourceView *stage_srv(const Nv2aTexture *t, uint32_t mode, 
     *on = 0;
     uvx[0] = uvx[1] = 1.0f;
     uvx[2] = uvx[3] = 0.0f;
-    if (mode == 1 || mode == 2)
+    if (mode == 2 && t->depth)
+        bits = 0;                           /* a volume texture holds no depths */
+    else if (mode == 1 || mode == 2)
         z = zeta_read(t, surf_over(t->offset, t->offset + 4));
     else if (bits)
         return NULL;                        /* only a projective stage compares */
@@ -1396,6 +1545,7 @@ static ID3D11SamplerState *sampler(const Nv2aTexture *t)
     uint32_t min = (t->filter >> 16) & 0xFF, mag = (t->filter >> 24) & 0xF;
     uint32_t au = t->addr_u == 4 && !t->border_on ? 3 : t->addr_u & 7;
     uint32_t av = t->addr_v == 4 && !t->border_on ? 3 : t->addr_v & 7;
+    uint32_t aw = !t->depth ? 1 : t->addr_w == 4 && !t->border_on ? 3 : t->addr_w & 7;
     uint32_t c0 = (t->control0 >> 30) & 1 ? t->control0 & 0x3FFFFFF0u : 0x0003FFC0u;
     uint32_t k[4], h;
     SampSlot *e;
@@ -1403,10 +1553,10 @@ static ID3D11SamplerState *sampler(const Nv2aTexture *t)
     int min_lin, mag_lin, mip_lin, mips, bias;
 
     mips = min >= 3 && min <= 6;
-    k[0] = (min & 7) | ((mag & 7) << 3) | (au << 6) | (av << 9);
+    k[0] = (min & 7) | ((mag & 7) << 3) | (au << 6) | (av << 9) | (aw << 12);
     k[1] = mips ? t->filter & 0x1FFF : 0;
     k[2] = mips ? c0 : 0x0003FFC0u | (c0 & 0x30);
-    k[3] = au == 4 || av == 4 ? t->border : 0;
+    k[3] = au == 4 || av == 4 || aw == 4 ? t->border : 0;
     h = k[0] * 31u + k[1] * 131u + k[2] * 1031u + k[3] * 7u;
     e = &s_samp[(h ^ (h >> 8) ^ (h >> 19)) & 255];
     if (e->s && !memcmp(e->k, k, sizeof k))
@@ -1428,7 +1578,7 @@ static ID3D11SamplerState *sampler(const Nv2aTexture *t)
     }
     d.AddressU = addr_mode(au);
     d.AddressV = addr_mode(av);
-    d.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    d.AddressW = addr_mode(aw);
     d.ComparisonFunc = D3D11_COMPARISON_NEVER;
     if (k[3])
         argb_to_rgba(k[3], d.BorderColor);
@@ -1486,9 +1636,9 @@ static BlendSlot s_blend[128];
 
 static ID3D11BlendState *blend_state(const Nv2aRenderState *r)
 {
-    uint32_t k[5] = { r->blend_enable ? 1u : 0u, r->blend_enable ? r->blend_src : 0,
-                      r->blend_enable ? r->blend_dst : 0, r->blend_enable ? r->blend_eq : 0,
-                      r->color_mask };
+    int on = r->blend_enable && !r->logic_op;      /* which takes blending's place */
+    uint32_t k[5] = { on ? 1u : 0u, on ? r->blend_src : 0, on ? r->blend_dst : 0,
+                      on ? r->blend_eq : 0, r->color_mask };
     uint32_t h = (k[0] * 31u + k[1] * 131u + k[2] * 1031u + k[3] * 7u + k[4] * 13u);
     BlendSlot *e = &s_blend[(h ^ (h >> 9)) & 127];
     D3D11_BLEND_DESC d;
@@ -1709,11 +1859,48 @@ static uint32_t stage_dot_bits(const Nv2aCombiner *rc, int i, const Nv2aTexture 
 {
     uint32_t mode = (rc->stage_program >> (i * 5)) & 31, from;
 
-    if (!i || (mode != 0x11 && stage_reads(mode) == mode))
+    if (!i || (mode != 0x11 && mode != 0x0A && stage_reads(mode) == mode))
         return 0;
     from = i == 1 ? 0 : (rc->other_stage_input >> (8 + i * 4)) & 15;
     return GPU_STAGE_DOT | GPU_STAGE_INPUT(from) | (t && t->pitch ? GPU_STAGE_TEXELS : 0)
          | GPU_STAGE_MAPPING((rc->dot_mapping >> (i * 4 - 4)) & 7);
+}
+
+/* What the executor hands over only under a switch of its own: window clip, logic
+ * ops, depth replacement, alpha kill and colour keys. `on` and `zt` are the
+ * stages' as bound: a stage that reads depths has no texels to cut by. */
+static void opt_fill(GpuCombCB *c, const Nv2aRenderState *r, const Nv2aTexture *const st[4],
+                     const uint32_t on[4], const uint32_t zt[4][4], uint32_t zeta16)
+{
+    /* GL_CLEAR 0x1500 to GL_SET 0x150F as GPU_LOGIC wants them. */
+    static const uint8_t logic[16] = { 0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE,
+                                       0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF };
+    int i, j;
+
+    c->opt[0] = r->window_clip;
+    c->opt[1] = r->logic_op ? GPU_LOGIC(logic[r->logic_op & 15]) : 0;
+    c->opt[2] = r->depth_replace_stage;
+    c->zlim[0] = 0.0f;
+    c->zlim[1] = zeta16 ? 65535.0f : 16777215.0f;
+    if (r->depth_max > r->depth_min) {
+        c->zlim[0] = r->depth_min;
+        c->zlim[1] = r->depth_max;
+    }
+    if (r->window_clip)
+        for (i = 0; i < 8; i++)
+            for (j = 0; j < 4; j++)
+                c->wclip[i][j] = r->window_clip_rects[i][j];
+    for (i = 0; i < 4; i++) {
+        if (!st[i] || !st[i]->texel_kill || !(on[i] & 1) || zt[i][2])
+            continue;
+        c->cut[i][0] = (st[i]->texel_kill & 7) | GPU_CUT_ADDR(st[i]->addr_u, st[i]->addr_v)
+                     | (alpha_one(st[i]->color) ? GPU_CUT_NO_ALPHA : 0);
+        if (st[i]->depth)
+            c->cut[i][0] &= ~3u;            /* a volume has no key, as on the CPU route */
+        c->cut[i][1] = st[i]->color_key;
+        c->cut[i][2] = st[i]->width;
+        c->cut[i][3] = st[i]->height;
+    }
 }
 
 static void comb_fill(GpuCombCB *c, const Nv2aCombiner *rc, const uint32_t on[4],
@@ -1770,7 +1957,9 @@ static int cull_mode(const Nv2aRenderState *r, uint32_t out[4])
     return out[0] != 0;
 }
 
-static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aVpBatch *vp)
+/* 1: the batch goes through gs_cull. */
+static int draw_cb(uint32_t w, uint32_t h, const D3D11_RECT *clip, const Nv2aRenderState *r,
+                   const Nv2aVpBatch *vp)
 {
     GpuDrawCB c;
     int i, culls;
@@ -1784,6 +1973,16 @@ static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aV
     c.zclip[2] = 1e-6f;
     c.zclip[3] = r->depth_max > r->depth_min ? 1.0f : 0.0f;
     c.fogp[3] = r->poly_offset_bias;
+    if (r->depth_replace_stage)             /* ps_comb_z: z neither counts nor clips */
+        c.scr[2] = c.zclip[3] = 0.0f;
+    else if (r->w_buffer) {
+        c.zclip[3] += 2.0f;
+        c.scr[3] = r->poly_offset_scale;
+        c.area[0] = (float)clip->left;
+        c.area[1] = (float)clip->top;
+        c.area[2] = (float)clip->right;
+        c.area[3] = (float)clip->bottom;
+    }
     if (vp) {
         c.aa[0] = vp->aa_sx;
         c.aa[1] = vp->aa_sy;
@@ -1806,7 +2005,7 @@ static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aV
     c.atest[1] = r->alpha_func;
     c.atest[2] = r->alpha_ref & 0xFF;
     cbuffer_set(s_cb_draw, &c, sizeof c);
-    return culls;
+    return culls || (r->w_buffer && !r->depth_replace_stage);
 }
 
 /* Bind the target, its depth buffer, states, stages and constants shared by
@@ -1815,7 +2014,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
                          const Nv2aTexture *const st[4], const Nv2aCombiner *rc,
                          const Nv2aVpBatch *vp)
 {
-    ID3D11ShaderResourceView *srv[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView *srv[12] = { NULL };
     ID3D11SamplerState *smp[4] = { NULL, NULL, NULL, NULL };
     ID3D11Buffer *cbs[3];
     Zeta *z = NULL;
@@ -1824,7 +2023,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     GpuCombCB cc;
     float bf[4], uvx[4][4];
     uint32_t on[4], zt[4][4], w, h;
-    int i;
+    int i, opt_in;
     Surf *s = NULL;
 
     if (ns->color_va) {
@@ -1846,7 +2045,8 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     /* Held while the other stages are looked up: one of them could push an
      * earlier stage's texture out of the cache. */
     for (i = 0; i < 4; i++) {
-        uint32_t mode = stage_reads((rc->stage_program >> (i * 5)) & 31);
+        uint32_t as = (rc->stage_program >> (i * 5)) & 31;
+        uint32_t mode = as == 0x0D && st[i] && st[i]->depth ? 2 : stage_reads(as);
         ID3D11ShaderResourceView *v = st[i] ? stage_srv(st[i], mode, s, z, &on[i], uvx[i], zt[i])
                                             : NULL;
         if (!st[i]) {
@@ -1859,7 +2059,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
             on[i] = 0;
         if (v) {
             ID3D11ShaderResourceView_AddRef(v);
-            srv[(on[i] & 4) ? 4 + i : i] = v;
+            srv[(on[i] & 4) ? 4 + i : (on[i] & 8) ? 8 + i : i] = v;
             smp[i] = sampler(st[i]);
         }
     }
@@ -1877,7 +2077,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     sc.right = (LONG)(ns->clip_x + ns->width < w ? ns->clip_x + ns->width : w);
     sc.bottom = (LONG)(ns->clip_y + ns->height < h ? ns->clip_y + ns->height : h);
     ID3D11DeviceContext_RSSetScissorRects(s_ctx, 1, &sc);
-    ID3D11DeviceContext_RSSetState(s_ctx, raster_state(r->poly_offset_scale));
+    ID3D11DeviceContext_RSSetState(s_ctx, raster_state(r->w_buffer ? 0.0f : r->poly_offset_scale));
     argb_to_rgba(r->blend_color, bf);
     if (r->blend_enable && (r->blend_src == 0x8003 || r->blend_src == 0x8004
                             || r->blend_dst == 0x8003 || r->blend_dst == 0x8004))
@@ -1893,20 +2093,29 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
         memcpy(cc.bumpl[i], &rc->bump[i][4], 2 * sizeof(float));
     }
     memcpy(cc.zt, zt, sizeof cc.zt);
+    opt_fill(&cc, r, st, on, (const uint32_t (*)[4])zt, zeta_bits(ns) == 16);
+    if (r->logic_op && s) {
+        ID3D11ShaderResourceView *before = surf_copy_srv(s);
+        ID3D11DeviceContext_PSSetShaderResources(s_ctx, 12, 1, &before);
+    }
     cbuffer_set(s_cb_comb, &cc, sizeof cc);
-    ID3D11DeviceContext_GSSetShader(s_ctx, draw_cb(w, h, r, vp) ? s_gs_cull : NULL, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(s_ctx, draw_cb(w, h, &sc, r, vp) ? s_gs_cull : NULL, NULL, 0);
     cbs[0] = s_cb_draw;
     cbs[1] = s_cb_comb;
     cbs[2] = s_cb_vpc;
     ID3D11DeviceContext_VSSetConstantBuffers(s_ctx, 0, 3, cbs);
     ID3D11DeviceContext_GSSetConstantBuffers(s_ctx, 0, 1, cbs);
     ID3D11DeviceContext_PSSetConstantBuffers(s_ctx, 0, 2, cbs);
-    ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 8, srv);
-    for (i = 0; i < 8; i++)
+    ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 12, srv);
+    for (i = 0; i < 12; i++)
         if (srv[i])
             ID3D11ShaderResourceView_Release(srv[i]);
     ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 4, smp);
-    ID3D11DeviceContext_PSSetShader(s_ctx, s_ps_comb, NULL, 0);
+    opt_in = cc.opt[0] || cc.opt[1];
+    for (i = 0; i < 4; i++)
+        opt_in |= cc.cut[i][0] || (on[i] & 8);
+    ID3D11DeviceContext_PSSetShader(s_ctx, ps_comb(opt_in, r->depth_replace_stage ? PS_REPLACE
+                                                   : z && r->w_buffer ? PS_W : PS_Z), NULL, 0);
     if (z && ((r->depth_test_enable && r->depth_write) || r->stencil_enable))
         z->wseq = ++s_wseq;
     if (s) {
@@ -2402,7 +2611,7 @@ static void be_flip(void)
 static const Nv2aBackend s_backend = {
     be_clear, be_draw, be_flip,
     NV2A_BACKEND_WANT_PIPELINE | NV2A_BACKEND_CLIPS_HOMOGENEOUS | NV2A_BACKEND_GPU_VERTEX_PROGRAMS
-        | NV2A_BACKEND_CUBE_MAPS,
+        | NV2A_BACKEND_CUBE_MAPS | NV2A_BACKEND_VOLUME_TEXTURES,
     be_draw_vp
 };
 
@@ -2422,11 +2631,10 @@ static int make_shaders(void)
     UINT fl = D3DCOMPILE_OPTIMIZATION_LEVEL3;
     ID3DBlob *vs = compile(src, "pipeline", "vs_screen", "vs_5_0", fl);
     ID3DBlob *gs = compile(src, "pipeline", "gs_cull", "gs_5_0", fl);
-    ID3DBlob *ps = compile(src, "pipeline", "ps_comb", "ps_5_0", fl);
     ID3DBlob *vq = compile(src, "pipeline", "vs_quad", "vs_5_0", fl);
     ID3DBlob *pf = compile(src, "pipeline", "ps_fill", "ps_5_0", fl);
     ID3DBlob *pd = compile(src, "pipeline", "ps_depth", "ps_5_0", fl);
-    int ok = vs && gs && ps && vq && pf && pd;
+    int ok = vs && gs && vq && pf && pd && ps_comb(0, PS_Z) != NULL;
 
     if (ok)
         ok = SUCCEEDED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(vs),
@@ -2436,8 +2644,6 @@ static int make_shaders(void)
                            &s_layout_screen))
           && SUCCEEDED(ID3D11Device_CreateGeometryShader(s_dev, ID3D10Blob_GetBufferPointer(gs),
                            ID3D10Blob_GetBufferSize(gs), NULL, &s_gs_cull))
-          && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(ps),
-                           ID3D10Blob_GetBufferSize(ps), NULL, &s_ps_comb))
           && SUCCEEDED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(vq),
                            ID3D10Blob_GetBufferSize(vq), NULL, &s_vs_quad))
           && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pf),
@@ -2446,7 +2652,6 @@ static int make_shaders(void)
                            ID3D10Blob_GetBufferSize(pd), NULL, &s_ps_depth));
     if (vs) ID3D10Blob_Release(vs);
     if (gs) ID3D10Blob_Release(gs);
-    if (ps) ID3D10Blob_Release(ps);
     if (vq) ID3D10Blob_Release(vq);
     if (pf) ID3D10Blob_Release(pf);
     if (pd) ID3D10Blob_Release(pd);
