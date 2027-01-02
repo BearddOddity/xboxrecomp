@@ -173,12 +173,31 @@ int main(int argc, char **argv)
         rect(0, 0, W, H, 5000, 0xFFFFFFFFu);
         memcpy(&v, s_mem + SURF + 4 * (4 * W), 4);
         CHECK(v == 0xFF112233u, "a dropped pixel left its depth: %08X", v);
+
+        /* Nor in a pass that writes depth alone, as a shadow map's does. */
+        texture(0, 0x12, 4, KEY);
+        m(0x1D90, BACK); m(0x1D94, 0xF3); m(0x0358, 0);
+        rect(0, 0, W, H, 1000, 0xFFFFFFFFu);
+        m(0x0358, 0x01010101u);
+        texture(0, 0x12, 0, KEY);
+        rect(0, 0, W, H, 5000, 0xFFFFFFFFu);
+        memcpy(&v, s_mem + SURF + 4 * (4 * W), 4);
+        CHECK(v == BACK, "depth alone, a pixel that stays: %08X", v);
+        memcpy(&v, s_mem + SURF + 4 * (4 * W + 4), 4);
+        CHECK(v == 0xFF445566u, "depth alone, a dropped pixel: %08X", v);
         m(0x030C, 0); m(0x035C, 0);
 
         /* Stage 1 reads the same texture, no combiner uses it, and it drops. */
         m(0x1E70, 1 | 1 << 5);
         texture(1, 0x12, 3, 0xFF778899u);
         check("unused stage", 0xFF112233u, 0xFF112233u, 0xFF445566u, BACK);
+        /* A dot-product stage's texture too: DPNDNT_AR reads it at stage 0's alpha
+         * and red, 0 to 1 and in texels here. Alpha 1 finds the second texel, whose
+         * alpha is 0 since the texture starts one further on. */
+        m(0x1E70, 1 | 0x0F << 5);
+        texture(1, 0x12, 4, 0);
+        m(0x1B40, TEX + 4);
+        check("dependent stage", 0xFF112233u, BACK, 0xFF445566u, BACK);
         m(0x1E70, 1);                              /* and off it does not */
         check("stage off", 0xFF112233u, 0xFF112233u, 0xFF445566u, 0xFF778899u);
     }
