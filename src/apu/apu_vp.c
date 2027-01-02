@@ -216,15 +216,17 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
  * HRIR coefficient setter
  * ============================================================ */
 
-/* A tap is a sign-magnitude byte: bit 7 the sign, bits 0-6 the magnitude in
- * 1/128. Read as two's complement every negative tap turned into
- * -(128 - magnitude), so the smallest ones became the largest and a title's
- * impulse responses never decayed. */
+/* A tap is a small floating-point number: bit 7 the sign, bits 6-4 an
+ * exponent, bits 3-0 a fraction. recomplicated measured it on a console for
+ * all 256 bytes. Read as two's complement the smallest negative taps became
+ * the largest and a title's impulse responses never decayed. */
 static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
                                uint8_t value)
 {
     int entry = d->vp.hrtf.current_entry;
-    float magnitude = (value & 0x7F) / 128.0f;
+    int exponent = (value >> 4) & 7, fraction = value & 15;
+    float magnitude = (float)(exponent ? (16 + fraction) << (exponent - 1)
+                                       : fraction) / 2048.0f;
     d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] =
         (value & 0x80) ? -magnitude : magnitude;
 }

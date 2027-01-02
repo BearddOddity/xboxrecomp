@@ -14,8 +14,9 @@
  *     format and copied the left result into every bin.
  *   - voice_fields_*: voice_set_mask was a plain read-modify-write, so the
  *     frame thread's envelope write could put back a VOICE_OFF's active bit.
- *   - hrir_*: the HRTF taps were read as two's complement; they are
- *     sign-magnitude, so every small negative tap became a large one.
+ *   - hrir_*: the HRTF taps were read as two's complement; they are a sign,
+ *     an exponent and a fraction, so every small negative tap became a large
+ *     one.
  *   - idle_traps_*: each frame trapped on the first idle voice in the list,
  *     so one the title left listed hid every idle voice behind it.
  *   - ssl_*: a stream voice stayed on an empty segment list for good and
@@ -271,12 +272,14 @@ static void mono_hrtf_keeps_binaural_channels(void)
 
 /* A title loads HRTF entry 5: two taps per ear in each SET_HRIR word, the
  * last tap and the delay in SET_HRIR_X. */
-static void hrir_taps_are_sign_magnitude(void)
+static void hrir_taps_are_small_floats(void)
 {
     static MCPXAPUState d;
-    static const struct { uint8_t raw; int magnitude; } tap[] = {
-        { 0x01, 1 }, { 0x7F, 127 }, { 0x81, -1 }, { 0xC0, -64 },
-        { 0xFF, -127 }, { 0x80, 0 }, { 0x00, 0 },
+    static const struct { uint8_t raw; int value; } tap[] = {  /* in 1/2048 */
+        { 0x00, 0 }, { 0x01, 1 }, { 0x0F, 15 }, { 0x10, 16 }, { 0x2D, 58 },
+        { 0x40, 128 }, { 0x7F, 1984 },
+        { 0x80, 0 }, { 0x81, -1 }, { 0x8F, -15 }, { 0x90, -16 }, { 0xAD, -58 },
+        { 0xC0, -128 }, { 0xFF, -1984 },
     };
 
     memset(s_ram, 0, RAM_SIZE);
@@ -284,7 +287,7 @@ static void hrir_taps_are_sign_magnitude(void)
     d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
     mcpx_apu_vp_write(&d, NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY, 5, 4);
     for (unsigned i = 0; i < sizeof(tap) / sizeof(tap[0]); i++) {
-        const float expect = tap[i].magnitude / 128.0f;
+        const float expect = tap[i].value / 2048.0f;
         const float (*h)[HRTF_NUM_TAPS] = d.vp.hrtf.entries[5].hrir;
 
         mcpx_apu_vp_write(&d, NV1BA0_PIO_SET_HRIR + 4, tap[i].raw * 0x01010101u, 4);
@@ -544,7 +547,7 @@ int main(void)
     adpcm_whole_field_fits();
     gain_ramps_across_a_frame();
     mono_hrtf_keeps_binaural_channels();
-    hrir_taps_are_sign_magnitude();
+    hrir_taps_are_small_floats();
     voice_fields_survive_concurrent_writes();
     idle_traps_take_turns();
     ssl_empty_list_passes_on();
@@ -559,7 +562,7 @@ int main(void)
     puts("PASS: every ADPCM block count the descriptor can name decodes, "
          "VOICE_LOCK waits only for its own voice, and volume "
          "changes ramp across a frame; mono HRTF keeps both output channels; "
-         "HRTF taps are read as sign-magnitude; "
+         "HRTF taps are read as small floats; "
          "voice fields survive concurrent writes; "
          "idle-voice traps take turns; "
          "a stream voice passes through an empty segment list; "
