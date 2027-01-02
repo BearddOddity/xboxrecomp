@@ -545,7 +545,9 @@ the CPU rasteriser draws as before.
   for integer targets alone, so the shader works them out from a copy of the
   target made on the graphics card before the batch: where triangles of one batch
   lie over each other, the later one does not see the earlier. Each such batch
-  costs a copy. `tests/gpu_d3d11_pixel_opt_in` compares them with the CPU
+  costs a copy. All this is in versions of the pixel shader that are compiled
+  when a title first needs one, which takes some seconds: without the switches
+  the shader is the one without these parts. `tests/gpu_d3d11_pixel_opt_in` compares them with the CPU
   rasteriser.
 - **Not done yet:** `BRDF` stages, as on the CPU route. A vertex program that
   writes constants sees only its own vertex's writes.

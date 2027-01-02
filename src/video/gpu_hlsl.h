@@ -66,7 +66,10 @@ void gpu_vp_eval(const GpuVpIns *ins, uint32_t n, const float in[16][4],
  * NULL if out of memory. */
 char *gpu_hlsl_vp(const GpuVpIns *ins, uint32_t n, uint32_t attr_mask);
 
-/* The shared shaders (static text). */
+/* The shared shaders (static text). The pixel shaders ps_comb, ps_comb_w (the depth
+ * is w) and ps_comb_z (the depth is a DOT_ZW stage's) come in two versions: with
+ * GPU_OPT_IN defined they also read volume textures (t8-t11) and GpuCombCB.opt.xy
+ * and .cut, with a copy of the target in t12. Without it they ignore those. */
 const char *gpu_hlsl_pipeline(void);
 
 /* Bits of GpuCombCB.texon for the dot-product, dependent and bump stages: the stage is

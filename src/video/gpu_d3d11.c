@@ -91,7 +91,7 @@ static ID3D11Device          *s_dev;
 static ID3D11DeviceContext   *s_ctx;
 static ID3D11VertexShader    *s_vs_screen, *s_vs_quad;
 static ID3D11GeometryShader  *s_gs_cull;
-static ID3D11PixelShader     *s_ps_comb, *s_ps_comb_w, *s_ps_comb_z, *s_ps_fill, *s_ps_depth;
+static ID3D11PixelShader     *s_ps_comb[2][3], *s_ps_fill, *s_ps_depth;
 static ID3D11InputLayout     *s_layout_screen;
 static ID3D11Buffer          *s_cb_draw, *s_cb_comb, *s_cb_vpc;
 /* Vertex and index data, appended draw after draw (gpu_ring.h). */
@@ -259,11 +259,11 @@ static void cbuffer_set(ID3D11Buffer *b, const void *data, UINT bytes)
     }
 }
 
-static ID3DBlob *compile(const char *src, const char *name, const char *entry,
-                         const char *target, UINT flags)
+static ID3DBlob *compile_with(const char *src, const char *name, const char *entry,
+                              const char *target, UINT flags, const D3D_SHADER_MACRO *defs)
 {
     ID3DBlob *code = NULL, *err = NULL;
-    HRESULT hr = D3DCompile(src, strlen(src), name, NULL, NULL, entry, target,
+    HRESULT hr = D3DCompile(src, strlen(src), name, defs, NULL, entry, target,
                             flags, 0, &code, &err);
     if (FAILED(hr)) {
         LOG("%s (%s) did not compile: %s\n", entry, name,
@@ -278,6 +278,38 @@ static ID3DBlob *compile(const char *src, const char *name, const char *entry,
         ID3D10Blob_Release(err);
     s_stat.compiles++;
     return code;
+}
+
+static ID3DBlob *compile(const char *src, const char *name, const char *entry,
+                         const char *target, UINT flags)
+{
+    return compile_with(src, name, entry, target, flags, NULL);
+}
+
+enum { PS_Z, PS_W, PS_REPLACE };            /* where the depth is from */
+
+/* The pixel shader for a batch. All but [0][PS_Z] belong to the executor's opt-in
+ * parts and are made when a title first needs one, which takes seconds: a title
+ * that needs none starts as fast and draws with the same shader as without them. */
+static ID3D11PixelShader *ps_comb(int opt_in, int kind)
+{
+    static const char *const entry[3] = { "ps_comb", "ps_comb_w", "ps_comb_z" };
+    static const D3D_SHADER_MACRO on[] = { { "GPU_OPT_IN", "1" }, { NULL, NULL } };
+    static char tried[2][3];
+    ID3D11PixelShader **ps = &s_ps_comb[opt_in][kind];
+
+    if (!*ps && !tried[opt_in][kind]) {
+        ID3DBlob *code = compile_with(gpu_hlsl_pipeline(), "pipeline", entry[kind], "ps_5_0",
+                                      D3DCOMPILE_OPTIMIZATION_LEVEL3, opt_in ? on : NULL);
+        tried[opt_in][kind] = 1;
+        if (code) {
+            if (FAILED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(code),
+                                                      ID3D10Blob_GetBufferSize(code), NULL, ps)))
+                *ps = NULL;
+            ID3D10Blob_Release(code);
+        }
+    }
+    return *ps ? *ps : s_ps_comb[0][PS_Z];
 }
 
 /* ---- colour surfaces ------------------------------------------------------ */
@@ -1991,7 +2023,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     GpuCombCB cc;
     float bf[4], uvx[4][4];
     uint32_t on[4], zt[4][4], w, h;
-    int i;
+    int i, opt_in;
     Surf *s = NULL;
 
     if (ns->color_va) {
@@ -2079,8 +2111,11 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
         if (srv[i])
             ID3D11ShaderResourceView_Release(srv[i]);
     ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 4, smp);
-    ID3D11DeviceContext_PSSetShader(s_ctx, r->depth_replace_stage ? s_ps_comb_z
-                                         : z && r->w_buffer ? s_ps_comb_w : s_ps_comb, NULL, 0);
+    opt_in = cc.opt[0] || cc.opt[1];
+    for (i = 0; i < 4; i++)
+        opt_in |= cc.cut[i][0] || (on[i] & 8);
+    ID3D11DeviceContext_PSSetShader(s_ctx, ps_comb(opt_in, r->depth_replace_stage ? PS_REPLACE
+                                                   : z && r->w_buffer ? PS_W : PS_Z), NULL, 0);
     if (z && ((r->depth_test_enable && r->depth_write) || r->stencil_enable))
         z->wseq = ++s_wseq;
     if (s) {
@@ -2596,13 +2631,10 @@ static int make_shaders(void)
     UINT fl = D3DCOMPILE_OPTIMIZATION_LEVEL3;
     ID3DBlob *vs = compile(src, "pipeline", "vs_screen", "vs_5_0", fl);
     ID3DBlob *gs = compile(src, "pipeline", "gs_cull", "gs_5_0", fl);
-    ID3DBlob *ps = compile(src, "pipeline", "ps_comb", "ps_5_0", fl);
     ID3DBlob *vq = compile(src, "pipeline", "vs_quad", "vs_5_0", fl);
     ID3DBlob *pf = compile(src, "pipeline", "ps_fill", "ps_5_0", fl);
-    ID3DBlob *pw = compile(src, "pipeline", "ps_comb_w", "ps_5_0", fl);
-    ID3DBlob *pz = compile(src, "pipeline", "ps_comb_z", "ps_5_0", fl);
     ID3DBlob *pd = compile(src, "pipeline", "ps_depth", "ps_5_0", fl);
-    int ok = vs && gs && ps && vq && pf && pd && pw && pz;
+    int ok = vs && gs && vq && pf && pd && ps_comb(0, PS_Z) != NULL;
 
     if (ok)
         ok = SUCCEEDED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(vs),
@@ -2612,25 +2644,16 @@ static int make_shaders(void)
                            &s_layout_screen))
           && SUCCEEDED(ID3D11Device_CreateGeometryShader(s_dev, ID3D10Blob_GetBufferPointer(gs),
                            ID3D10Blob_GetBufferSize(gs), NULL, &s_gs_cull))
-          && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(ps),
-                           ID3D10Blob_GetBufferSize(ps), NULL, &s_ps_comb))
           && SUCCEEDED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(vq),
                            ID3D10Blob_GetBufferSize(vq), NULL, &s_vs_quad))
           && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pf),
                            ID3D10Blob_GetBufferSize(pf), NULL, &s_ps_fill))
-          && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pw),
-                           ID3D10Blob_GetBufferSize(pw), NULL, &s_ps_comb_w))
-          && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pz),
-                           ID3D10Blob_GetBufferSize(pz), NULL, &s_ps_comb_z))
           && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pd),
                            ID3D10Blob_GetBufferSize(pd), NULL, &s_ps_depth));
     if (vs) ID3D10Blob_Release(vs);
     if (gs) ID3D10Blob_Release(gs);
-    if (ps) ID3D10Blob_Release(ps);
     if (vq) ID3D10Blob_Release(vq);
     if (pf) ID3D10Blob_Release(pf);
-    if (pw) ID3D10Blob_Release(pw);
-    if (pz) ID3D10Blob_Release(pz);
     if (pd) ID3D10Blob_Release(pd);
     return ok;
 }

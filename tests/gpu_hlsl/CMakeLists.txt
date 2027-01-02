@@ -40,5 +40,11 @@ if(GLSLANG_VALIDATOR)
                  COMMAND ${GLSLANG_VALIDATOR} -D -V -S ${stage} -e ${entry}
                          -o ${HLSL_OUT}/${file}-${entry}.spv ${HLSL_OUT}/${file}.hlsl)
         set_tests_properties(gpu-hlsl-${file}-${entry} PROPERTIES FIXTURES_REQUIRED gpu_hlsl_text)
+        if(entry MATCHES "^ps_comb")
+            add_test(NAME gpu-hlsl-${file}-${entry}-opt-in
+                     COMMAND ${GLSLANG_VALIDATOR} -D -DGPU_OPT_IN=1 -V -S ${stage} -e ${entry}
+                             -o ${HLSL_OUT}/${file}-${entry}-opt-in.spv ${HLSL_OUT}/${file}.hlsl)
+            set_tests_properties(gpu-hlsl-${file}-${entry}-opt-in PROPERTIES FIXTURES_REQUIRED gpu_hlsl_text)
+        endif()
     endforeach()
 endif()
