@@ -294,6 +294,8 @@ programs itself. Lines, and triangles drawn as
 points by `SET_FRONT_POLYGON_MODE`, are not done. `tests/nv2a_points` has the
 measured sizes.
 
+`RECOMP_POINTS=0` leaves points out.
+
 ## Bump Environment Maps
 
 Stage programs `BUMPENVMAP` (6) and `BUMPENVMAP_LUMINANCE` (7) read an

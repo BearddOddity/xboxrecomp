@@ -1383,6 +1383,19 @@ static int batch_has_lines(void);
 static uint32_t logic_op(void);
 static int depth_replacing_stage(void);
 
+/* RECOMP_POINTS=0 leaves points out. On by default here, as they were before
+ * the switch. */
+static int draws_points(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_POINTS");
+        on = !(e && e[0] == '0');
+    }
+    return on;
+}
+
 static void current_render_state(Nv2aRenderState *r)
 {
     r->blend_enable      = s_gpu.blend_enable;
@@ -1397,7 +1410,7 @@ static void current_render_state(Nv2aRenderState *r)
     r->depth_func        = s_gpu.depth_func;
     r->depth_write       = s_gpu.depth_mask;
     r->color_mask        = s_gpu.color_mask;
-    r->cull_enable       = s_gpu.prim != 1           /* a point has no back */
+    r->cull_enable       = s_gpu.prim != 1 || !draws_points()   /* a point has no back */
                          ? s_reg[0x0308 / 4] : 0;    /* SET_CULL_FACE_ENABLE */
     r->cull_face         = s_reg[0x039C / 4];        /* SET_CULL_FACE */
     r->front_face        = s_reg[0x03A0 / 4];        /* SET_FRONT_FACE */
@@ -4108,7 +4121,6 @@ typedef struct {
     float wmin, wmax;                /* SET_CLIP_MIN/MAX */
     float *zb;
     int minx, maxx, miny, maxy, use_rc, textured;
-    int cuts;                        /* a texel may drop the pixel: see texel_cut */
     float zoff;                      /* polygon offset; stays in [0, zmax] */
     Nv2aLine line;                   /* is_line: the line this stands for */
     int is_line;
@@ -4432,7 +4444,6 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                     continue;
                 }
                 argb = 0;
-                shade |= T->cuts;
                 if (shade) {
                     /* Colours and fog as the texture coordinates: across the
                      * triangle in the eye's space, weighted by 1 / w. Linear on
@@ -5734,7 +5745,7 @@ static void raster_batch_program(void)
 
     switch (s_gpu.prim) {
     case NV_PRIM_POINTS:
-        for (i = 0; i < n; i++)
+        for (i = 0; i < n && draws_points(); i++)
             raster_xf_point(s_gpu.idx[i], &s_xf[i]);
         break;
     case NV_PRIM_TRIANGLES:
@@ -6253,7 +6264,7 @@ static void raster_batch(void)
     }
     int textured = 0;
 
-    if (s_gpu.idx_count < (s_gpu.prim == NV_PRIM_POINTS ? 1u : 3u))
+    if (s_gpu.idx_count < (s_gpu.prim == NV_PRIM_POINTS && draws_points() ? 1u : 3u))
         return;
     if (gpu_vp_wanted() && backend_batch_gpu_vp())
         return;

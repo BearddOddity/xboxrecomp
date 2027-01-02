@@ -156,6 +156,7 @@ Much time waiting, with frames short of the title's rate, means the title's own 
 | `RECOMP_VSH_DECODED=0` | on | `0` runs vertex programs through the field-by-field interpreter instead of the decoded form. | `nv2a_vsh_interp.c` |
 | `RECOMP_VSH_CHECK=1` | off | Runs both vertex-program paths on every vertex and reports output that differs. `RECOMP_VSH_DUMP` also forces the field path. | `nv2a_vsh_interp.c` |
 | `RECOMP_FRAME_TRACE` | off | Traces one frame in detail. | `nv2a_pb_exec.c` |
+| `RECOMP_POINTS=0` | on | Leaves out points and point sprites. On, the executor draws them, as before the switch. | `nv2a_pb_exec.c` |
 | `RECOMP_FRAME_TRACE_METHODS` | off | With the above: every method of the traced frame, less the bulk uploads. | `nv2a_pb_exec.c` |
 | `RECOMP_VOLUME_TEXTURES=1` | off | Samples textures of three dimensions by all three coordinates. Off, such a texture is read as if it had two. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_STATE` | off | Texture state per report. | `nv2a_pb_exec.c` |
