@@ -475,6 +475,10 @@ the CPU rasteriser draws as before.
   the target or from guest memory. `tests/gpu_d3d11_shadow_map` draws 63
   pictures with the CPU rasteriser and with this back end on D3D's software
   device, and they have to match.
+- **One depth buffer, surfaces of different heights:** D3D wants the two
+  equally high, so there is a depth surface for each height, and the depths last
+  written go along when the title changes from one to another. The stencil goes
+  along to a higher surface only. `tests/gpu_d3d11_depth_resize` checks it.
 - **Matches the CPU route:** drawing cut at the clip rectangle, clears over
   the same rectangle, window z compared as it is, depth written whenever the
   depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING` is on, alpha
