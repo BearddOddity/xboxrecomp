@@ -24,7 +24,8 @@
  *     samples the target itself (a part of a linear target through a
  *     coordinate scale and offset); a texture that reads one in another
  *     layout reads it back first.
- *   - Depth surfaces are D24S8 by zeta address and size. Window z is stored
+ *   - Depth surfaces are D24S8 by zeta address and size; the depths go along
+ *     when a title uses one with a lower or higher surface. Window z is stored
  *     as z / (2^24 - 1) for Z24S8 and Z16 alike, which keeps the order and
  *     the steps of both. Clears fill the rectangle the CPU rasteriser fills.
  *     A pass with no colour surface draws depth alone (a shadow map), and a
@@ -90,7 +91,7 @@ static ID3D11Device          *s_dev;
 static ID3D11DeviceContext   *s_ctx;
 static ID3D11VertexShader    *s_vs_screen, *s_vs_quad;
 static ID3D11GeometryShader  *s_gs_cull;
-static ID3D11PixelShader     *s_ps_comb, *s_ps_comb_w, *s_ps_fill;
+static ID3D11PixelShader     *s_ps_comb, *s_ps_comb_w, *s_ps_fill, *s_ps_depth;
 static ID3D11InputLayout     *s_layout_screen;
 static ID3D11Buffer          *s_cb_draw, *s_cb_comb, *s_cb_vpc;
 /* Vertex and index data, appended draw after draw (gpu_ring.h). */
@@ -752,6 +753,35 @@ static uint32_t zeta_bits(const Nv2aSurface *ns)
     return ((ns->format >> 4) & 0xF) == 1 ? 16u : 24u;
 }
 
+static void quad_depth(Zeta *z, const Zeta *from, uint32_t rows);
+
+/* D3D wants a depth buffer as high as the colour surface it is used with, so
+ * one address has a surface here for each height. They are the same memory to
+ * the title: the depths last written go along to the one about to be used.
+ *
+ * ponytail: to a lower surface the stencil does not go along. D3D copies a depth
+ * buffer whole or not at all, and a shader cannot write stencil before 11.3. */
+static void zeta_follow(Zeta *z)
+{
+    Zeta *last = z;
+    int i;
+
+    for (i = 0; i < MAX_ZETA; i++) {
+        Zeta *o = &s_zeta[i];
+        if (o->tex && o->va == z->va && o->w == z->w && o->bits == z->bits
+            && o->wseq > last->wseq)
+            last = o;
+    }
+    if (last == z)
+        return;
+    if (last->h <= z->h)
+        ID3D11DeviceContext_CopySubresourceRegion(s_ctx, (ID3D11Resource *)z->tex, 0, 0, 0, 0,
+                                                  (ID3D11Resource *)last->tex, 0, NULL);
+    else
+        quad_depth(z, last, z->h);
+    z->wseq = last->wseq;
+}
+
 static Zeta *zeta_get(uint32_t va, uint32_t w, uint32_t h, uint32_t bits)
 {
     Zeta *z, *victim = NULL;
@@ -764,6 +794,7 @@ static Zeta *zeta_get(uint32_t va, uint32_t w, uint32_t h, uint32_t bits)
         if (z->tex && z->va == va && z->w == w && z->h == h) {
             z->used = s_frame;
             z->bits = bits;
+            zeta_follow(z);
             return z;
         }
     }
@@ -799,6 +830,7 @@ static Zeta *zeta_get(uint32_t va, uint32_t w, uint32_t h, uint32_t bits)
     z->h = h;
     z->bits = bits;
     z->used = s_frame;
+    zeta_follow(z);
     return z;
 }
 
@@ -2195,6 +2227,38 @@ static void quad_clear(Surf *s, Zeta *z, uint32_t x0, uint32_t y0, uint32_t x1, 
     ID3D11BlendState_Release(bs);
 }
 
+/* The top `rows` rows of z from those of `from`, which is as wide. */
+static void quad_depth(Zeta *z, const Zeta *from, uint32_t rows)
+{
+    ID3D11ShaderResourceView *none = NULL;
+    D3D11_VIEWPORT vp;
+    D3D11_RECT sc;
+
+    occ_count(0);                           /* not the title's pixels */
+    /* `from` may still be bound for drawing: bind z first, then read it. */
+    ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 0, NULL, z->dsv);
+    memset(&vp, 0, sizeof vp);
+    vp.Width = (float)z->w;
+    vp.Height = (float)rows;
+    vp.MaxDepth = 1;
+    ID3D11DeviceContext_RSSetViewports(s_ctx, 1, &vp);
+    sc.left = sc.top = 0;
+    sc.right = (LONG)z->w;
+    sc.bottom = (LONG)rows;
+    ID3D11DeviceContext_RSSetScissorRects(s_ctx, 1, &sc);
+    ID3D11DeviceContext_RSSetState(s_ctx, s_raster);
+    ID3D11DeviceContext_OMSetDepthStencilState(s_ctx, depth_clear_state(1), 0);
+    ID3D11DeviceContext_IASetInputLayout(s_ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(s_ctx, s_vs_quad, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(s_ctx, 1, 1, &s_cb_comb);
+    ID3D11DeviceContext_GSSetShader(s_ctx, NULL, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(s_ctx, s_ps_depth, NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 1, &from->srv);
+    ID3D11DeviceContext_Draw(s_ctx, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 1, &none);
+}
+
 /* CLEAR_SURFACE: Z 0x1, stencil 0x2, colour R 0x10 G 0x20 B 0x40 A 0x80, over
  * the rectangle the CPU rasteriser clears. */
 static void be_clear(const Nv2aSurface *ns, const Nv2aRenderState *rs,
@@ -2366,7 +2430,8 @@ static int make_shaders(void)
     ID3DBlob *vq = compile(src, "pipeline", "vs_quad", "vs_5_0", fl);
     ID3DBlob *pf = compile(src, "pipeline", "ps_fill", "ps_5_0", fl);
     ID3DBlob *pw = compile(src, "pipeline", "ps_comb_w", "ps_5_0", fl);
-    int ok = vs && gs && ps && vq && pf && pw;
+    ID3DBlob *pd = compile(src, "pipeline", "ps_depth", "ps_5_0", fl);
+    int ok = vs && gs && ps && vq && pf && pd && pw;
 
     if (ok)
         ok = SUCCEEDED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(vs),
@@ -2383,13 +2448,16 @@ static int make_shaders(void)
           && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pf),
                            ID3D10Blob_GetBufferSize(pf), NULL, &s_ps_fill))
           && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pw),
-                           ID3D10Blob_GetBufferSize(pw), NULL, &s_ps_comb_w));
+                           ID3D10Blob_GetBufferSize(pw), NULL, &s_ps_comb_w))
+          && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pd),
+                           ID3D10Blob_GetBufferSize(pd), NULL, &s_ps_depth));
     if (vs) ID3D10Blob_Release(vs);
     if (gs) ID3D10Blob_Release(gs);
     if (ps) ID3D10Blob_Release(ps);
     if (vq) ID3D10Blob_Release(vq);
     if (pf) ID3D10Blob_Release(pf);
     if (pw) ID3D10Blob_Release(pw);
+    if (pd) ID3D10Blob_Release(pd);
     return ok;
 }
 
