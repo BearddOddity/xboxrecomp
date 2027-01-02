@@ -39,6 +39,7 @@
  *   - Culling follows the title only with RECOMP_STRIP_ALT_WINDING on: the
  *     executor hands strips over with alternate triangles reversed only then,
  *     and the CPU rasteriser never culls.
+ *   - Visibility tests are occlusion queries, read when the executor asks.
  *   - Every 5 s it logs what it drew, why targets were read back or
  *     uploaded, the textures re-made most, and where the time went.
  *
@@ -115,6 +116,7 @@ static struct {
     uint64_t rt_reads, rt_copies, cube_copies;
     uint64_t compiles, skipped, ticks;
     uint64_t ring_wraps, cb_written, cb_same;
+    uint64_t occ, t_occ;                /* visibility tests answered, and the wait */
     uint64_t t_decode, t_readback, t_upload, t_hash;   /* QueryPerformanceCounter ticks */
 } s_stat;
 
@@ -653,6 +655,12 @@ static int surf_reads(const Surf *s, const Nv2aTexture *t, float uvx[4])
 
     if (d3d8_nv_texel_bytes(t->color) != s->bpp)
         return 0;
+    switch (t->color) {
+    case 0x09: case 0x0A: case 0x15: case 0x17: case 0x18: case 0x28:
+        return 0;                           /* two signed bytes: not what an R5G6B5 target holds */
+    default:
+        break;
+    }
     if (!t->pitch) {
         if (!s->swz || t->offset != s->va || t->width != s->w || t->height != s->h)
             return 0;
@@ -960,6 +968,7 @@ static int alpha_one(uint32_t color)
 {
     switch (color) {
     case 0x03: case 0x05: case 0x07: case 0x11: case 0x1C: case 0x1E:
+    case 0x08: case 0x14:                   /* X8L8V8U8 */
         return 1;
     default:
         return 0;
@@ -1330,7 +1339,7 @@ static void tex_sweep(void)
 
 /* ---- samplers and states ------------------------------------------------------ */
 
-typedef struct { uint32_t key; ID3D11SamplerState *s; } SampSlot;
+typedef struct { uint32_t k[4]; ID3D11SamplerState *s; } SampSlot;
 static SampSlot s_samp[256];
 
 static D3D11_TEXTURE_ADDRESS_MODE addr_mode(uint32_t a)
@@ -1346,35 +1355,56 @@ static D3D11_TEXTURE_ADDRESS_MODE addr_mode(uint32_t a)
 
 /* SET_TEXTURE_FILTER: MIN in bits 16-23 (1 nearest, 2 linear, 3-6 the
  * mipmapped forms, 7 convolution), MAG in bits 24-27 (1 nearest, 2 linear,
- * 4 convolution). */
+ * 4 convolution), the mip level's bias in bits 0-12 (signed, 1/256 of a
+ * level). SET_TEXTURE_CONTROL0 limits the level and sets the anisotropy. A
+ * BORDER axis shows the title's colour, or clamps when it gave none, as on
+ * the CPU rasteriser. */
 static ID3D11SamplerState *sampler(const Nv2aTexture *t)
 {
     uint32_t min = (t->filter >> 16) & 0xFF, mag = (t->filter >> 24) & 0xF;
-    uint32_t key = (min & 7) | ((mag & 7) << 3) | ((t->addr_u & 7) << 6)
-                 | ((t->addr_v & 7) << 9) | 0x80000000u;
-    SampSlot *e = &s_samp[(key ^ (key >> 7)) & 255];
+    uint32_t au = t->addr_u == 4 && !t->border_on ? 3 : t->addr_u & 7;
+    uint32_t av = t->addr_v == 4 && !t->border_on ? 3 : t->addr_v & 7;
+    uint32_t c0 = (t->control0 >> 30) & 1 ? t->control0 & 0x3FFFFFF0u : 0x0003FFC0u;
+    uint32_t k[4], h;
+    SampSlot *e;
     D3D11_SAMPLER_DESC d;
-    int min_lin, mag_lin, mip_lin, mips;
+    int min_lin, mag_lin, mip_lin, mips, bias;
 
-    if (e->s && e->key == key)
+    mips = min >= 3 && min <= 6;
+    k[0] = (min & 7) | ((mag & 7) << 3) | (au << 6) | (av << 9);
+    k[1] = mips ? t->filter & 0x1FFF : 0;
+    k[2] = mips ? c0 : 0x0003FFC0u | (c0 & 0x30);
+    k[3] = au == 4 || av == 4 ? t->border : 0;
+    h = k[0] * 31u + k[1] * 131u + k[2] * 1031u + k[3] * 7u;
+    e = &s_samp[(h ^ (h >> 8) ^ (h >> 19)) & 255];
+    if (e->s && !memcmp(e->k, k, sizeof k))
         return e->s;
     if (e->s)
         ID3D11SamplerState_Release(e->s);
     e->s = NULL;
-    e->key = key;
+    memcpy(e->k, k, sizeof k);
     min_lin = min == 2 || min == 4 || min == 6 || min == 7;
     mag_lin = mag == 2 || mag == 4;
     mip_lin = min == 5 || min == 6;
-    mips = min >= 3 && min <= 6;
+    bias = (int)((k[1] & 0x1FFF) ^ 0x1000) - 0x1000;
     memset(&d, 0, sizeof d);
     d.Filter = (D3D11_FILTER)((min_lin << 4) | (mag_lin << 2) | mip_lin);
-    d.AddressU = addr_mode(t->addr_u);
-    d.AddressV = addr_mode(t->addr_v);
-    d.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
     d.MaxAnisotropy = 1;
+    if (min_lin && ((c0 >> 4) & 3)) {
+        d.Filter = D3D11_FILTER_ANISOTROPIC;
+        d.MaxAnisotropy = 1u << ((c0 >> 4) & 3);
+    }
+    d.AddressU = addr_mode(au);
+    d.AddressV = addr_mode(av);
+    d.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
     d.ComparisonFunc = D3D11_COMPARISON_NEVER;
-    d.MinLOD = 0;
-    d.MaxLOD = mips ? D3D11_FLOAT32_MAX : 0.0f;
+    if (k[3])
+        argb_to_rgba(k[3], d.BorderColor);
+    d.MipLODBias = (float)bias / 256.0f;
+    d.MinLOD = mips ? (float)((c0 >> 18) & 0xFFF) / 256.0f : 0.0f;
+    d.MaxLOD = mips ? (float)((c0 >> 6) & 0xFFF) / 256.0f : 0.0f;
+    if (d.MaxLOD < d.MinLOD)
+        d.MaxLOD = d.MinLOD;
     if (FAILED(ID3D11Device_CreateSamplerState(s_dev, &d, &e->s)))
         e->s = NULL;
     return e->s;
@@ -1516,15 +1546,127 @@ static ID3D11DepthStencilState *depth_state(const Nv2aRenderState *r)
     return e->s;
 }
 
+/* The rasteriser with polygon offset's slope part: D3D takes the steeper of the
+ * two slopes too. A bias in the state would be rounded to whole depth steps, so
+ * that part is the vertex shader's. */
+typedef struct { float slope; ID3D11RasterizerState *s; } RasterSlot;
+static RasterSlot s_offset[16];
+
+static ID3D11RasterizerState *raster_state(float slope)
+{
+    static uint32_t next;
+    D3D11_RASTERIZER_DESC d;
+    RasterSlot *e;
+    int i;
+
+    if (slope == 0.0f || slope != slope || isinf(slope))
+        return s_raster;
+    for (i = 0; i < 16; i++)
+        if (s_offset[i].s && s_offset[i].slope == slope)
+            return s_offset[i].s;
+    e = &s_offset[next++ & 15];
+    if (e->s)
+        ID3D11RasterizerState_Release(e->s);
+    ID3D11RasterizerState_GetDesc(s_raster, &d);
+    d.SlopeScaledDepthBias = slope;
+    e->slope = slope;
+    if (FAILED(ID3D11Device_CreateRasterizerState(s_dev, &d, &e->s)))
+        e->s = NULL;
+    return e->s ? e->s : s_raster;
+}
+
+/* ---- visibility tests --------------------------------------------------------- */
+
+/* Each count the executor asks for (Nv2aRenderState.zpass_id) is one occlusion
+ * query, or several when something that does not count is drawn in between.
+ * Kept in the order they were begun, which is the order they are asked for. */
+typedef struct { uint32_t id; ID3D11Query *q; } Occ;
+static Occ         *s_occ;
+static uint32_t     s_occ_n, s_occ_cap;
+static ID3D11Query *s_occ_free[64];
+static uint32_t     s_occ_nfree;
+static uint32_t     s_occ_on;       /* the count of the query that is open; 0 none */
+static uint32_t     s_occ_lost;     /* a count some of whose draws could not be counted */
+
+/* Count what is drawn from here on towards id (0: nothing). */
+static void occ_count(uint32_t id)
+{
+    ID3D11Query *q = NULL;
+
+    if (id == s_occ_on)
+        return;
+    if (s_occ_on)
+        ID3D11DeviceContext_End(s_ctx, (ID3D11Asynchronous *)s_occ[s_occ_n - 1].q);
+    s_occ_on = 0;
+    if (!id)
+        return;
+    if (s_occ_n == s_occ_cap) {
+        uint32_t cap = s_occ_cap ? s_occ_cap * 2 : 64;
+        Occ *p = (Occ *)realloc(s_occ, cap * sizeof *p);
+        if (!p) {
+            s_occ_lost = id;
+            return;
+        }
+        s_occ = p;
+        s_occ_cap = cap;
+    }
+    if (s_occ_nfree) {
+        q = s_occ_free[--s_occ_nfree];
+    } else {
+        D3D11_QUERY_DESC d = { D3D11_QUERY_OCCLUSION, 0 };
+        if (FAILED(ID3D11Device_CreateQuery(s_dev, &d, &q))) {
+            s_occ_lost = id;
+            return;
+        }
+    }
+    ID3D11DeviceContext_Begin(s_ctx, (ID3D11Asynchronous *)q);
+    s_occ[s_occ_n].id = id;
+    s_occ[s_occ_n++].q = q;
+    s_occ_on = id;
+}
+
+/* The pixels counted towards id. One that cannot be read (the device is gone)
+ * says "seen": a title leaves out what it believes hidden. */
+static uint32_t occ_result(uint32_t id)
+{
+    uint64_t sum = id == s_occ_lost ? 1 : 0, t0 = ticks_now();
+    uint32_t i, keep = 0;
+
+    if (s_occ_on == id)
+        occ_count(0);
+    for (i = 0; i < s_occ_n; i++) {
+        UINT64 n = 0;
+        HRESULT hr;
+
+        if (s_occ[i].id != id) {
+            s_occ[keep++] = s_occ[i];
+            continue;
+        }
+        while ((hr = ID3D11DeviceContext_GetData(s_ctx, (ID3D11Asynchronous *)s_occ[i].q,
+                                                 &n, sizeof n, 0)) == S_FALSE)
+            SwitchToThread();
+        sum += FAILED(hr) ? 1 : n;
+        if (s_occ_nfree < 64)
+            s_occ_free[s_occ_nfree++] = s_occ[i].q;
+        else
+            ID3D11Query_Release(s_occ[i].q);
+    }
+    s_occ_n = keep;
+    s_stat.occ++;
+    s_stat.t_occ += ticks_now() - t0;
+    return sum > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sum;
+}
+
 /* ---- the per-draw constants ------------------------------------------------------ */
 
-/* How tex_srv binds the texture of a stage in a dot-product or dependent mode
- * (the executor's rc_dot_stage): as mode 3, the cube map, or as mode 1. Another
+/* How tex_srv binds the texture of a stage in a dot-product, dependent or bump
+ * mode (the executor's rc_dot_stage and BUMPENVMAP): as mode 3, the cube map, or as mode 1. Another
  * mode is itself. */
 static uint32_t stage_reads(uint32_t mode)
 {
     switch (mode) {
     case 0x0B: case 0x0C: case 0x0E: case 0x12: return 3;
+    case 0x06: case 0x07:
     case 0x09: case 0x0D: case 0x0F: case 0x10: return 1;
     default: return mode;
     }
@@ -1609,6 +1751,7 @@ static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aV
     c.zclip[1] = r->depth_max;
     c.zclip[2] = 1e-6f;
     c.zclip[3] = r->depth_max > r->depth_min ? 1.0f : 0.0f;
+    c.fogp[3] = r->poly_offset_bias;
     if (vp) {
         c.aa[0] = vp->aa_sx;
         c.aa[1] = vp->aa_sy;
@@ -1702,7 +1845,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     sc.right = (LONG)(ns->clip_x + ns->width < w ? ns->clip_x + ns->width : w);
     sc.bottom = (LONG)(ns->clip_y + ns->height < h ? ns->clip_y + ns->height : h);
     ID3D11DeviceContext_RSSetScissorRects(s_ctx, 1, &sc);
-    ID3D11DeviceContext_RSSetState(s_ctx, s_raster);
+    ID3D11DeviceContext_RSSetState(s_ctx, raster_state(r->poly_offset_scale));
     argb_to_rgba(r->blend_color, bf);
     if (r->blend_enable && (r->blend_src == 0x8003 || r->blend_src == 0x8004
                             || r->blend_dst == 0x8003 || r->blend_dst == 0x8004))
@@ -1713,6 +1856,10 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     for (i = 1; i < 4; i++)
         cc.texon[i] |= stage_dot_bits(rc, i, st[i]);
     memcpy(&cc.qz[1], rc->eye, sizeof rc->eye);
+    for (i = 0; i < 4; i++) {
+        memcpy(cc.bump[i], rc->bump[i], sizeof cc.bump[i]);
+        memcpy(cc.bumpl[i], &rc->bump[i][4], 2 * sizeof(float));
+    }
     memcpy(cc.zt, zt, sizeof cc.zt);
     cbuffer_set(s_cb_comb, &cc, sizeof cc);
     ID3D11DeviceContext_GSSetShader(s_ctx, draw_cb(w, h, r, vp) ? s_gs_cull : NULL, NULL, 0);
@@ -1805,6 +1952,7 @@ static void be_draw(const Nv2aSurface *ns, const Nv2aBatch *b)
     ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11DeviceContext_IASetVertexBuffers(s_ctx, 0, 1, &s_vbr.b, &stride, &offset);
     ID3D11DeviceContext_VSSetShader(s_ctx, s_vs_screen, NULL, 0);
+    occ_count(b->state->zpass_id);
     ID3D11DeviceContext_Draw(s_ctx, b->count, 0);
     s_stat.draws++;
     s_stat.tris += b->count / 3;
@@ -1950,6 +2098,7 @@ static void be_draw_vp(const Nv2aSurface *ns, const Nv2aVpBatch *b)
         ID3D11DeviceContext_IASetVertexBuffers(s_ctx, 0, 1, &s_vbr.b, &stride, &offset);
     ID3D11DeviceContext_IASetIndexBuffer(s_ctx, s_ibr.b, DXGI_FORMAT_R32_UINT, ib_at);
     ID3D11DeviceContext_VSSetShader(s_ctx, v->vs, NULL, 0);
+    occ_count(b->state->zpass_id);
     ID3D11DeviceContext_DrawIndexed(s_ctx, b->index_count, 0, 0);
     s_stat.draws++;
     s_stat.vp_draws++;
@@ -2008,6 +2157,7 @@ static void quad_clear(Surf *s, Zeta *z, uint32_t x0, uint32_t y0, uint32_t x1, 
     bd.RenderTarget[0].RenderTargetWriteMask = (UINT8)(cbits & 0xF);
     if (FAILED(ID3D11Device_CreateBlendState(s_dev, &bd, &bs)))
         return;
+    occ_count(0);                           /* a clear is not what a test asks about */
     memset(&cc, 0, sizeof cc);
     memcpy(cc.fill, c, sizeof cc.fill);
     cc.qz[0] = zv;
@@ -2239,6 +2389,9 @@ static void be_flip(void)
         STAT_LOG("  textures: %llu made, %llu re-made%s%s%s\n",
             (unsigned long long)s_stat.tex_made, (unsigned long long)s_stat.tex_redone,
             most[0], most[1], most[2]);
+        if (s_stat.occ)
+            STAT_LOG("  visibility tests: %llu counted, %.0f ms waiting for them\n",
+                     (unsigned long long)s_stat.occ, (double)s_stat.t_occ * ms);
         STAT_LOG("  ms: decoding %.0f, reading back %.0f, uploading %.0f, hashing %.0f\n",
             (double)s_stat.t_decode * ms, (double)s_stat.t_readback * ms,
             (double)s_stat.t_upload * ms, (double)s_stat.t_hash * ms);
@@ -2405,6 +2558,7 @@ int gpu_d3d11_backend_start(void)
         return 0;
     }
     nv2a_backend_register_with_present_sync(&s_backend, be_present_sync);
+    nv2a_backend_set_zpass_result(occ_result);
     InterlockedExchange(&state, 2);
     return 1;
 }

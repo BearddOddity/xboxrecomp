@@ -96,6 +96,11 @@ typedef struct {
      * 7 always). With border_on a texel outside a BORDER axis is `border`, a
      * word in the texture's own format. Appended last. */
     uint32_t shadow_func, border, border_on;
+    /* SET_TEXTURE_CONTROL0 as the title wrote it: enable in bit 30, the
+     * lowest and highest mip level sampled in bits 18-29 and 6-17 (4.8 fixed
+     * point), log2 of the largest anisotropy in bits 4-5. 0: not written.
+     * Appended last. */
+    uint32_t control0;
 } Nv2aTexture;
 
 typedef struct {
@@ -125,6 +130,16 @@ typedef struct {
      * that ignores these draws that pass over the whole surface. */
     uint32_t stencil_enable, stencil_func, stencil_ref, stencil_func_mask;
     uint32_t stencil_write_mask, stencil_fail, stencil_zfail, stencil_zpass;
+    /* Polygon offset: each pixel's depth moves by poly_offset_scale times the
+     * steeper of the triangle's two depth slopes per pixel, plus
+     * poly_offset_bias, both in the depth buffer's own steps, and stays within
+     * the buffer's range. Both 0 when the title has it off for what it draws.
+     * Appended last. */
+    float poly_offset_scale, poly_offset_bias;
+    /* A visibility test is counting: the pixels this draw puts on the surface
+     * (past the depth, stencil and alpha tests) add to this count. 0: none, as
+     * always in clear(). See nv2a_backend_set_zpass_result. Appended last. */
+    uint32_t zpass_id;
 } Nv2aRenderState;
 
 /* What the NV2A's pixel pipeline sees per vertex, for a back end that emulates
@@ -271,6 +286,20 @@ void nv2a_backend_register(const Nv2aBackend *backend);
  * call replaces both registrations. */
 void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
                                              void (*present_sync)(void));
+
+/* Visibility tests (the title's GET_REPORT: "how many pixels of this could be
+ * seen?"). A back end that can count registers `result` after itself;
+ * registering or removing a back end takes it away again. Every draw then says
+ * in Nv2aRenderState.zpass_id which count it adds to. result(id) returns that
+ * count, waiting for the GPU if it must, and the executor does not use the id
+ * again. Ids go up by one and are asked for in that order, each once.
+ *
+ * It is called on the executor thread, never per draw and not at the report
+ * either: a report waits until the title could miss it (the end of a stretch of
+ * pushbuffer, a semaphore release, a flip), so that the tests of one stretch
+ * cost one wait. Without `result` a report reads what the CPU rasteriser
+ * counted, which is 0 when a back end draws. */
+void nv2a_backend_set_zpass_result(uint32_t (*result)(uint32_t id));
 
 /* Decode a whole texture to 0xAARRGGBB, row-major, width*height entries.
  * Handles every format the executor can sample (swizzled, linear, DXT).
