@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "nv2a_backend.h"
 
 enum { W = 32, H = 32, PITCH = W * 4, SURF = 0x10000, ZETA = 0x20000, POS = 0x1000, TC = 0x3000, TEX = 0x40000 };
 #define MEM_BYTES 0x80000u
@@ -29,6 +30,8 @@ int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; re
 void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
+uint32_t xbox_D3dSemaphoreVa(void) { return 0; }
+int xbox_D3dCaughtUpFillEnabled(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
@@ -240,6 +243,53 @@ static void blend(void)
     }
 }
 
+/* ---- what a render back end is given ------------------------------------------ */
+
+static Nv2aTexture s_given;
+static int s_draws;
+static void be_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t f, uint32_t c, uint32_t z)
+{ (void)s; (void)rs; (void)f; (void)c; (void)z; }
+static void be_draw(const Nv2aSurface *s, const Nv2aBatch *b)
+{
+    (void)s;
+    s_draws++;
+    if (b->stages[0]) s_given = *b->stages[0];
+}
+static void be_flip(void) {}
+
+/* The slices and their wrap mode, and every slice decoded one after the other;
+ * nothing of it for a back end that does not ask, or with the switch off. */
+static void back_end(int off)
+{
+    static const Nv2aBackend asks = { be_clear, be_draw, be_flip,
+                                      NV2A_BACKEND_WANT_PIPELINE | NV2A_BACKEND_VOLUME_TEXTURES, NULL };
+    static const Nv2aBackend does_not = { be_clear, be_draw, be_flip, NV2A_BACKEND_WANT_PIPELINE, NULL };
+    static uint32_t out[8 * 8 * 4 + 1];
+    int x, y, z, bad = 0;
+
+    s_stage = 0;
+    volume(0x06, 3, 3, 2, WRAP | WRAP << 8 | MIRROR << 16, NEAREST);
+    fill32(0);
+    nv2a_backend_register(&does_not);
+    draw(0, 1, 1, 1, 0.5f, 1);
+    CHECK(s_draws == 1 && s_given.width == 8 && !s_given.depth && !s_given.addr_w,
+          "not asked for: %d draws, %u slices", s_draws, s_given.depth);
+    nv2a_backend_register(&asks);
+    draw(0, 1, 1, 1, 0.5f, 1);
+    CHECK(s_draws == 2 && s_given.depth == (off ? 0u : 4u) && s_given.addr_w == (off ? 0u : (uint32_t)MIRROR),
+          "asked for: %d draws, %u slices, mode %u", s_draws, s_given.depth, s_given.addr_w);
+    nv2a_backend_register(NULL);
+    if (off)
+        return;
+    out[8 * 8 * 4] = 0x12345678u;
+    CHECK(nv2a_backend_decode_texture(&s_given, out), "decoding failed");
+    for (z = 0; z < 4; z++)
+        for (y = 0; y < 8; y++)
+            for (x = 0; x < 8; x++)
+                bad += out[(z * 8 + y) * 8 + x] != argb(x, y, z);
+    CHECK(!bad && out[8 * 8 * 4] == 0x12345678u, "%d texels decoded wrongly", bad);
+}
+
 int main(int argc, char **argv)
 {
     static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
@@ -285,6 +335,7 @@ int main(int argc, char **argv)
         for (i = 0; i < 4; i++)
             slice("linear 8x4x4", argb, (int)i, ((float)i + 0.5f) / 4, 8, 4, 1);
     }
+    back_end(off);
     if (!s_fail)
         printf("nv2a volume textures%s: ok\n", off ? " off" : "");
     return s_fail ? 1 : 0;

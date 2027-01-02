@@ -101,6 +101,10 @@ typedef struct {
      * point), log2 of the largest anisotropy in bits 4-5. 0: not written.
      * Appended last. */
     uint32_t control0;
+    /* Only with NV2A_BACKEND_VOLUME_TEXTURES: how many slices a volume texture
+     * has, and its wrap mode along them; 0 otherwise. It is read with all of
+     * s t r, divided by q. Appended last. */
+    uint32_t depth, addr_w;
 } Nv2aTexture;
 
 typedef struct {
@@ -259,6 +263,12 @@ typedef struct {
  * direction points at; other modes: face 0). */
 #define NV2A_BACKEND_CUBE_MAPS         0x8u
 
+/* With WANT_PIPELINE or GPU_VERTEX_PROGRAMS: a 3D_PROJECTIVE stage whose
+ * texture is a volume says so (Nv2aTexture.depth, addr_w). Without it, or
+ * without RECOMP_VOLUME_TEXTURES=1, such a stage is handed over as if its
+ * texture had two dimensions. */
+#define NV2A_BACKEND_VOLUME_TEXTURES   0x10u
+
 /* Register (or, with NULL, remove) the back end. Call before the title starts
  * submitting work; the executor must also be enabled (RECOMP_PB_EXEC). */
 void nv2a_backend_register(const Nv2aBackend *backend);
@@ -289,7 +299,8 @@ void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
  * counted, which is 0 when a back end draws. */
 void nv2a_backend_set_zpass_result(uint32_t (*result)(uint32_t id));
 
-/* Decode a whole texture to 0xAARRGGBB, row-major, width*height entries.
+/* Decode a whole texture to 0xAARRGGBB, row-major, width*height entries; of a
+ * volume (Nv2aTexture.depth) every slice after the other, so * depth as well.
  * Handles every format the executor can sample (swizzled, linear, DXT).
  * Returns 0 if the format is not supported. */
 int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);

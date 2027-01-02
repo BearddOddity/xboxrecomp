@@ -43,6 +43,7 @@
  * Morton order, not a second one that can disagree with it. */
 #include "../d3d/d3d8_swizzle.h"
 #include "nv2a_vsh_interp.h"
+#include "nv2a_line.h"
 #include "nv2a_combiner.h"
 #include "nv2a_backend.h"
 #include "nv2a_wbuffer.h"
@@ -1328,6 +1329,8 @@ static void current_surface(Nv2aSurface *out)
 /* Render state in the NV2A's own values, gathered from what the executor
  * tracks and from the register mirror for what it does not (culling, the
  * depth range). */
+static int batch_has_lines(void);
+
 static void current_render_state(Nv2aRenderState *r)
 {
     r->blend_enable      = s_gpu.blend_enable;
@@ -1359,7 +1362,8 @@ static void current_render_state(Nv2aRenderState *r)
     r->stencil_zfail     = s_reg[0x0374 / 4];        /* SET_STENCIL_OP_ZFAIL */
     r->stencil_zpass     = s_reg[0x0378 / 4];        /* SET_STENCIL_OP_ZPASS */
     r->poly_offset_scale = r->poly_offset_bias = 0.0f;
-    if (s_reg[(s_gpu.prim == 1 ? 0x0330 : 0x0338) / 4] & 1) {  /* SET_POLY_OFFSET_*_ENABLE */
+    /* SET_POLY_OFFSET_*_ENABLE: points, lines, filled */
+    if (s_reg[(s_gpu.prim == 1 ? 0x0330 : batch_has_lines() ? 0x0334 : 0x0338) / 4] & 1) {
         r->poly_offset_scale = reg_f(0x0384);        /* SET_POLYGON_OFFSET_SCALE_FACTOR */
         r->poly_offset_bias  = reg_f(0x0388);        /* SET_POLYGON_OFFSET_BIAS */
     }
@@ -1367,11 +1371,12 @@ static void current_render_state(Nv2aRenderState *r)
 }
 
 static int sample_texture(uint32_t u, uint32_t v, uint32_t *argb);
+static int volume_texel(const Texture *t, int32_t u, int32_t v, int32_t s, uint32_t *argb);
 
 int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out)
 {
     Texture saved = s_gpu.texs[0];
-    uint32_t x, y;
+    uint32_t x, y, z;
     int ok = 1;
 
     s_gpu.texs[0].offset = tex->offset;
@@ -1387,7 +1392,13 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out)
     s_gpu.texs[0].filter = 0;
     s_gpu.texs[0].cube   = 0;
     s_gpu.texs[0].valid  = 1;
-    for (y = 0; y < tex->height && ok; y++)
+    s_gpu.texs[0].depth  = tex->depth;
+    s_gpu.texs[0].addr_w = 3;
+    for (z = 0; z < tex->depth && ok; z++)       /* a volume: slice after slice */
+        for (y = 0; y < tex->height && ok; y++)
+            for (x = 0; x < tex->width && ok; x++)
+                ok = volume_texel(&s_gpu.texs[0], (int32_t)x, (int32_t)y, (int32_t)z, argb_out++);
+    for (y = 0; !tex->depth && y < tex->height && ok; y++)
         for (x = 0; x < tex->width; x++)
             if (!sample_texture(x, y, &argb_out[(size_t)y * tex->width + x])) {
                 ok = 0;
@@ -2912,6 +2923,7 @@ static Nv2aVertex *backend_slot(void)
 static uint32_t tex_face_stride(const Texture *t);
 static uint32_t rc_stage_mode(int st);
 static int rc_is_dot_mode(uint32_t mode);
+static int volume_textures_on(void);
 
 /* The combiner registers for a back end, with what belongs to its stages. */
 static void backend_comb(void)
@@ -2962,6 +2974,12 @@ static int backend_stage_texture(int i, Nv2aTexture *o)
     o->palette_len = t->palette_len;
     o->cube = t->cube ? 1u : 0u;
     o->face_stride = t->cube ? tex_face_stride(t) : 0u;
+    o->depth = o->addr_w = 0;
+    if (mode == 2 && t->depth && volume_textures_on()
+        && (s_backend->flags & NV2A_BACKEND_VOLUME_TEXTURES)) {
+        o->depth = t->depth;
+        o->addr_w = t->addr_w;
+    }
     backend_depth_texture(t, o);
     return 1;
 }
@@ -3042,6 +3060,8 @@ static void backend_from_xf(const Nv2aVshOutput *v, Nv2aVertex *o)
 
 /* `textured`: the batch carried texture coordinates, so the bound texture is
  * part of it. */
+static void raster_xf_lines(const Nv2aVshOutput *xf, uint32_t n);
+
 static void backend_flush(int textured)
 {
     Nv2aSurface surf;
@@ -3054,6 +3074,8 @@ static void backend_flush(int textured)
     current_surface(&surf);
     current_render_state(&rs);
     rs.zpass_id = zpass_draw_id();
+    if (batch_has_lines())
+        rs.cull_enable = 0;                /* a line has no back; polygons are culled */
     batch.vertices = s_bverts;
     batch.count = s_bcount;
     batch.texture = NULL;
@@ -3084,6 +3106,7 @@ static void backend_flush(int textured)
         tex.palette_len = s_gpu.texs[0].palette_len;
         tex.cube = 0;
         tex.face_stride = 0;
+        tex.depth = tex.addr_w = 0;
         backend_depth_texture(&s_gpu.texs[0], &tex);
         batch.texture = &tex;
     }
@@ -3793,6 +3816,8 @@ typedef struct {
     float *zb;
     int minx, maxx, miny, maxy, use_rc, textured;
     float zoff;                      /* polygon offset; stays in [0, zmax] */
+    Nv2aLine line;                   /* is_line: the line this stands for */
+    int is_line;
 } XfTri;
 
 /* What a run of rows counted. pixels: passed the depth and alpha tests with
@@ -4045,7 +4070,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
             float w2 = (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0]);
             float l0, l1, l2, z, col[4], pw;
             uint32_t argb;
-            if (!((w0 >= 0 && w1 >= 0 && w2 >= 0)
+            if (T->is_line ? !nv2a_line_covers(&T->line, px, py)
+             : !((w0 >= 0 && w1 >= 0 && w2 >= 0)
                || (w0 <= 0 && w1 <= 0 && w2 <= 0)))
                 continue;
             /* w1 is opposite a, w2 opposite b, w0 opposite c. */
@@ -4491,6 +4517,12 @@ static void xf_queue_push(const XfTri *T)
     s_xfq_px += (long)(T->maxx - T->minx) * (T->maxy - T->miny);
 }
 
+/* While a line is drawn: it, and the box around it in surface pixels. */
+static const Nv2aLine *s_xf_line;
+static float s_xf_line_box[4];           /* left, top, right, bottom */
+
+static void xf_push_line(XfTri *T);
+
 static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
                                const Nv2aVshOutput *vc)
 {
@@ -4589,6 +4621,14 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     T.maxx = (int)ceilf (fmaxf(a[0], fmaxf(b[0], c[0])));
     T.miny = (int)floorf(fminf(a[1], fminf(b[1], c[1])));
     T.maxy = (int)ceilf (fmaxf(a[1], fmaxf(b[1], c[1])));
+    if (s_xf_line) {
+        T.line = *s_xf_line;
+        T.is_line = 1;
+        T.minx = (int)floorf(s_xf_line_box[0]);
+        T.miny = (int)floorf(s_xf_line_box[1]);
+        T.maxx = (int)ceilf(s_xf_line_box[2]);
+        T.maxy = (int)ceilf(s_xf_line_box[3]);
+    }
     if (T.minx < (int)s_gpu.clip_x) T.minx = (int)s_gpu.clip_x;
     if (T.miny < (int)s_gpu.clip_y) T.miny = (int)s_gpu.clip_y;
     if (T.maxx > (int)(s_gpu.clip_x + s_gpu.clip_w)) T.maxx = (int)(s_gpu.clip_x + s_gpu.clip_w);
@@ -4637,7 +4677,10 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
         T.zoff = (float)(reg_f(0x0384) * m + reg_f(0x0388));  /* SCALE_FACTOR, BIAS */
     }
 
-    xf_queue_push(&T);
+    if (T.is_line)
+        xf_push_line(&T);
+    else
+        xf_queue_push(&T);
     (void)cnt;
     s_gpu.tris_drawn++;
     note_drawn();
@@ -5128,6 +5171,13 @@ static void raster_batch_program(void)
     }
     if (s_gpu.texs[0].valid)
         note_texture_use();
+    if (batch_has_lines()) {
+        raster_xf_lines(s_xf, n);
+        xf_queue_flush();
+        if (backend_draws())
+            backend_flush(!s_xf_no_tex);
+        return;
+    }
 
     switch (s_gpu.prim) {
     case NV_PRIM_POINTS:
@@ -5170,6 +5220,246 @@ static void raster_batch_program(void)
     xf_queue_flush();
     if (backend_draws())
         backend_flush(!s_xf_no_tex);
+}
+
+/* ---- Lines (RECOMP_LINES=1) --------------------------------------------
+ *
+ * Which pixels a line covers is in nv2a_line.h. Colours and texture coordinates
+ * run along it and are the same across it. Width 0 draws nothing. With
+ * SET_FRONT_POLYGON_MODE or _BACK_ on "line" a triangle, quad or polygon is its
+ * outline.
+ *
+ * ponytail: no smooth lines (SET_LINE_SMOOTH_ENABLE), no edge flags. An edge cut
+ * at the near plane ends there; the cut itself is not drawn. Polygons drawn
+ * as points stay filled. Batches outside the two transform paths (positions
+ * already in pixels, no matrix) have no lines. */
+static uint32_t s_line_width = 8;            /* SET_LINE_WIDTH */
+
+static int draws_lines(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_LINES");
+        on = e && e[0] && e[0] != '0';
+    }
+    return on;
+}
+
+/* Queue the line T stands for in pieces along its longer axis: the box around
+ * a long slanted line is nearly all empty. */
+static void xf_push_line(XfTri *T)
+{
+    const Nv2aLine *ln = &T->line;
+    int steep = fabs(ln->dy / ln->sy) > fabs(ln->dx / ln->sx);
+    /* in surface pixels: where the line starts, and its run */
+    double at0 = steep ? ln->y / ln->sy : ln->x / ln->sx, run0 = steep ? ln->dy / ln->sy : ln->dx / ln->sx;
+    double at1 = steep ? ln->x / ln->sx : ln->y / ln->sy, run1 = steep ? ln->dx / ln->sx : ln->dy / ln->sy;
+    double slope = run1 / run0;
+    /* `across` changes by this much per pixel of the shorter axis */
+    double reach = ln->half / (steep ? fabs(ln->dy) * ln->sx : fabs(ln->dx) * ln->sy) + 1.0;
+    int lo = steep ? T->miny : T->minx, hi = steep ? T->maxy : T->maxx, k;
+
+    /* Polygon offset has a switch of its own for lines. */
+    T->zoff = 0.0f;
+    if (s_reg[0x0334 / 4] & 1)               /* SET_POLY_OFFSET_LINE_ENABLE */
+        T->zoff = (float)(reg_f(0x0384)
+                          * fabs((T->wbuf ? T->b[3] - T->a[3] : T->b[2] - T->a[2]) / run0)
+                          + reg_f(0x0388));
+    for (k = lo; k < hi; k += 32) {
+        XfTri P = *T;
+        int end = k + 32 < hi ? k + 32 : hi;
+        double m0 = at1 + (k - at0) * slope, m1 = at1 + (end - at0) * slope;
+        double least = fmin(m0, m1) - reach, most = fmax(m0, m1) + reach;
+        int *min = steep ? &P.minx : &P.miny, *max = steep ? &P.maxx : &P.maxy;
+
+        if (least > *min) *min = least < *max ? (int)floor(least) : *max;
+        if (most  < *max) *max = most  > *min ? (int)ceil(most)   : *min;
+        if (steep) { P.miny = k; P.maxy = end; }
+        else       { P.minx = k; P.maxx = end; }
+        if (P.minx < P.maxx && P.miny < P.maxy)
+            xf_queue_push(&P);
+    }
+}
+
+static void raster_xf_line(const Nv2aVshOutput *a, const Nv2aVshOutput *b)
+{
+    static int planes = -1;
+    Nv2aVshOutput v[4];
+    Nv2aLine ln;
+    double len, nx, ny;
+    int i, j, pl;
+
+    if (planes < 0) {
+        const char *e = getenv("RECOMP_CLIP_NEAR_Z");   /* as for triangles */
+        planes = e && e[0] == '0' ? 1 : 2;
+    }
+    if (!s_line_width)
+        return;
+    v[0] = *a; v[1] = *b;
+    for (i = 0; i < 2; i++)
+        for (j = 0; j < 3; j++)
+            v[i].pos[j] *= v[i].pos[3];
+    for (pl = 0; pl < planes; pl++) {
+        float d0 = xf_clip_dist(&v[0], pl), d1 = xf_clip_dist(&v[1], pl);
+
+        if (!(d0 - d0 == 0.0f) || !(d1 - d1 == 0.0f))
+            return;                                     /* not finite */
+        if (d0 < 0.0f && d1 < 0.0f) {
+            s_gpu.tris_behind++;
+            return;
+        }
+        if (d0 < 0.0f || d1 < 0.0f) {
+            Nv2aVshOutput cut;
+            xf_lerp(&v[0], &v[1], d1 / (d1 - d0), d0 / (d0 - d1), &cut);
+            if (pl == 0)
+                cut.pos[3] = NV_CLIP_W;
+            else
+                cut.pos[2] = s_xf_o[2] * cut.pos[3];
+            v[d0 < 0.0f ? 0 : 1] = cut;
+        }
+    }
+    for (i = 0; i < 2; i++)
+        for (j = 0; j < 3; j++)
+            v[i].pos[j] /= v[i].pos[3];
+
+    if (!nv2a_line_set(&ln, v[0].pos, v[1].pos, s_line_width, aa_scale_x(), aa_scale_y())) {
+        s_gpu.xf_degenerate++;
+        return;
+    }
+    v[0].pos[0] = (float)(ln.x / ln.sx);
+    v[0].pos[1] = (float)(ln.y / ln.sy);
+    v[1].pos[0] = (float)((ln.x + ln.dx) / ln.sx);
+    v[1].pos[1] = (float)((ln.y + ln.dy) / ln.sy);
+
+    /* Half the width as a step sideways, in surface pixels. */
+    len = ln.half / ln.len2;
+    nx = -ln.dy * len / ln.sx;
+    ny = ln.dx * len / ln.sy;
+    if (backend_draws()) {
+        /* The rectangle as two triangles, whole: nothing is drawn twice on
+         * the line between them where the back end has a fill rule. */
+        v[2] = v[1]; v[3] = v[0];
+        v[0].pos[0] -= (float)nx; v[0].pos[1] -= (float)ny;
+        v[1].pos[0] -= (float)nx; v[1].pos[1] -= (float)ny;
+        v[2].pos[0] += (float)nx; v[2].pos[1] += (float)ny;
+        v[3].pos[0] += (float)nx; v[3].pos[1] += (float)ny;
+        raster_xf_triangle(&v[0], &v[1], &v[2]);
+        raster_xf_triangle(&v[0], &v[2], &v[3]);
+        return;
+    }
+    /* A triangle with the line as one side and a right angle at its start: what
+     * is interpolated over it changes along the line only. Which pixels are
+     * drawn comes from `ln`. */
+    v[2] = v[0];
+    v[2].pos[0] += (float)(-ln.dy / ln.sx);
+    v[2].pos[1] += (float)(ln.dx / ln.sy);
+    s_xf_line_box[0] = fminf(v[0].pos[0], v[1].pos[0]) - (float)fabs(nx);
+    s_xf_line_box[1] = fminf(v[0].pos[1], v[1].pos[1]) - (float)fabs(ny);
+    s_xf_line_box[2] = fmaxf(v[0].pos[0], v[1].pos[0]) + (float)fabs(nx);
+    s_xf_line_box[3] = fmaxf(v[0].pos[1], v[1].pos[1]) + (float)fabs(ny);
+    s_xf_line = &ln;
+    raster_xf_triangle(&v[0], &v[1], &v[2]);
+    s_xf_line = NULL;
+}
+
+#define NV_POLYGON_LINE 0x1B01u
+
+/* One polygon of a batch whose front or back faces are outlines. Nothing later
+ * can tell which way it faced, so it is culled here. `flip`: every second
+ * triangle of a strip winds the other way. */
+static void raster_xf_polygon(const Nv2aVshOutput *const *v, int n, int flip)
+{
+    float area = 0.0f;
+    int i, front;
+
+    for (i = 0; i < n; i++) {
+        const float *p = v[i]->pos, *q = v[(i + 1) % n]->pos;
+        area += (p[0] - v[0]->pos[0]) * (q[1] - v[0]->pos[1])
+              - (q[0] - v[0]->pos[0]) * (p[1] - v[0]->pos[1]);
+    }
+    if (flip)
+        area = -area;
+    /* y grows downwards, so an area above 0 is clockwise: GL_CW, 0x900 */
+    front = (area > 0.0f) == (s_reg[0x03A0 / 4] == 0x0900);       /* SET_FRONT_FACE */
+    if (s_reg[0x0308 / 4] & 1) {                                 /* SET_CULL_FACE_ENABLE */
+        uint32_t face = s_reg[0x039C / 4];                       /* SET_CULL_FACE */
+        if (face == 0x0408 || face == (front ? 0x0404u : 0x0405u))
+            return;
+    }
+    if (s_reg[(front ? 0x038C : 0x0390) / 4] == NV_POLYGON_LINE) {
+        for (i = 0; i < n; i++)
+            raster_xf_line(v[i], v[(i + 1) % n]);
+    } else {
+        for (i = 1; i + 1 < n; i++)
+            raster_xf_clipped(v[0], v[i], v[i + 1]);
+    }
+}
+
+/* Does this batch have lines in it? */
+static int batch_has_lines(void)
+{
+    if (!draws_lines())
+        return 0;
+    if (s_gpu.prim >= NV_PRIM_LINES && s_gpu.prim <= NV_PRIM_LINE_STRIP)
+        return 1;
+    return s_gpu.prim >= NV_PRIM_TRIANGLES && s_gpu.prim <= NV_PRIM_POLYGON
+        && (s_reg[0x038C / 4] == NV_POLYGON_LINE || s_reg[0x0390 / 4] == NV_POLYGON_LINE);
+}
+
+/* The batch's transformed vertices xf[0..n), when batch_has_lines(). */
+static void raster_xf_lines(const Nv2aVshOutput *xf, uint32_t n)
+{
+    const Nv2aVshOutput *v[4];
+    uint32_t i, k;
+
+    switch (s_gpu.prim) {
+    case NV_PRIM_LINES:
+        for (i = 0; i + 1 < n; i += 2)
+            raster_xf_line(&xf[i], &xf[i + 1]);
+        break;
+    case NV_PRIM_LINE_LOOP:
+    case NV_PRIM_LINE_STRIP:
+        for (i = 0; i + 1 < n; i++)
+            raster_xf_line(&xf[i], &xf[i + 1]);
+        if (s_gpu.prim == NV_PRIM_LINE_LOOP && n > 2)
+            raster_xf_line(&xf[n - 1], &xf[0]);
+        break;
+    case NV_PRIM_TRIANGLES:
+    case NV_PRIM_TRIANGLE_STRIP:
+    case NV_PRIM_TRIANGLE_FAN:
+        for (i = 0; i + 2 < n; i += s_gpu.prim == NV_PRIM_TRIANGLES ? 3 : 1) {
+            v[0] = &xf[s_gpu.prim == NV_PRIM_TRIANGLE_FAN ? 0 : i];
+            v[1] = &xf[i + 1];
+            v[2] = &xf[i + 2];
+            raster_xf_polygon(v, 3, s_gpu.prim == NV_PRIM_TRIANGLE_STRIP && (i & 1));
+        }
+        break;
+    case NV_PRIM_QUADS:
+    case NV_PRIM_QUAD_STRIP:
+        for (i = 0; i + 3 < n; i += s_gpu.prim == NV_PRIM_QUADS ? 4 : 2) {
+            int strip = s_gpu.prim == NV_PRIM_QUAD_STRIP;
+            v[0] = &xf[i];
+            v[1] = &xf[i + 1];
+            v[2] = &xf[i + (strip ? 3 : 2)];
+            v[3] = &xf[i + (strip ? 2 : 3)];
+            raster_xf_polygon(v, 4, 0);
+        }
+        break;
+    case NV_PRIM_POLYGON: {
+        const Nv2aVshOutput **all;
+
+        if (n < 3 || !(all = (const Nv2aVshOutput **)malloc(n * sizeof *all)))
+            break;
+        for (k = 0; k < n; k++)
+            all[k] = &xf[k];
+        raster_xf_polygon(all, (int)n, 0);
+        free((void *)all);
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 /* ── Vertex programs on the GPU ─────────────────────────────────────────
@@ -5392,6 +5682,7 @@ static int gpu_vp_wanted(void)
     return s_backend && s_backend->draw_vp
         && (s_backend->flags & NV2A_BACKEND_GPU_VERTEX_PROGRAMS)
         && s_gpu.prim != NV_PRIM_POINTS          /* sized and cut out by raster_xf_point */
+        && !batch_has_lines()                    /* made into rectangles by raster_xf_line */
         && batch_uses_program();
 }
 
@@ -5399,6 +5690,13 @@ static void raster_batch(void)
 {
     uint32_t i;
     uint32_t before = s_gpu.tris_drawn;
+    /* One line is two vertices, which the rest of this takes for nothing. */
+    if (s_gpu.idx_count == 2 && batch_has_lines()
+        && (batch_uses_program() || batch_is_ffp())) {
+        xf_reuse_begin();
+        raster_batch_program();
+        return;
+    }
     int textured = 0;
 
     if (s_gpu.idx_count < (s_gpu.prim == NV_PRIM_POINTS ? 1u : 3u))
@@ -6500,6 +6798,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         break;
     case NV097_SET_COLOR_CLEAR_VALUE:
         s_gpu.clear_color = param;
+        break;
+    case 0x0380:                                  /* SET_LINE_WIDTH */
+        if (param <= NV2A_LINE_WIDTH_MAX)
+            s_line_width = param;
         break;
     case NV097_SET_BLEND_ENABLE:
         s_gpu.blend_enable = param;

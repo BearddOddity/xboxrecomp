@@ -33,6 +33,8 @@ int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; re
 void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
+uint32_t xbox_D3dSemaphoreVa(void) { return 0; }
+int xbox_D3dCaughtUpFillEnabled(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
@@ -230,7 +232,7 @@ static void be_flip(void) {}
 
 static void back_end(uint32_t want)
 {
-    static const Nv2aBackend be = { be_clear, be_draw, be_flip };
+    static const Nv2aBackend be = { be_clear, be_draw, be_flip, 0, NULL };
     nv2a_backend_register(&be);
     s_w_buffer = 9; wall();
     CHECK(s_w_buffer == want, "back end: w_buffer is %u, want %u", s_w_buffer, want);
