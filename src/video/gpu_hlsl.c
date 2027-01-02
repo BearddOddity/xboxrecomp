@@ -710,6 +710,8 @@ static const char k_pipeline[] =
 "  return float4(p * float2(2, -2) + float2(-1, 1), qz.x, 1);\n"
 "}\n"
 "float4 ps_fill(float4 p : SV_Position) : SV_Target { return fill; }\n"
+/* The same quad giving a depth buffer the depths of another one (tx0). */
+"float ps_depth(float4 p : SV_Position) : SV_Depth { return tx0.Load(int3((int2)p.xy, 0)).r; }\n"
 "#endif\n";
 
 const char *gpu_hlsl_pipeline(void)
