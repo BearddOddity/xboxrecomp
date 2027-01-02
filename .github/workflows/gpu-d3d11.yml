@@ -39,7 +39,10 @@ jobs:
         run: |
           failed=
           for t in tests/gpu_d3d11_* tests/gpu_hlsl tests/nv2a_backend_state tests/nv2a_bump_env \
-                   tests/nv2a_backend_pipeline tests/nv2a_poly_offset; do
+                   tests/nv2a_backend_pipeline tests/nv2a_poly_offset \
+                   tests/nv2a_lines tests/nv2a_wbuffer tests/nv2a_volume_textures \
+                   tests/nv2a_depth_clear_rect tests/nv2a_logic_op tests/nv2a_texel_kill \
+                   tests/nv2a_flat_shading tests/nv2a_window_clip tests/nv2a_depth_replace; do
             n=$(basename "$t")
             echo "::group::$n"
             cmake -S "$t" -B "build/$n" && cmake --build "build/$n" --config Release \

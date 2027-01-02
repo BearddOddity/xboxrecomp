@@ -283,6 +283,25 @@ renderers before (upstream pull request, date of the commit):
   on Metal and D3D11 (#184, 4e4e0b37, 6 November), and rtaranu put it on the CPU
   rasteriser (#375, 27 November).
 
+The same goes for the CPU rasteriser's opt-in parts:
+
+- lines: vladislavdonchev (#196, 79fa062c, 7 October 2026), then apexJCL (#184,
+  af5f4a84, 10 October), both on the GPU;
+- volume textures: Nico-D (#287, efdf84e1, 1 October 2026), Ondrej Vanka (in
+  #196, 832c5de2, 4 October), vladislavdonchev (#196, 874f36b4, 7 October) and
+  apexJCL (#184, af5f4a84, 10 October);
+- w-buffers: apexJCL on Metal and D3D11 (#184, 4e4e0b37, 6 November 2026). That w
+  is interpolated in perspective is also what coldhex measured for xemu (xemu
+  pull request 1937);
+- flat shading: vladislavdonchev (#196, 79fa062c, 7 October 2026), the last vertex's
+  colour;
+- colour keys handed to a back end: vladislavdonchev (#196, 79fa062c);
+- window clip: LeandroSSB (#222, f764d387, 16 October 2026). Here the far side of a
+  rectangle belongs to it, as console pictures show.
+
+What a console does was read off the pictures and numbers abaire publishes with
+[nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests).
+
 ## Anti-Aliased Surfaces
 
 With multisampling on, the surface is 2× (or 2×2) the logical size, and
@@ -345,8 +364,12 @@ also in that a direction of zero reads the first texel of the +X face; `DOT_ST`
 and the two `DPNDNT` modes are not checked against a console. A stage whose row
 is not complete reads zero.
 
-Not done: depth replacement (`DOT_ZW`) and `BRDF` read zero, and `DOT_STR_3D`
-reads a 2D texture, since volume textures are not sampled.
+`DOT_STR_3D` reads a volume with `RECOMP_VOLUME_TEXTURES=1` and a 2D texture
+without. `DOT_ZW` gives the pixel its depth with `RECOMP_DEPTH_REPLACE=1`: the
+dot product of the stage before it over its own, in steps of the depth buffer and
+rounded down, which is what a console prints in `nxdk_pgraph_tests`' "DotZW
+gradient"; without the switch it reads zero. Not done: `BRDF` reads zero, because
+what a console computes there is not known.
 `tests/nv2a_dot_stages` checks each mode. The D3D11 back end does the same in
 its pixel shader, and `tests/gpu_d3d11_dot_stages` compares its pictures with the
 CPU rasteriser's.
@@ -501,14 +524,61 @@ the CPU rasteriser draws as before.
   without a switch of their own. `tests/gpu_d3d11_state` compares them, the
   borders, polygon offset and visibility tests with the CPU rasteriser on D3D's
   software device.
-- **Not done yet:** `BRDF` and depth replacement stages, volume textures, lines
-  and w-buffers, as on the CPU route. A vertex program that writes constants
+- **Not done yet:** `BRDF` stages, as on the CPU route, and what the
+  [opt-in parts](#opt-in-parts-of-the-pixel-stage) hand over in
+  `Nv2aRenderState` and `Nv2aTexture`. A vertex program that writes constants
   sees only its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
   reading back, uploading and hashing: where to look when a title runs
   slower on the GPU than on the CPU. The first line also counts constant
   buffers written and left alone, and how often the rings went round.
+
+## Lines
+
+With `RECOMP_LINES=1` the software rasteriser draws `LINES`, `LINE_LOOP` and
+`LINE_STRIP`, and outlines triangles, quads and polygons whose
+`SET_FRONT_POLYGON_MODE` or `SET_BACK_POLYGON_MODE` is "line". Without the
+switch lines draw nothing and outlines are filled. The rules are a console's,
+read off the pictures published with `nxdk_pgraph_tests` ("Line width"):
+
+- **Shape.** A rectangle around the segment, square at both ends, with the ends
+  cut to sixteenths of a pixel. A pixel is drawn when its middle is inside.
+- **Width.** `SET_LINE_WIDTH` eighths of a pixel, but the hardware takes
+  `max(|dx|, |dy|) + min(|dx|, |dy|) / 2` for the length of the segment, so a
+  slanted line is a little wider. Width 0 draws nothing. A value over nine bits
+  changes nothing.
+- **On a side.** A middle exactly on a side counts on the right, or on top of a
+  level line.
+- **Outlines.** A quad and a polygon have no inner lines. The triangles of a
+  strip or fan each have all three.
+
+Colours and coordinates run along a line and do not change across it. Lines have
+their own polygon offset switch and are never culled; an outlined polygon is.
+A back end gets a line as two triangles, culling off. Smooth lines and edge flags
+are not done. `tests/nv2a_lines` checks it against the console's pictures.
+
+## Opt-In Parts of the Pixel Stage
+
+Each has a switch of its own, off by default, and its rules from console pictures
+of `nxdk_pgraph_tests`. A back end finds them in `Nv2aRenderState` and
+`Nv2aTexture`, 0 with the switch off.
+
+- **Flat shading**, `RECOMP_FLAT_SHADING=1`. One vertex's colours for a whole
+  primitive: `SET_FLAT_SHADE_OP` 0 the last, 1 the first, which in a fan is the one
+  after the hub. Quads always take the last, polygons the first. A back end
+  gets triangles with three equal colours and need not know. Lines stay smooth.
+- **Window clip**, `RECOMP_WINDOW_CLIP=1`. Eight rectangles to draw in, or only
+  outside of. The far pixel belongs to a rectangle. Clears ignore them.
+- **Logic ops**, `RECOMP_LOGIC_OP=1`. They take the place of blending.
+- **Alpha kill and colour keys**, `RECOMP_TEXEL_KILL=1`. A dropped pixel leaves no
+  depth either. The key is held against the nearest texel, also when filtering.
+- **Depth replacement**, `RECOMP_DEPTH_REPLACE=1`, see
+  [Dot-Product Stages](#dot-product-stages).
+- **Depth clears of a part**, `RECOMP_DEPTH_CLEAR_RECT=1`. Without it every depth
+  clear fills the whole buffer.
+
+Not done: polygon stipple, smooth lines and polygons, edge flags, mip levels.
 
 ## Switches
 
@@ -523,6 +593,25 @@ the CPU rasteriser draws as before.
 | `RECOMP_TEX_ANISO` | `8` or `16`: anisotropic filtering on the CPU rasteriser, implies `RECOMP_TEX_BILINEAR`. Up to that many bilinear taps along the longer of a pixel's two texel gradients, so a floor or wall seen at a slant averages along its stretched axis instead of aliasing. Any other value leaves it off. Gradients are exact per triangle for pixel-position batches and taken one pixel over on the perspective path, which costs two more texture-coordinate evaluations per pixel, so it is slower. No mip levels. Off by default |
 | `RECOMP_FFP_FLIP_NORMALS` | light the side of a fixed-function mesh that faces the viewer, even when the title left two-sided lighting off. Not hardware behaviour: a compatibility option for a game project to turn on, off by default |
 | `RECOMP_STRIP_ALT_WINDING` | emit every odd triangle of a triangle strip with its first two vertices swapped, so all of a strip's triangles wind the same way, as a strip does on hardware. Off by default: the executor emits `(i, i+1, i+2)` for every `i`. A back end that culls, or lights two-sided, from the winding drops or back-lights every second strip triangle without it |
+
+## W-Buffers
+
+With `SET_CONTROL0` bit 16 (`Z_PERSPECTIVE_ENABLE`, Direct3D's `D3DZB_USEW`) the
+depth buffer holds the clip w. `RECOMP_WBUFFER=1` obeys it; without the switch,
+depth is the window z for every title. The rules, read off the console pictures
+of [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) (suite
+"W buffering") and kept in `nv2a_wbuffer.h`:
+
+- 1/w is linear on the screen; the depth is 1 over it, rounded down.
+- `SET_CLIP_MIN`/`MAX` are limits on w. z is not looked at, so it does not clip
+  at the near plane either.
+- Polygon offset adds its bias in depth steps. Its slope is one number per
+  triangle, w's slope where the console starts to draw it, although w's slope
+  changes from pixel to pixel. Thin slivers start elsewhere on the console in a
+  way that is not known, so their offset can differ.
+
+A back end is told through `Nv2aRenderState.w_buffer`. Not covered: float depth
+formats, and batches drawn without a transform, which keep z.
 
 ## The DMA Walk Is Opt-In
 
