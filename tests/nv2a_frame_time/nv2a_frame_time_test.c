@@ -12,6 +12,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <windows.h>
+static void nap_100ms(void) { Sleep(100); }
+#else
+#include <time.h>
+static void nap_100ms(void) { struct timespec n = { 0, 100000000 }; nanosleep(&n, NULL); }
+#endif
+
 #define MEM_BYTES 0x10000u
 static uint8_t s_mem[MEM_BYTES];
 static uint64_t s_now;
@@ -133,6 +141,23 @@ int main(int argc, char **argv)
     read_times(&longest, over);
     CHECK(longest == 200 * MS && over[0] == 1 && over[1] == 1 && over[2] == 0);
 
+    /* The line: 30 flips in one second of host time, one of them 100 ms late.
+     * The test takes a few ms of CPU time, so a CPU clock reads no such rate. */
+    if (argc != 2 || !freopen(argv[1], "w", stderr)) {
+        puts("expected a path for the log");
+        return 2;
+    }
+    nv2a_pb_exec_report();
+    for (i = 0; i < 29; i++)
+        flip_at(t += 30 * MS);
+    flip_at(t += 130 * MS);
+    nv2a_pb_exec_report();
+    /* The report goes out on the writer thread: give it up to two seconds. */
+    for (i = 0; i < 20 && !file_has(argv[1], "; longest frame 130 ms"); i++)
+        nap_100ms();
+    CHECK(file_has(argv[1], "[GPU] 30.00 fps ("));
+    CHECK(file_has(argv[1], "; longest frame 130 ms, over 50/100/250 ms: 1/1/0"));
+
     /* Each finished frame (FLIP_STALL) goes into the draw ring with its
      * time (RECOMP_SKIP_MOVIES=hold reads it): frames before the time asked
      * for are left out. */
@@ -151,21 +176,6 @@ int main(int argc, char **argv)
         n = nv2a_frame_draws_since(0, lh);
         CHECK(n == 3);
     }
-
-    /* The line: 30 flips in one second of host time, one of them 100 ms late.
-     * The test takes a few ms of CPU time, so a CPU clock reads no such rate. */
-    if (argc != 2 || !freopen(argv[1], "w", stderr)) {
-        puts("expected a path for the log");
-        return 2;
-    }
-    nv2a_pb_exec_report();
-    for (i = 0; i < 29; i++)
-        flip_at(t += 30 * MS);
-    flip_at(t += 130 * MS);
-    nv2a_pb_exec_report();
-    fflush(stderr);
-    CHECK(file_has(argv[1], "[GPU] 30.00 fps ("));
-    CHECK(file_has(argv[1], "; longest frame 130 ms, over 50/100/250 ms: 1/1/0"));
 
     printf(s_fail ? "FAIL\n" : "PASS\n");
     return s_fail;
