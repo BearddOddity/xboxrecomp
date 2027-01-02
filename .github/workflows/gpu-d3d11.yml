@@ -1,0 +1,56 @@
+# The Direct3D 11 back end: does it draw what the CPU rasteriser draws? On D3D's
+# own software device, so no graphics card is needed. tests/gpu_d3d11_*.
+name: Direct3D 11 back end
+
+on:
+  push:
+    branches-ignore: [main, contribution, gh-pages]
+    paths: &paths
+      - "src/video/gpu_*"
+      - "src/kernel/nv2a_*"
+      - "src/d3d/d3d8_swizzle.h"
+      - "tests/gpu_d3d11_*/**"
+      - "tests/gpu_hlsl/**"
+      - "tests/nv2a_backend_state/**"
+      - "tests/nv2a_bump_env/**"
+      - ".github/workflows/gpu-d3d11.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# After another push, nobody needs the answer for the one before it.
+concurrency:
+  group: gpu-d3d11-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build, draw and compare
+        shell: bash
+        run: |
+          failed=
+          for t in tests/gpu_d3d11_* tests/gpu_hlsl tests/nv2a_backend_state tests/nv2a_bump_env \
+                   tests/nv2a_backend_pipeline tests/nv2a_poly_offset; do
+            n=$(basename "$t")
+            echo "::group::$n"
+            cmake -S "$t" -B "build/$n" && cmake --build "build/$n" --config Release \
+              && ctest --test-dir "build/$n" -C Release --output-on-failure || failed="$failed $n"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
+
+      # The whole video library too, warnings and all, with the same compiler.
+      - name: Build the SDK's video part
+        shell: bash
+        run: |
+          cmake -S . -B build/sdk
+          cmake --build build/sdk --config Release --target xbox_video

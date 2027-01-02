@@ -356,7 +356,7 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 - the texture the batch samples (`nv2a_backend_decode_texture` decodes every
   format the executor can sample), with its mip level count and filter word;
 - blend, alpha, depth, colour-mask, cull and stencil state in the NV2A's own
-  enum values.
+  enum values, and polygon offset in depth steps.
 
 All calls come from the NV2A poll thread, one at a time, so a back end can
 create its window and device lazily and pump messages from `flip`.
@@ -404,6 +404,23 @@ levels, as the CPU sampler reads it. `tests/nv2a_backend_pipeline` checks each
 of these. Extend
 `Nv2aBatch` when more is needed rather than adding callbacks.
 
+### Visibility Tests
+
+A title can ask how many pixels of what it draws could be seen
+(`SET_ZPASS_PIXEL_COUNT_ENABLE`, `CLEAR_REPORT_VALUE`, `GET_REPORT`; D3D's
+`BeginVisibilityTest`), and leave out what is hidden or dim a lens flare by it.
+The CPU rasteriser counts as it draws. When a back end draws, the executor has
+nothing to count, and every answer used to be 0: nothing can be seen.
+
+A back end that can count calls `nv2a_backend_set_zpass_result` after it
+registers. Each draw then carries the number of the count it adds to
+(`Nv2aRenderState.zpass_id`), and the executor asks for a count later: at the
+end of a stretch of pushbuffer, before a semaphore release, or at a flip,
+whichever comes first. On the console the GPU writes a report before anything
+later in the stream, so these are the points where the title could miss one. All
+tests of a stretch then cost one wait for the GPU, and no draw costs one.
+`tests/nv2a_backend_state` checks it with a back end that draws nothing.
+
 ### The Direct3D 11 back end (`RECOMP_GPU_BACKEND=d3d11`)
 
 `src/video/gpu_d3d11.c` is a back end in this tree, Windows only and off unless
@@ -450,9 +467,21 @@ the CPU rasteriser draws as before.
   constant buffer is written only when its bytes change. Mapping one buffer
   with `WRITE_DISCARD` for every draw made the driver hand out a fresh copy
   each time, about an eighth of the executor thread in a race.
-- **Not done yet:** polygon offset and bump stage modes (they read zero,
-  as on the CPU route). A vertex program that writes constants sees only
-  its own vertex's writes.
+- **Visibility tests** are occlusion queries, one per count
+  (see [Visibility Tests](#visibility-tests)). A pixel that the alpha test or a
+  clip plane drops is not counted, and neither is a clear.
+- **Polygon offset:** the slope part is the rasteriser state's, the bias the
+  vertex shader's, so a bias of half a depth step is not rounded away.
+- **Filtering** follows the title: the mip level's bias and limits, the
+  anisotropy, and the border colour (or a clamp when the title gave none). The
+  CPU rasteriser reads level 0 only.
+- **Bump environment maps** are drawn as [above](#bump-environment-maps),
+  without a switch of their own. `tests/gpu_d3d11_state` compares them, the
+  borders, polygon offset and visibility tests with the CPU rasteriser on D3D's
+  software device.
+- **Not done yet:** `BRDF` and depth replacement stages, volume textures, lines
+  and w-buffers, as on the CPU route. A vertex program that writes constants
+  sees only its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
   reading back, uploading and hashing: where to look when a title runs

@@ -22,8 +22,8 @@
  * at; without a cube texture s, t), pass-through (the clamped coordinate),
  * clip plane (drops the pixel by the signs of the coordinate, else zero);
  * a stage with no texture reads (1,1,1,1) as a failed fetch does. The
- * dot-product and dependent stages are its rc_dot_stage. Bump, BRDF and
- * depth replacement read zero here too.
+ * dot-product and dependent stages are its rc_dot_stage, the bump stages its
+ * BUMPENVMAP. BRDF and depth replacement read zero here too.
  */
 #include "gpu_hlsl.h"
 
@@ -318,7 +318,7 @@ static const char k_pipeline[] =
 "  float4 scr;    /* surface width, height (real pixels), 1/16777215 */\n"
 "  float4 zclip;  /* SET_CLIP_MIN, SET_CLIP_MAX (window z), near w, on */\n"
 "  float4 aa;     /* anti-aliasing scale x, y; specular on; fog on */\n"
-"  float4 fogp;   /* fog mode, p0, p1 */\n"
+"  float4 fogp;   /* fog mode, p0, p1; polygon offset's bias */\n"
 "  float4 ts01;   /* texture scale: stage 0 s t, stage 1 s t */\n"
 "  float4 ts23;\n"
 "  uint4  cull;   /* 0 none, 1 drop front, 2 drop back, 3 all; front is CCW */\n"
@@ -335,6 +335,8 @@ static const char k_pipeline[] =
 "  float4 uvx[4]; /* per stage: scale s t, offset s t (a part of a render target) */\n"
 "  float4 qz;     /* vs_quad's window z (0..1); y z w: the eye vector */\n"
 "  uint4  zt[4];  /* per stage reading depths: width, height, GPU_DEPTH_*, border */\n"
+"  float4 bump[4];   /* per stage: bump environment matrix m00 m01 m10 m11 */\n"
+"  float4 bumpl[4];  /* per stage: luminance scale, offset */\n"
 "};\n"
 "struct VOut {\n"
 "  float4 pos : SV_Position;\n"
@@ -365,11 +367,12 @@ static const char k_pipeline[] =
 /* A surface position (real pixels, window z) and w to clip space. Every
  * term is the clip-space value times something linear in it, so D3D's
  * clipper and interpolation see the title's own projection: the near plane
- * cuts at w = near, and SET_CLIP_MIN/MAX clip window z when set. */
+ * cuts at w = near, and SET_CLIP_MIN/MAX clip window z when set. Polygon offset
+ * moves the depth alone, after that clip; its slope part is the rasteriser's. */
 "VOut vout(float sx, float sy, float z, float w, float4 d0, float4 d1, float fog,\n"
 "          float4 t0, float4 t1, float4 t2, float4 t3) {\n"
 "  VOut o;\n"
-"  o.pos = float4((sx / scr.x * 2 - 1) * w, (1 - sy / scr.y * 2) * w, z * scr.z * w, w);\n"
+"  o.pos = float4((sx / scr.x * 2 - 1) * w, (1 - sy / scr.y * 2) * w, (z + fogp.w) * scr.z * w, w);\n"
 "  o.clip = float4(zclip.w != 0 ? (z - zclip.x) * w : 1,\n"
 "                  zclip.w != 0 ? (zclip.y - z) * w : 1, w - zclip.z, 1);\n"
 "  o.sp = float4(sx, sy, 0, 0);\n"
@@ -500,10 +503,28 @@ static const char k_pipeline[] =
 "  rows |= 1u << st;\n"
 "  return true;\n"
 "}\n"
+/* The executor's BUMPENVMAP stages: an earlier stage's blue and green bytes,
+ * signed, through the stage's matrix move its coordinates; mode 7 scales what is
+ * read there by that stage's red. */
+"float4 bstage(uint st, Texture2D t, TextureCube cu, SamplerState s, uint m, uint on) {\n"
+"  uint from = (on >> 12) & 15;\n"
+"  if (from >= st) return float4(0, 0, 0, 1);\n"
+"  float4 c = R[8 + from], tc = TC[st], o;\n"
+"  float2 d = float2(dmap(c.b, 3), dmap(c.g, 3)), by;\n"
+"  by = float2(dot(bump[st].xz, d), dot(bump[st].yw, d));\n"
+"  if ((on & 0x201) == 0x201) {\n"
+"    float w, h;\n"
+"    t.GetDimensions(w, h);\n"
+"    by /= float2(w, h) * uvx[st].xy;\n"
+"  }\n"
+"  o = stage(t, cu, s, float4(tc.xy / (tc.w != 0 ? tc.w : 1) + by, 0, 1), 1, on, uvx[st]);\n"
+"  return m == 7 ? o * (bumpl[st].x * c.r + bumpl[st].y) : o;\n"
+"}\n"
 "float4 dstage(uint st, Texture2D t, TextureCube cu, SamplerState s) {\n"
 "  uint prog = misc.w, on = texon[st], m = (prog >> (5 * st)) & 31;\n"
 "  uint before = (prog >> (5 * st - 5)) & 31, first = (prog >> 5) & 31, last = (prog >> 15) & 31;\n"
 "  uint how = 0;  /* 1: a point of the texture, 3: a direction in a cube map */\n"
+"  if (m == 6 || m == 7) return bstage(st, t, cu, s, m, on);\n"
 "  float3 p = 0;\n"
 "  if (m == 15 || m == 16) {\n"
 "    uint from = (on >> 12) & 15;\n"
