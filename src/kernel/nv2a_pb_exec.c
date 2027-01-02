@@ -49,8 +49,10 @@
 #include "nv2a_wbuffer.h"
 #if defined(_WIN32)
 #include <windows.h>
+#endif
+#if defined(_MSC_VER)
 #define NV_TLS __declspec(thread)
-#else
+#else                   /* MinGW too: gcc ignores __declspec(thread) */
 #define NV_TLS __thread
 #endif
 
