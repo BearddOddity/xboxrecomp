@@ -1484,6 +1484,20 @@ typedef void (*recomp_func_t)(void);
 recomp_func_t recomp_lookup(uint32_t xbox_va);
 
 /**
+ * Switch cooperative guest contexts (a title's own user-mode threads), for a
+ * hand-written function that stands in for the title's switch routine. Only
+ * games that call it use it; src/kernel/guest_context.c says which routines
+ * it fits.
+ *
+ * old_ctx and new_ctx are the routine's context pointers, ptd the per-thread
+ * data pointer it leaves in edx, and lookup maps the address a new context
+ * starts at to its translated function.
+ */
+void recomp_guest_context_switch(uint32_t old_ctx, uint32_t new_ctx,
+                                 uint32_t ptd,
+                                 recomp_func_t (*lookup)(uint32_t));
+
+/**
  * Build the flat, directly-indexed dispatch table.
  *
  * Turns recomp_lookup from a binary search over every translated function into
