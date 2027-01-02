@@ -15,8 +15,12 @@
 
 #define W 16
 #define H 16
-#define COLOR_AT  0x10000u
-#define OTHER_AT  0x18000u
+/* Two colour surfaces of each scene's own: the back end keeps one as high as it
+ * ever was, so a scene that used the last one's would have a single height. */
+static uint32_t s_scene;
+#define COLOR_AT  (0x10000u + 0x400u * s_scene)
+#define OTHER_AT  (0x18000u + 0x400u * s_scene)
+#define EMPTY_AT  0x1C000u
 #define ZETA_AT   0x20000u
 #define POS_AT    0x40000u
 #define DIFF_AT   0x42000u
@@ -122,7 +126,9 @@ static void taller(void)
 
 static void lower(void)
 {
-    surface(OTHER_AT, H); clear(0xF3); walls(4); flip();
+    surface(OTHER_AT, H); clear(0xF3); walls(4);
+    rect(W / 2, 0, W, 2, 500.0f, 0xFFFFFFFFu);     /* not in the scene before */
+    flip();
     surface(COLOR_AT, H / 2); clear(0xF0);
     between();
 }
@@ -192,11 +198,12 @@ static void run(int check)
     for (n = 0; n < 2 * SCENES; n++) {
         uint32_t bad = 0;
         i = n % SCENES;
+        s_scene = n;
         s_z16 = n >= SCENES;
         memset(s_mem, 0x80, POS_AT);
         /* The rasteriser's clear fills its whole depth buffer, the back end's the
          * rows of the surface: start with nothing left over from the last scene. */
-        surface(OTHER_AT, H);
+        surface(EMPTY_AT, H);
         clear(0xF3);
         flip();
         k_scenes[i].draw();
