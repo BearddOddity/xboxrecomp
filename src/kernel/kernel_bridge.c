@@ -96,6 +96,20 @@ static int bridge_va_mapped(uint32_t va, uint32_t bytes)
 
     if (va < 0x1000)            /* page zero is deliberately unmapped */
         return 0;
+    /* RECOMP_EXT_VMA: memory a title committed above the RAM mirrors is as
+     * readable as RAM. Without this check a file name or buffer the title kept
+     * there was refused, and every open came back "path not found". */
+    if (end > mapped && end <= GUEST_VMEM_TOP && guest_vmem_active()) {
+        uint32_t pg = va & ~0xFFFu;
+        while ((uint64_t)pg < end) {     /* one query per region, not per page */
+            uint32_t info[7];
+            if (!guest_vmem_query(pg, info) || info[4] != 0x1000u /* MEM_COMMIT */
+                || !info[3])
+                return 0;
+            pg = info[0] + info[3];
+        }
+        return 1;
+    }
     if (end <= mapped)
         return 1;
     if (va >= XBOX_CONTIG_BASE
@@ -1809,7 +1823,14 @@ static void bridge_NtFreeVirtualMemory(void)
     uint32_t size_ptr = STACK_ARG(1);
     uint32_t free_type = STACK_ARG(2);
 
-    if (base_ptr && size_ptr) {
+    /* Both words are read below, before bridge_free_guest_pages() makes the
+     * same check, so a pointer into memory that is not there has to be
+     * answered here: it faulted on the host instead. */
+    if (!bridge_va_mapped(base_ptr, 4) || !bridge_va_mapped(size_ptr, 4)) {
+        g_eax = 0xC0000005u;                    /* STATUS_ACCESS_VIOLATION */
+        return;
+    }
+    {
         uint32_t vm_base = BRIDGE_MEM32(base_ptr);
         uint32_t vm_size = BRIDGE_MEM32(size_ptr);
         uint32_t vm_status;
@@ -1829,7 +1850,7 @@ static void bridge_NtFreeVirtualMemory(void)
      * VirtualFree, which fails, so none of it ever came back. Under
      * RECOMP_HEAP_RECLAIM a release returns the block to the heap and a
      * decommit zeroes the pages it names, since heap memory stays committed. */
-    if (xbox_HeapReclaimEnabled() && base_ptr && size_ptr) {
+    if (xbox_HeapReclaimEnabled()) {
         uint32_t vm_base = BRIDGE_MEM32(base_ptr);
         uint32_t left = xbox_HeapBlockSize(vm_base);
 
