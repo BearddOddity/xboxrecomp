@@ -36,3 +36,15 @@ else()
     target_sources(xbox_video PRIVATE fb_present_sdl.c)
     target_link_libraries(xbox_video PUBLIC SDL2::SDL2)
 endif()
+
+# gpu_vulkan.c: the executor's Vulkan back end (RECOMP_GPU_BACKEND=vulkan), for
+# testing. Off unless asked for: building it takes the Vulkan SDK.
+option(XBOXRECOMP_VULKAN "Build the Vulkan render back end (RECOMP_GPU_BACKEND=vulkan)" OFF)
+if(XBOXRECOMP_VULKAN)
+    include(gpu_vulkan_shaders.cmake)
+    gpu_vulkan_sources(xbox_video)
+    target_compile_definitions(xbox_video PRIVATE XBOXRECOMP_VULKAN)
+    if(NOT WIN32)                   # on Windows the D3D11 back end brings it
+        target_sources(xbox_video PRIVATE gpu_hlsl.c)
+    endif()
+endif()

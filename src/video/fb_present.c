@@ -41,6 +41,9 @@
 #include "keyboard.h"   /* src/input */
 #include "gpu_present.h"
 #include "gpu_d3d11.h"
+#ifdef XBOXRECOMP_VULKAN
+#include "gpu_vulkan.h"
+#endif
 #include "recomp_exit_hook.h"   /* src/platform */
 #include <stdbool.h>
 #include "pvideo_scanout.h"
@@ -728,6 +731,9 @@ void xbox_FramebufferWindowStart(void)
     /* RECOMP_GPU_BACKEND=d3d11: the host GPU draws from here on. This is the
      * first call that knows the title is about to draw (its display mode or
      * its first clear), and it is idempotent. */
+#ifdef XBOXRECOMP_VULKAN            /* or RECOMP_GPU_BACKEND=vulkan */
+    if (gpu_vulkan_backend_start() == GPU_VULKAN_NOT_ASKED)
+#endif
     gpu_d3d11_backend_start();
     if (!getenv("RECOMP_FB_WINDOW"))
         return;

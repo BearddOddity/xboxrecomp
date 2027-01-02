@@ -440,6 +440,42 @@ the CPU rasteriser draws as before.
   slower on the GPU than on the CPU. The first line also counts constant
   buffers written and left alone, and how often the rings went round.
 
+### The Vulkan back end (`RECOMP_GPU_BACKEND=vulkan`)
+
+`src/video/gpu_vulkan.c` is for testing and off twice over: it is built only with
+`-DXBOXRECOMP_VULKAN=ON`, and draws only when the switch asks for it. Without the
+option the build is what it was before. It keeps the D3D11 back end's rules for
+surfaces, shadow maps, textures and state, so what that section says of them holds
+here too.
+
+- **To build it:** the Vulkan SDK on Windows, or `libvulkan-dev` and
+  `glslang-tools` on Linux. A player needs only a graphics driver. The program
+  opens the Vulkan loader when it starts to draw, so it also runs on a PC
+  without one; the CPU rasteriser then draws.
+- **Any graphics card** with Vulkan 1.1, a graphics queue and clip distances. With
+  several, a separate card comes before the one built into the processor, and
+  software comes last. What only some cards have is used where it is there:
+  D24S8 depth (else D32S8), DXT textures (else decoded here) and depth clamping.
+- **Shaders** are `gpu_hlsl.c`'s text, compiled to SPIR-V by `glslangValidator`
+  during the build, so the two back ends run the same pixel pipeline.
+- **Different from D3D11:** vertex programs run on the CPU in the executor, and
+  culling is decided on the CPU, by the same rule.
+- **Not done yet:** macOS, vertex programs on the graphics card, and pipelines
+  kept from one run to the next: the first time a title uses a state, the driver
+  builds a pipeline for it, which can take a moment.
+
+`tests/gpu_vulkan` draws with the CPU rasteriser and then with this back end and
+compares: the D3D11 back end's own test pictures, and 127 more for clears,
+blending, stencil, texture formats and targets read in other shapes. Every test
+runs again as the least capable card would, with an upload buffer so small that
+it is always full. To check a driver, run it on that PC:
+
+```
+cmake -S tests/gpu_vulkan -B build/gpu-vulkan
+cmake --build build/gpu-vulkan --config Release
+ctest --test-dir build/gpu-vulkan -C Release --output-on-failure
+```
+
 ## Switches
 
 | Variable | Does |

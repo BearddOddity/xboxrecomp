@@ -1,0 +1,91 @@
+# The Vulkan back end: does it build with each system's compiler, and does it
+# draw what the CPU rasteriser draws? On Mesa's software driver, so no graphics
+# card is needed, with the validation layer watching for anything another
+# maker's driver would not allow. tests/gpu_vulkan.
+name: Vulkan back end
+
+on:
+  push:
+    branches-ignore: [main, contribution, gh-pages]
+    paths: &paths
+      - "src/video/gpu_*"
+      - "src/video/CMakeLists.txt"
+      - "src/kernel/nv2a_*"
+      - "tests/gpu_vulkan/**"
+      - "tests/gpu_d3d11_*/**"
+      - ".github/workflows/gpu-vulkan.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# After another push, nobody needs the answer for the one before it.
+concurrency:
+  group: gpu-vulkan-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  VK_LOADER_LAYERS_ENABLE: "*validation"
+
+jobs:
+  linux:
+    name: on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get Vulkan
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libvulkan-dev glslang-tools mesa-vulkan-drivers vulkan-validationlayers
+
+      - name: Build
+        run: |
+          cmake -S tests/gpu_vulkan -B build/gpu-vulkan -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/gpu-vulkan --parallel
+
+      - name: Draw and compare
+        run: ctest --test-dir build/gpu-vulkan --output-on-failure --parallel 4
+
+  windows:
+    name: on windows-2022
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      # MSYS2 comes with the runner; the compiler stays Visual Studio's.
+      - name: Get Vulkan
+        run: |
+          p=mingw-w64-ucrt-x86_64
+          /c/msys64/usr/bin/pacman -Sy --noconfirm --needed $p-vulkan-headers $p-vulkan-loader \
+            $p-vulkan-validation-layers $p-glslang $p-mesa
+          mkdir -p vulkan/include
+          cp -r /c/msys64/ucrt64/include/vulkan /c/msys64/ucrt64/include/vk_video vulkan/include/
+          ls /c/msys64/ucrt64/bin | grep -i vulkan
+          find /c/msys64/ucrt64 -name '*lvp*' -o -name '*validation*.json'
+
+      - name: Build
+        run: |
+          cmake -S tests/gpu_vulkan -B build/gpu-vulkan -A x64 \
+            -DVulkan_INCLUDE_DIR="$(cygpath -m "$PWD/vulkan/include")" \
+            -DGLSLANG_VALIDATOR=C:/msys64/ucrt64/bin/glslangValidator.exe
+          cmake --build build/gpu-vulkan --config Release --parallel
+
+      - name: Draw and compare
+        run: |
+          cp "$(ls /c/msys64/ucrt64/bin/*vulkan-1.dll | head -1)" build/gpu-vulkan/Release/vulkan-1.dll
+          export PATH="$PATH:/c/msys64/ucrt64/bin"
+          export VK_DRIVER_FILES="$(cygpath -w "$(find /c/msys64/ucrt64/share/vulkan/icd.d -name 'lvp*.json' | head -1)")"
+          export VK_ADD_LAYER_PATH='C:\msys64\ucrt64\bin;C:\msys64\ucrt64\share\vulkan\explicit_layer.d'
+          ctest --test-dir build/gpu-vulkan -C Release --output-on-failure --parallel 4

@@ -100,7 +100,13 @@ void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 
 /* The window is opened by xbox_HostWindowMain, on the main thread. */
+#ifdef XBOXRECOMP_VULKAN
+#include "gpu_vulkan.h"
+/* RECOMP_GPU_BACKEND=vulkan: the host GPU draws from here on (fb_present.c). */
+void xbox_FramebufferWindowStart(void) { gpu_vulkan_backend_start(); }
+#else
 void xbox_FramebufferWindowStart(void) {}
+#endif
 
 /* The back slot is filled: make it the ready one. An unshown ready frame is
  * overwritten (dropped), never waited for. */
