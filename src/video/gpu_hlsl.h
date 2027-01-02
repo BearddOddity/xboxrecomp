@@ -83,8 +83,10 @@ const char *gpu_hlsl_pipeline(void);
 /* Constant-buffer layouts the shaders above declare. Sizes are multiples
  * of 16 bytes, as D3D11 requires. */
 typedef struct {
-    float    scr[4];        /* surface width, height (real pixels), 1/16777215, - */
-    float    zclip[4];      /* SET_CLIP_MIN, SET_CLIP_MAX (window z), near w, on */
+    float    scr[4];        /* surface width, height (real pixels), 1/16777215; polygon
+                               offset's scale, for ps_comb_w */
+    float    zclip[4];      /* SET_CLIP_MIN, SET_CLIP_MAX, near w; 1 when they clip, 2
+                               added for a w-buffer */
     float    aa[4];         /* anti-aliasing scale x, y (vertex programs), specular on, fog on */
     float    fogp[4];       /* fog mode, p0, p1; polygon offset's bias, in depth steps */
     float    ts[4][2];      /* texture-coordinate scale s, t per stage (vertex programs) */

@@ -368,14 +368,22 @@ static const char k_pipeline[] =
  * term is the clip-space value times something linear in it, so D3D's
  * clipper and interpolation see the title's own projection: the near plane
  * cuts at w = near, and SET_CLIP_MIN/MAX clip window z when set. Polygon offset
- * moves the depth alone, after that clip; its slope part is the rasteriser's. */
+ * moves the depth alone, after that clip; its slope part is the rasteriser's.
+ *
+ * With a w-buffer (zclip.w 2, or 3 with SET_CLIP_MIN/MAX) the depth is w, which
+ * is not linear over the screen as D3D wants a vertex's depth to be: it goes to
+ * ps_comb_w in sp.z, and the clip is by w. */
 "VOut vout(float sx, float sy, float z, float w, float4 d0, float4 d1, float fog,\n"
 "          float4 t0, float4 t1, float4 t2, float4 t3) {\n"
 "  VOut o;\n"
 "  o.pos = float4((sx / scr.x * 2 - 1) * w, (1 - sy / scr.y * 2) * w, (z + fogp.w) * scr.z * w, w);\n"
 "  o.clip = float4(zclip.w != 0 ? (z - zclip.x) * w : 1,\n"
 "                  zclip.w != 0 ? (zclip.y - z) * w : 1, w - zclip.z, 1);\n"
-"  o.sp = float4(sx, sy, 0, 0);\n"
+"  if (zclip.w >= 2) {\n"
+"    o.pos.z = 0;\n"
+"    o.clip.xy = zclip.w == 3 ? float2(w - zclip.x, zclip.y - w) : float2(1, 1);\n"
+"  }\n"
+"  o.sp = float4(sx, sy, w, 0);\n"
 "  o.d0 = d0; o.d1 = d1;\n"
 "  o.fog = float4(fog, 0, 0, 0);\n"
 "  o.t0 = t0; o.t1 = t1; o.t2 = t2; o.t3 = t3;\n"
@@ -701,6 +709,13 @@ static const char k_pipeline[] =
 "  c = saturate(c);\n"
 "  alpha_test(c.a);\n"
 "  return c;\n"
+"}\n"
+/* ps_comb with a w-buffer: w over the triangle as any coordinate is, and polygon
+ * offset with the steeper of its own slopes. */
+"float4 ps_comb_w(VOut i, out float depth : SV_Depth) : SV_Target {\n"
+"  float w = i.sp.z, m = max(abs(ddx(w)), abs(ddy(w)));\n"
+"  depth = saturate((w + fogp.w + scr.w * m) * scr.z);\n"
+"  return ps_comb(i);\n"
 "}\n"
 /* A clear the views' own clears cannot do (part of a surface, or some
  * colour channels): a triangle over the viewport, which is the clear's

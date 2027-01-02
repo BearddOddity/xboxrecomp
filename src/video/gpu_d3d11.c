@@ -90,7 +90,7 @@ static ID3D11Device          *s_dev;
 static ID3D11DeviceContext   *s_ctx;
 static ID3D11VertexShader    *s_vs_screen, *s_vs_quad;
 static ID3D11GeometryShader  *s_gs_cull;
-static ID3D11PixelShader     *s_ps_comb, *s_ps_fill;
+static ID3D11PixelShader     *s_ps_comb, *s_ps_comb_w, *s_ps_fill;
 static ID3D11InputLayout     *s_layout_screen;
 static ID3D11Buffer          *s_cb_draw, *s_cb_comb, *s_cb_vpc;
 /* Vertex and index data, appended draw after draw (gpu_ring.h). */
@@ -1752,6 +1752,10 @@ static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aV
     c.zclip[2] = 1e-6f;
     c.zclip[3] = r->depth_max > r->depth_min ? 1.0f : 0.0f;
     c.fogp[3] = r->poly_offset_bias;
+    if (r->w_buffer) {
+        c.zclip[3] += 2.0f;
+        c.scr[3] = r->poly_offset_scale;
+    }
     if (vp) {
         c.aa[0] = vp->aa_sx;
         c.aa[1] = vp->aa_sy;
@@ -1845,7 +1849,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     sc.right = (LONG)(ns->clip_x + ns->width < w ? ns->clip_x + ns->width : w);
     sc.bottom = (LONG)(ns->clip_y + ns->height < h ? ns->clip_y + ns->height : h);
     ID3D11DeviceContext_RSSetScissorRects(s_ctx, 1, &sc);
-    ID3D11DeviceContext_RSSetState(s_ctx, raster_state(r->poly_offset_scale));
+    ID3D11DeviceContext_RSSetState(s_ctx, raster_state(r->w_buffer ? 0.0f : r->poly_offset_scale));
     argb_to_rgba(r->blend_color, bf);
     if (r->blend_enable && (r->blend_src == 0x8003 || r->blend_src == 0x8004
                             || r->blend_dst == 0x8003 || r->blend_dst == 0x8004))
@@ -1874,7 +1878,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
         if (srv[i])
             ID3D11ShaderResourceView_Release(srv[i]);
     ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 4, smp);
-    ID3D11DeviceContext_PSSetShader(s_ctx, s_ps_comb, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(s_ctx, z && r->w_buffer ? s_ps_comb_w : s_ps_comb, NULL, 0);
     if (z && ((r->depth_test_enable && r->depth_write) || r->stencil_enable))
         z->wseq = ++s_wseq;
     if (s) {
@@ -2361,7 +2365,8 @@ static int make_shaders(void)
     ID3DBlob *ps = compile(src, "pipeline", "ps_comb", "ps_5_0", fl);
     ID3DBlob *vq = compile(src, "pipeline", "vs_quad", "vs_5_0", fl);
     ID3DBlob *pf = compile(src, "pipeline", "ps_fill", "ps_5_0", fl);
-    int ok = vs && gs && ps && vq && pf;
+    ID3DBlob *pw = compile(src, "pipeline", "ps_comb_w", "ps_5_0", fl);
+    int ok = vs && gs && ps && vq && pf && pw;
 
     if (ok)
         ok = SUCCEEDED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(vs),
@@ -2376,12 +2381,15 @@ static int make_shaders(void)
           && SUCCEEDED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(vq),
                            ID3D10Blob_GetBufferSize(vq), NULL, &s_vs_quad))
           && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pf),
-                           ID3D10Blob_GetBufferSize(pf), NULL, &s_ps_fill));
+                           ID3D10Blob_GetBufferSize(pf), NULL, &s_ps_fill))
+          && SUCCEEDED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(pw),
+                           ID3D10Blob_GetBufferSize(pw), NULL, &s_ps_comb_w));
     if (vs) ID3D10Blob_Release(vs);
     if (gs) ID3D10Blob_Release(gs);
     if (ps) ID3D10Blob_Release(ps);
     if (vq) ID3D10Blob_Release(vq);
     if (pf) ID3D10Blob_Release(pf);
+    if (pw) ID3D10Blob_Release(pw);
     return ok;
 }
 
