@@ -325,6 +325,18 @@ static void kills(void)
                 rect(0, 0, W / 2, H, 2000, 0, 1, 0xFF0080FFu);
                 picture("texel kill", (int)(1000 * st + 10 * i + kill), 0);
             }
+    for (kill = 3; kill < 5; kill++) {             /* a pass that draws depths alone */
+        stage(0, TEX_AT, 0x06, 0, 1, NEAREST, kill);
+        clear(0xFF101010u);
+        depth(1, 0x201, 1);
+        m(0x0358, 0);
+        textured(1, 8);
+        rect(0, 0, W, H, 1000, 0, 1, ~0u);
+        m(0x0358, 0x01010101u);
+        textured(0, 4);
+        rect(0, 0, W, H, 2000, 0, 1, 0xFF0080FFu);
+        picture("texel kill, depth only", (int)kill, 0);
+    }
     for (kill = 1; kill < 8; kill++) {             /* filtered, the key by the nearest texel */
         stage(0, TEX_AT, 0x06, 0, 1, LINEAR, kill);
         clear(0xFF101010u);
