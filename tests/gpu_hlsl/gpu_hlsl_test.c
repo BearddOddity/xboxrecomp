@@ -290,7 +290,7 @@ static void text_cases(const char *dir)
     }
     /* The C constant buffers lay out as the HLSL ones: float4 rows. */
     {
-        CHECK(sizeof(GpuDrawCB) == 128 && sizeof(GpuCombCB) == 752);
+        CHECK(sizeof(GpuDrawCB) == 144 && sizeof(GpuCombCB) == 752);
         CHECK(offsetof(GpuCombCB, texon) == 448 && offsetof(GpuCombCB, fill) == 464);
         CHECK(offsetof(GpuCombCB, uvx) == 480 && offsetof(GpuCombCB, qz) == 544);
         CHECK(offsetof(GpuCombCB, zt) == 560);

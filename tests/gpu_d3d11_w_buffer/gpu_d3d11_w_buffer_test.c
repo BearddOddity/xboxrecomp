@@ -160,9 +160,22 @@ static void clipped(void)
 static void nearer(void)  { clear(0xFFFF); slanted(RED); offset(0, -8); slanted(GREEN); }
 static void further(void) { clear(0xFFFF); slanted(RED); offset(0, 8); slanted(GREEN); }
 
-/* The slope of w at column x is w * w * 7 / 128000: 157 in column 7, 191 in 8. */
-static void slope(void)  { clear(0xFFFF); offset(1, 0); slanted(RED); offset(0, 0); wall(2000, 2000, GREEN); }
-static void slope3(void) { clear(0xFFFF); offset(3, 0); slanted(RED); offset(0, 0); wall(2000, 2000, GREEN); }
+/* A triangle has one slope, that of w where it starts: w * w * 7 / 128000 at x = 1,
+ * 61. Three of them move column 8 past the second wall, and six column 7. */
+static void slope(void)  { clear(0xFFFF); offset(3, 0); slanted(RED); offset(0, 0); wall(2000, 2000, GREEN); }
+static void slope6(void) { clear(0xFFFF); offset(6, 0); slanted(RED); offset(0, 0); wall(2000, 2000, GREEN); }
+
+/* w is 2000.75: rounded down, before and after an offset, it is not behind 2000. */
+static void whole(void)
+{
+    clear(0xFFFF); wall(2000, 2000, RED);
+    m(0x0354, 0x203); wall(2000.75f, 2000.75f, GREEN); m(0x0354, 0x201);   /* LEQUAL */
+}
+static void whole_off(void)
+{
+    clear(0xFFFF); wall(2000, 2000, RED);
+    m(0x0354, 0x203); offset(0, 0.5f); wall(2000.25f, 2000.25f, GREEN); m(0x0354, 0x201);
+}
 
 /* What is drawn without depth writes leaves none behind. */
 static void unwritten(void)
@@ -181,7 +194,9 @@ static const struct { const char *name; void (*draw)(void); const char *want; } 
     { "offset nearer",    nearer,    "GGGGGGGGGGGGGGGG" },
     { "offset further",   further,   "RRRRRRRRRRRRRRRR" },
     { "offset by slope",  slope,     "RRRRRRRRGGGGGGGG" },
-    { "offset by slopes", slope3,    "RRRRRRRGGGGGGGGG" },
+    { "offset by slopes", slope6,    "RRRRRRRGGGGGGGGG" },
+    { "whole steps",      whole,     "GGGGGGGGGGGGGGGG" },
+    { "whole steps, offset", whole_off, "GGGGGGGGGGGGGGGG" },
     { "no depth writes",  unwritten, "RRRRRRRRRGGGGGGG" },
 };
 #define SCENES (sizeof k_scenes / sizeof k_scenes[0])
@@ -241,9 +256,11 @@ int main(void)
 {
 #ifdef _WIN32
     _putenv("RECOMP_RASTER_THREADS=1");
+    _putenv("RECOMP_WBUFFER=1");
     _putenv("RECOMP_GPU_BACKEND=d3d11");
 #else
     setenv("RECOMP_RASTER_THREADS", "1", 1);
+    setenv("RECOMP_WBUFFER", "1", 1);
 #endif
     state();
     run("rasteriser");

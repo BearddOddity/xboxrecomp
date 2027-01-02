@@ -1770,7 +1770,9 @@ static int cull_mode(const Nv2aRenderState *r, uint32_t out[4])
     return out[0] != 0;
 }
 
-static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aVpBatch *vp)
+/* 1: the batch goes through gs_cull. */
+static int draw_cb(uint32_t w, uint32_t h, const D3D11_RECT *clip, const Nv2aRenderState *r,
+                   const Nv2aVpBatch *vp)
 {
     GpuDrawCB c;
     int i, culls;
@@ -1787,6 +1789,10 @@ static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aV
     if (r->w_buffer) {
         c.zclip[3] += 2.0f;
         c.scr[3] = r->poly_offset_scale;
+        c.area[0] = (float)clip->left;
+        c.area[1] = (float)clip->top;
+        c.area[2] = (float)clip->right;
+        c.area[3] = (float)clip->bottom;
     }
     if (vp) {
         c.aa[0] = vp->aa_sx;
@@ -1810,7 +1816,7 @@ static int draw_cb(uint32_t w, uint32_t h, const Nv2aRenderState *r, const Nv2aV
     c.atest[1] = r->alpha_func;
     c.atest[2] = r->alpha_ref & 0xFF;
     cbuffer_set(s_cb_draw, &c, sizeof c);
-    return culls;
+    return culls || r->w_buffer;
 }
 
 /* Bind the target, its depth buffer, states, stages and constants shared by
@@ -1898,7 +1904,7 @@ static int bind_common(const Nv2aSurface *ns, const Nv2aRenderState *r,
     }
     memcpy(cc.zt, zt, sizeof cc.zt);
     cbuffer_set(s_cb_comb, &cc, sizeof cc);
-    ID3D11DeviceContext_GSSetShader(s_ctx, draw_cb(w, h, r, vp) ? s_gs_cull : NULL, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(s_ctx, draw_cb(w, h, &sc, r, vp) ? s_gs_cull : NULL, NULL, 0);
     cbs[0] = s_cb_draw;
     cbs[1] = s_cb_comb;
     cbs[2] = s_cb_vpc;
