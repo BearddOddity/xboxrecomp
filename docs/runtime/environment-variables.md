@@ -138,6 +138,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_FFP_TRACE` | off | Matrix and first vertices of the first fixed-function batches. | `nv2a_pb_exec.c` |
 | `RECOMP_LOGIC_OP=1` | off | Obeys logic ops (`D3DRS_LOGICOP`): XOR and the like between a pixel and what is under it, instead of blending. Off, they are ignored. | `nv2a_pb_exec.c` |
 | `RECOMP_VSH_TRACE=N` | 0 | Prints N vertex-program batches. | `nv2a_pb_exec.c` |
+| `RECOMP_VSH_BATCH=1` | off | Runs a batch's vertex program for 8 vertices at a time instead of one, and once for a vertex that is used again. The same vertices, about 4 times faster. For titles drawn without a GPU back end. | `nv2a_pb_exec.c`, `nv2a_vsh_interp.c` |
 | `RECOMP_VSH_DUMP` | off | Vertex-program constant traffic. | `nv2a_vsh_interp.c` |
 | `RECOMP_FRAME_TRACE` | off | Traces one frame in detail. | `nv2a_pb_exec.c` |
 | `RECOMP_FRAME_TRACE_METHODS` | off | With the above: every method of the traced frame, less the bulk uploads. | `nv2a_pb_exec.c` |
