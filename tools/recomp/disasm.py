@@ -21,6 +21,10 @@ COND_JUMPS = frozenset({
     "jl", "jge", "jle", "jg", "jcxz", "jecxz",
 }) | LOOP_JUMPS
 
+# Newer CPUs give an F3 prefix a meaning on these, and Capstone names them for
+# it. The Pentium III ignores the prefix.
+_IGNORED_F3 = {"tzcnt": "bsf", "lzcnt": "bsr", "pause": "nop"}
+
 
 @dataclass
 class Instruction:
@@ -41,6 +45,15 @@ class Instruction:
     memory_refs: list = field(default_factory=list)
     imm_values: list = field(default_factory=list)
     regs_written: list = field(default_factory=list)
+
+    # A lock prefix. Capstone writes it into the mnemonic ("lock add"); here
+    # the mnemonic is the bare one, so every rule that goes by mnemonic, the
+    # flag rules above all, sees the instruction it knows.
+    locked: bool = False
+
+    def __post_init__(self):
+        if self.mnemonic.startswith("lock "):
+            self.mnemonic, self.locked = self.mnemonic[5:], True
 
     @property
     def is_call(self):
@@ -210,7 +223,7 @@ class Disassembler:
         insn = Instruction(
             address=cs_insn.address,
             size=cs_insn.size,
-            mnemonic=cs_insn.mnemonic,
+            mnemonic=_IGNORED_F3.get(cs_insn.mnemonic, cs_insn.mnemonic),
             op_str=cs_insn.op_str,
             bytes_hex=cs_insn.bytes.hex(),
             groups=tuple(cs_insn.groups),

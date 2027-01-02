@@ -1,6 +1,6 @@
 # xbox_kernel — Xbox Kernel Replacement Layer
 
-Replaces all 371 Xbox kernel exports (347 function ordinals + 24 data exports) with Win32 equivalents. This is the foundation layer that every recompiled game needs — it provides memory layout, file I/O, threading, synchronization, and hardware abstraction.
+Replaces all 371 Xbox kernel exports (337 function ordinals + 34 data exports) with Win32 equivalents. This is the foundation layer that every recompiled game needs — it provides memory layout, file I/O, threading, synchronization, and hardware abstraction.
 
 All 371 ordinals are routed: every export now has either a per-ordinal `bridge_*` wrapper (real implementation or a documented stub) or a kernel data export entry. Verified by `tools/kernel_audit/test_bridge_ordinals.py`, which cross-checks routing, argument sizes, and data exports against the reference export table.
 
@@ -114,22 +114,24 @@ The `xbe_parser` tool outputs these values for any XBE.
 
 ## Kernel Thunk Table
 
-The Xbox kernel exposes functions via ordinal numbers. Games import them through a thunk table at a fixed address. We reproduce this:
+The Xbox kernel exposes functions via ordinal numbers. A title imports them through its thunk table: a run of `0x80000000 | ordinal` entries that ends with a 0. The table's address is different in every title, so `xbox_MemoryLayoutInit()` reads it from the XBE header.
 
-```c
-// The thunk table lives at the same Xbox VA as the original
-#define XBOX_KERNEL_THUNK_TABLE_BASE  0x0036B7C0
-#define XBOX_KERNEL_THUNK_TABLE_SIZE  147
+`xbox_kernel_bridge_init()` then replaces each entry in guest memory:
 
-// Each entry maps ordinal → function pointer (as synthetic VA)
-extern ULONG_PTR xbox_kernel_thunk_table[147];
+- a function import becomes a synthetic address (`0xFE000000 + slot * 4`), which the dispatcher routes to the function's bridge
+- a data import becomes the address of the value in the kernel data area
+
+A function import that has no bridge is reported on stderr at start-up, one line for each:
+
+```
+  [KERNEL] unbridged function thunk: ordinal <n> (slot <n>, VA 0x<address>)
 ```
 
 ### Initialization
 
 ```c
-xbox_kernel_init();         // Populate thunk table with ordinal → function mappings
-xbox_kernel_bridge_init();  // Write thunk entries into Xbox memory, set up kernel data area
+xbox_kernel_init();         // Open the kernel log (xbox_kernel.log), set up the host side
+xbox_kernel_bridge_init();  // Connect the title's imports, set up the kernel data area
 ```
 
 ### Kernel Data Exports
@@ -143,8 +145,9 @@ Some kernel ordinals are data exports (not functions). We allocate a kernel data
 #define KDATA_HARDWARE_INFO     0x000  // XBOX_HARDWARE_INFO struct
 #define KDATA_KRNL_VERSION      0x010  // XBOX_KRNL_VERSION struct
 #define KDATA_TICK_COUNT        0x020  // KeTickCount (updated by timer)
-#define KDATA_HD_KEY            0x030  // XboxHDKey (16 bytes)
-#define KDATA_EEPROM_KEY        0x050  // XboxEEPROMKey (16 bytes)
+#define KDATA_HD_KEY            0x100  // XboxHDKey (16 bytes)
+#define KDATA_SYSTEM_TIME       0x720  // KeSystemTime (updated by the hardware thread)
+#define KDATA_EEPROM_KEY        0x7C0  // XboxEEPROMKey (16 bytes)
 // ... more at documented offsets
 ```
 

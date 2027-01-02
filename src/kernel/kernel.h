@@ -471,14 +471,11 @@ typedef VOID (*PIO_APC_ROUTINE)(
  * ============================================================================ */
 
 /*
- * The kernel thunk table is an array of function pointers at a game-specific VA.
+ * The kernel thunk table is an array of imported ordinals at a game-specific VA.
  * The address is parsed from the XBE header at runtime. Game code calls kernel
- * functions via: call [thunk_addr]. We fill this table with our xbox_* implementations.
- *
- * Legacy define for backward compatibility (Burnout 3 address).
- * New code should use xbox_kernel_set_thunk_address() instead.
+ * functions via: call [thunk_addr]. xbox_kernel_bridge_init() replaces each
+ * ordinal with an address the dispatcher routes to our implementation.
  */
-#define XBOX_KERNEL_THUNK_TABLE_BASE  0x0036B7C0  /* default; overridden at runtime */
 /* The real kernel's export directory has 378 slots, of which 371 are exported
  * (ordinals 367-373 are null). Verified identical in xboxkrnl.exe from builds
  * 3944, 4039 and 5455, so this is stable across the console's life. The old
@@ -495,7 +492,6 @@ typedef VOID (*PIO_APC_ROUTINE)(
  * Set the kernel thunk table address for the current game.
  * Call this BEFORE xbox_kernel_bridge_init(). The address is parsed
  * from the XBE header's KernelImageThunkAddress field.
- * If not called, the default (a legacy title's 0x0036B7C0) is used.
  */
 void xbox_kernel_set_thunk_address(uint32_t xbox_va, uint32_t count);
 
@@ -506,9 +502,7 @@ void xbox_kernel_set_thunk_address(uint32_t xbox_va, uint32_t count);
  */
 void xbox_kernel_get_thunk_address(uint32_t *xbox_va, uint32_t *count);
 
-extern ULONG_PTR xbox_kernel_thunk_table[XBOX_KERNEL_THUNK_TABLE_SIZE];
-
-/* Initialize the thunk table - must be called before game code runs */
+/* Open the kernel log and set up the host side - before game code runs */
 void xbox_kernel_init(void);
 void xbox_kernel_shutdown(void);
 
@@ -842,11 +836,11 @@ typedef struct {
     long max_turn_us, max_wait_us;
     int max_turn_kind;                  /* XBOX_GUEST_CPU_* */
     uint32_t max_turn_where;
-    /* Of the window (since the last reset, or since the first read), how
-     * long no guest code ran: every guest thread blocked, or in a kernel
-     * call. Low free time with frames short of the title's rate means its
-     * own code is the limit; high, that it is waiting on something. */
-    long free_us, window_us;
+    /* Of the window (since the last reset, or since the lock was turned
+     * on), how long no guest code ran: every guest thread blocked, or in a
+     * kernel call. Low free time with frames short of the title's rate means
+     * its own code is the limit; high, that it is waiting on something. */
+    uint64_t free_ns, window_ns;
 } XboxGuestCpuStats;
 void     xbox_GuestCpuStatsGet(XboxGuestCpuStats *out, int reset);
 void     xbox_GuestCpuReport(void);     /* the [GUEST] line, once per 600 vblanks */
@@ -892,7 +886,7 @@ VOID    __stdcall xbox_HalReturnToFirmware(ULONG Routine);
 ULONG   __stdcall xbox_HalReadSMCTrayState(PULONG TrayState, PULONG TrayStateChangeCount);
 VOID    __stdcall xbox_HalClearSoftwareInterrupt(KIRQL RequestIrql);
 VOID    __stdcall xbox_HalRequestSoftwareInterrupt(KIRQL RequestIrql);
-VOID    __stdcall xbox_HalDisableSystemInterrupt(ULONG BusInterruptLevel, KIRQL Irql);
+VOID    __stdcall xbox_HalDisableSystemInterrupt(ULONG BusInterruptLevel);
 ULONG   __stdcall xbox_HalGetInterruptVector(ULONG BusInterruptLevel, PKIRQL Irql);
 VOID    __stdcall xbox_HalInitiateShutdown(void);
 BOOLEAN __stdcall xbox_HalIsResetOrShutdownPending(void);
@@ -1077,9 +1071,9 @@ extern PVOID xbox_IoCompletionObjectType;
 extern PVOID xbox_IoFileObjectType;
 
 VOID    __stdcall xbox_IoInitializeIrp(PVOID Irp, USHORT PacketSize, CCHAR StackSize);
-VOID    __stdcall xbox_IoStartNextPacket(PVOID DeviceObject, BOOLEAN Cancelable);
-VOID    __stdcall xbox_IoStartNextPacketByKey(PVOID DeviceObject, BOOLEAN Cancelable, ULONG Key);
-VOID    __stdcall xbox_IoStartPacket(PVOID DeviceObject, PVOID Irp, PULONG Key, PVOID CancelFunction);
+VOID    __stdcall xbox_IoStartNextPacket(PVOID DeviceObject);
+VOID    __stdcall xbox_IoStartNextPacketByKey(PVOID DeviceObject, ULONG Key);
+VOID    __stdcall xbox_IoStartPacket(PVOID DeviceObject, PVOID Irp, PULONG Key);
 NTSTATUS __stdcall xbox_IoSetIoCompletion(PVOID IoCompletion, PVOID KeyContext, PVOID ApcContext, NTSTATUS IoStatus, ULONG_PTR IoStatusInformation);
 VOID    __stdcall xbox_IoMarkIrpMustComplete(PVOID Irp);
 NTSTATUS __stdcall xbox_IoSynchronousDeviceIoControlRequest(ULONG IoControlCode, PVOID DeviceObject, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength, PULONG ReturnedOutputBufferLength, BOOLEAN InternalDeviceIoControl);

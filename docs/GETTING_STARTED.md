@@ -25,9 +25,9 @@ analysis half, and reports of what breaks on the OpenGL path are welcome.
 - **CMake 3.20+**
 - A C compiler: **Visual Studio 2022** (MSVC, C/C++ desktop workload) on
   Windows; GCC or Clang elsewhere
-- **Linux**: `bash tools/linux/install_deps.sh` installs SDL2, libepoxy,
-  OpenSSL and ffmpeg for the OpenGL backend (apt/pacman/dnf, needs sudo)
-- **macOS**: `brew install cmake sdl2 libepoxy pkg-config openssl@3`
+- **Linux**: `bash tools/linux/install_deps.sh` installs SDL2, libepoxy
+  and ffmpeg for the OpenGL backend (apt/pacman/dnf, needs sudo)
+- **macOS**: `brew install cmake sdl2 libepoxy pkg-config`
 - An original Xbox game disc image (ISO/XISO) — you must own the game
 
 > **On the `py -3` in every command below.** That is the Windows Python

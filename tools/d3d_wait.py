@@ -25,8 +25,7 @@ wait was. So a global the code also loads where it writes the GPU's
 semaphore-release command -- the pushbuffer header 0x00041D70, which is how
 D3D asks the GPU to move that word -- ranks first.
 
-Nothing here names a game; tools.env_probe runs it itself when it finds
-game/default.xbe.
+Nothing here names a game.
 """
 
 from __future__ import annotations
@@ -144,7 +143,7 @@ def main(argv=None):
         return 1
     for g, n in found[:3]:
         print("0x%08X  %d wait(s) read GPU progress through it" % (g, n))
-    print("\nAdd to recomp.env (with RECOMP_PB_EXEC=1 the pushbuffer executor"
+    print("\nSet for this title (with RECOMP_PB_EXEC=1 the pushbuffer executor"
           " answers the wait; without it the GPU reads as always caught up):")
     if offs != OFFSETS[0]:
         print("(device fields at +0x%X/+0x%X, not the stock +0x2C/+0x30)" % offs)

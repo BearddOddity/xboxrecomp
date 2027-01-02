@@ -242,6 +242,25 @@ static int find_value_cap(USAGE usage, HIDP_VALUE_CAPS *out)
     return found;
 }
 
+/* HidP_GetUsageValue hands out the field's bits without the sign, so a stick
+ * that counts from below zero needs it put back. And some descriptors give an
+ * unsigned maximum in too few bytes (0xFFFF in two reads as -1): the range is
+ * then what the field can hold. */
+static LONG axis_fix(HIDP_VALUE_CAPS *vc, ULONG value)
+{
+    unsigned bits = vc->BitSize;
+
+    if (!bits || bits > 31)
+        return (LONG)value;
+    if (vc->LogicalMin >= 0 && vc->LogicalMax <= vc->LogicalMin) {
+        vc->LogicalMin = 0;
+        vc->LogicalMax = (LONG)((1ul << bits) - 1);
+    }
+    if (vc->LogicalMin < 0 && (value & (1ul << (bits - 1))))
+        return (LONG)value - (LONG)(1ul << bits);
+    return (LONG)value;
+}
+
 static int get_axis(USAGE usage, const BYTE *report, DWORD report_len,
                     LONG *raw, HIDP_VALUE_CAPS *vc)
 {
@@ -255,7 +274,7 @@ static int get_axis(USAGE usage, const BYTE *report, DWORD report_len,
                            usage, &value, s_dev.prep, (PCHAR)report,
                            report_len) != HIDP_STATUS_SUCCESS)
         return 0;
-    *raw = (LONG)value;
+    *raw = axis_fix(vc, value);
     return 1;
 }
 
@@ -540,11 +559,13 @@ static LRESULT CALLBACK hid_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcA(h, m, w, l);
 }
 
+/* Lists what is plugged in. Being listed does not make a pad connected: its
+ * first report does (publish_state), since one that never sent any could not
+ * be told apart when it is unplugged and would hold port 0 for good. */
 static void log_hid_devices(void)
 {
     UINT n = 0, i, size;
     RAWINPUTDEVICELIST *list;
-    int found_gamepad = 0;
 
     if (GetRawInputDeviceList(NULL, &n, sizeof(RAWINPUTDEVICELIST)) == (UINT)-1
             || !n)
@@ -576,17 +597,8 @@ static void log_hid_devices(void)
                 (unsigned long)info.hid.dwVendorId,
                 (unsigned long)info.hid.dwProductId, name);
         fflush(stderr);
-        if (info.hid.usUsagePage == HID_USAGE_PAGE_GENERIC
-                && (info.hid.usUsage == 0x04 || info.hid.usUsage == 0x05
-                    || info.hid.usUsage == 0x08))
-            found_gamepad = 1;
     }
     free(list);
-    if (found_gamepad) {
-        EnterCriticalSection(&s_lock);
-        InterlockedExchange(&s_connected, 1);
-        LeaveCriticalSection(&s_lock);
-    }
 }
 
 /* ---- vendor-report controllers (profiles in hid_profiles.c) ------------ */
@@ -617,7 +629,8 @@ static int path_state(const char *path)
     return st;
 }
 
-static void path_set(const char *path, int state)
+/* Returns 0 when the table is full and the path was not recorded. */
+static int path_set(const char *path, int state)
 {
     int i, slot = -1;
     EnterCriticalSection(&s_lock);
@@ -635,6 +648,7 @@ static void path_set(const char *path, int state)
             snprintf(s_paths[slot].path, sizeof s_paths[slot].path, "%s", path);
     }
     LeaveCriticalSection(&s_lock);
+    return slot >= 0;
 }
 
 static void path_to_utf8(const WCHAR *w, char *out, size_t cap)
@@ -830,7 +844,10 @@ static void open_vendor_collections(unsigned mask)
                     && path_matches(path, &hid_vendor_profiles[k]))
                 prof = &hid_vendor_profiles[k];
         }
-        if (!prof || (seen = path_state(path)) == PATH_OPEN) {
+        /* Recorded before it is opened: with no slot left it is skipped, or
+         * every rescan would open it again and start one more reader. */
+        if (!prof || (seen = path_state(path)) == PATH_OPEN
+                || !path_set(path, PATH_OPEN)) {
             free(detail);
             continue;
         }
@@ -858,13 +875,13 @@ static void open_vendor_collections(unsigned mask)
         fflush(stderr);
         r = (VendorReader *)calloc(1, sizeof *r);
         if (!r) {
+            path_set(path, PATH_FREE);
             CloseHandle(h);
             continue;
         }
         r->h = h;
         r->prof = prof;
         snprintf(r->path, sizeof r->path, "%s", path);
-        path_set(path, PATH_OPEN);
         InterlockedIncrement(&s_readers);
         th = CreateThread(NULL, 0, vendor_reader_thread, r, 0, NULL);
         if (!th) {

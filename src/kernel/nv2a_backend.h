@@ -36,7 +36,12 @@
 
 /* The colour surface being drawn into, in real (anti-aliased) pixels.
  * aa_sx/aa_sy give the anti-aliasing factor, so width/aa_sx is the logical
- * size the title thinks it renders at (e.g. 640x480). */
+ * size the title thinks it renders at (e.g. 640x480).
+ *
+ * A title draws a shadow map with no colour surface. color_va and
+ * bytes_per_pixel are then 0, pitch is the depth surface's own (its address is
+ * Nv2aRenderState.zeta_va), a clear has only the Z and stencil bits, and only
+ * depth and stencil are drawn. */
 typedef struct {
     uint32_t color_va;          /* guest address of pixel (0,0); 0: no colour
                                  * surface, only depth and stencil are drawn */
@@ -120,6 +125,15 @@ typedef struct {
     uint32_t diffuse;           /* 0xAARRGGBB */
     float    u, v;              /* texels */
 } Nv2aVertex;
+
+/* Mip level `level` of tex as a texture of its own: where it starts, its size
+ * and the levels from there on, ready for nv2a_backend_decode_texture, or for
+ * copying as it is when it is compressed. The levels follow one another with
+ * no padding, each at least 1x1 (a compressed one at least one 4x4 block).
+ * Returns 0 for a level the texture does not have and for a format the
+ * executor cannot sample. It reads nothing but *tex, so any thread may call
+ * it; `out` may be `tex`. */
+int nv2a_backend_texture_level(const Nv2aTexture *tex, uint32_t level, Nv2aTexture *out);
 
 /* Render state as the title set it, in NV2A's own (OpenGL) enum values:
  * blend factors GL_ZERO/GL_ONE/0x300..0x308/0x8001..0x8004, equations
@@ -290,17 +304,37 @@ typedef struct {
  * texture had two dimensions. */
 #define NV2A_BACKEND_VOLUME_TEXTURES   0x10u
 
+/* Which pixels a draw or a clear may touch: x0 <= x < x1, y0 <= y < y1, in real
+ * pixels from color_va, and nothing when x0 == x1 or y0 == y1. Nv2aSurface has
+ * only the size of the clip rectangle, not where it starts: a title can narrow
+ * the clip to a window of a bigger surface (a list scrolled inside a frame), and
+ * a back end that ignores this draws and clears outside that window.
+ *
+ *   draw rect:  SET_SURFACE_CLIP. Use it as the scissor.
+ *   clear rect: what CLEAR_SURFACE fills, the same as the draw rect, except on a
+ *               swizzled surface when the title sent both halves of
+ *               SET_CLEAR_RECT. Then it is that, cut to the surface.
+ *
+ * Ask from inside draw() or clear(), on the thread that calls them: the answer
+ * is the surface's being drawn or cleared now. */
+typedef struct {
+    uint32_t x0, y0, x1, y1;
+} Nv2aRect;
+void nv2a_backend_draw_rect(Nv2aRect *out);
+void nv2a_backend_clear_rect(Nv2aRect *out);
+
 /* Register (or, with NULL, remove) the back end. Call before the title starts
  * submitting work; the executor must also be enabled (RECOMP_PB_EXEC). */
 void nv2a_backend_register(const Nv2aBackend *backend);
 
 /* Register a back end that must synchronize a surface into guest memory
- * before the flip's window snapshot or framebuffer dump. Dumps outside a flip
- * (the periodic report's, the few just after a draw) call it too, when
- * RECOMP_FB_DUMP is set. present_sync runs
- * synchronously on the executor thread and must complete pending GPU work and
- * readback before returning; it must not present a window. flip still runs
- * after the snapshot and dump. A NULL present_sync disables synchronization;
+ * before the flip's window snapshot or framebuffer dump. With RECOMP_FB_DUMP
+ * set, the dumps outside a flip ask for it too: one with each report, and one
+ * after each of the first 8 batches of a run that drew something. It is never
+ * asked for per draw beyond those. present_sync runs synchronously on the
+ * executor thread and must complete pending GPU work and readback before
+ * returning; it must not present a window. flip still runs after the snapshot
+ * and dump. A NULL present_sync disables synchronization;
  * a NULL backend removes both registrations. A later nv2a_backend_register
  * call replaces both registrations. */
 void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
@@ -325,6 +359,18 @@ void nv2a_backend_set_zpass_result(uint32_t (*result)(uint32_t id));
  * Handles every format the executor can sample (swizzled, linear, DXT).
  * Returns 0 if the format is not supported. */
 int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
+
+/* D3D's semaphore, for a title that sets no target with
+ * nv2a_pb_set_semaphore_target below: `va` returns its guest VA, or 0 while
+ * there is none. It is asked each time, since D3D moves the word on a device
+ * reset. With `fill`, method 0x0310's fence bits follow that word under every
+ * walker. RECOMP_D3D_DEVICE sets this up (xbox_memory_layout.c); NULL, 0 turns
+ * it off, as at the start.
+ *
+ * Threading: `va` is called on the NV2A poll thread, while it executes a
+ * method, so it must return at once and not wait for the title or a host GPU.
+ * Call nv2a_pb_set_d3d_semaphore itself before that thread starts. */
+void nv2a_pb_set_d3d_semaphore(uint32_t (*va)(void), int fill);
 
 /* Where BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70) values land: the guest VA
  * of the semaphore the title reads GPU progress from (for XDK D3D, the

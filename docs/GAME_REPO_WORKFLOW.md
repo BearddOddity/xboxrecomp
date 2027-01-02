@@ -2,7 +2,8 @@
 
 > [!IMPORTANT]
 > **Your game goes in its OWN repo. Never commit game work to xboxrecomp.**
-> xboxrecomp stays game-agnostic. Generated C, game-only patches, notes: all live in your game repo.
+> xboxrecomp stays game-agnostic. Your overrides, game-only patches and notes live in your game repo.
+> The generated C and the game's files sit in that folder too, but git leaves them out (see its `.gitignore`).
 > SDK fixes go to *your fork* of xboxrecomp, then back upstream as an opt-in pull request.
 
 ## Pick a way to start
@@ -28,7 +29,7 @@ What each system needs first. `start.py` checks it, names what is missing and gi
 |---|---|
 | Windows | [Python](https://www.python.org/downloads/), [Git](https://git-scm.com/), [CMake](https://cmake.org/download/) and Visual Studio 2022 with **Desktop development with C++** |
 | Linux | Python 3.10+ and Git from your package manager, then `bash tools/linux/install_deps.sh` in the SDK folder (Debian, Ubuntu, Arch, Fedora) |
-| macOS | [Homebrew](https://brew.sh), then `brew install python cmake sdl2 libepoxy pkg-config openssl@3` |
+| macOS | [Homebrew](https://brew.sh), then `brew install python cmake sdl2 libepoxy pkg-config` |
 
 The one Python package the tools need is not on the list: `start.py` keeps it in `.venv` inside the SDK folder. Pictures come from Direct3D 11 on Windows and OpenGL on Linux and macOS, where fewer games have been tried. Use an Apple Silicon Mac if you can: on an Intel one the runtime does not emulate the sound chip or the USB pads, so a game that waits for either stops there.
 
@@ -63,7 +64,7 @@ The template repo holds three files (`README.md`, `.gitignore`, `start.py`). `st
   YOU/xboxrecomp  (your fork)
           ^
           |  git submodule at xboxrecomp/
-  YOU/my-game-recomp  (your game repo: template + generated code)
+  YOU/my-game-recomp  (your game repo: template + your own code)
 ```
 
 **From the template repo**, steps 2 to 4 are one command: fork xboxrecomp, make your repo as in route A, and add your fork to the first run. Then save what it made:
@@ -99,6 +100,8 @@ Without the template repo:
    git commit -m "init"
    git push -u origin HEAD
    ```
+
+   `game/`, `game_files/`, `*.xbe`, `*.iso` and the generated C (`src/recomp/gen/`) are in the template's `.gitignore`. Keep the game's files in one of those two folders and they stay on your PC.
 
 5. **Fixed something in the SDK?** Do it inside `xboxrecomp/` (the submodule), on a branch:
 

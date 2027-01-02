@@ -11,6 +11,7 @@ bin/
 *.pdb
 *.ilk
 *.exp
+build_watch.log
 
 # CMake
 CMakeCache.txt
@@ -55,3 +56,6 @@ xbox_kernel.log
 # OS
 Thumbs.db
 .DS_Store
+
+# tools.env_probe: logs and pictures of the game's last frames
+env_probe/

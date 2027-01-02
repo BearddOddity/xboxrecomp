@@ -41,7 +41,7 @@ jobs:
 
       - name: Get the libraries (macOS)
         if: runner.os == 'macOS'
-        run: brew install sdl2 libepoxy pkg-config openssl@3
+        run: brew install sdl2 libepoxy pkg-config
 
       - name: Build a new game
         run: |

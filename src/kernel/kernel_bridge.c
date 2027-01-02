@@ -3,7 +3,7 @@
  *
  * Problem:
  *   Translated game code calls kernel functions via indirect calls through
- *   the kernel thunk table at VA 0x0036B7C0. In the XBE file, these entries
+ *   the kernel thunk table named in the XBE header. In the XBE, these entries
  *   contain unresolved ordinals (0x80000000 | ordinal). On real Xbox hardware,
  *   the kernel loader replaces these with actual function pointers before the
  *   game runs.
@@ -49,6 +49,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <wctype.h>
+#include "platform/env_switch.h"
 
 /* Access to recompiled code registers. Per-thread: RECOMP_TLS comes from
  * xbox_memory_layout.h and must match the definitions there -- a plain extern
@@ -197,10 +198,20 @@ static uint32_t kernel_data_va_for_ordinal(ULONG ordinal)
     case  64: return XBOX_KERNEL_DATA_BASE + KDATA_IO_COMPLETION_TYPE;
     case  70: return XBOX_KERNEL_DATA_BASE + KDATA_IO_DEVICE_TYPE;
     case  71: return XBOX_KERNEL_DATA_BASE + KDATA_FILE_OBJ_TYPE;
+    case  88: return XBOX_KERNEL_DATA_BASE + KDATA_KD_ENABLED;
+    case  89: return XBOX_KERNEL_DATA_BASE + KDATA_KD_NOT_PRESENT;
+    case 102: return XBOX_KERNEL_DATA_BASE + KDATA_MM_GLOBAL_DATA;
+    case 120: return XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME;
+    case 154: return XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME;
     case 156: return XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT;
     case 157: return XBOX_KERNEL_DATA_BASE + KDATA_TIME_INCREMENT;
+    case 162: return XBOX_KERNEL_DATA_BASE + KDATA_BUGCHECK_DATA;
     case 164: return XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE;
+    case 240: return XBOX_KERNEL_DATA_BASE + KDATA_DIRECTORY_OBJ_TYPE;
+    case 245: return XBOX_KERNEL_DATA_BASE + KDATA_OBJ_HANDLE_TABLE;
+    case 249: return XBOX_KERNEL_DATA_BASE + KDATA_SYMLINK_OBJ_TYPE;
     case 259: return XBOX_KERNEL_DATA_BASE + KDATA_THREAD_OBJ_TYPE;
+    case 321: return XBOX_KERNEL_DATA_BASE + KDATA_EEPROM_KEY;
     case 322: return XBOX_KERNEL_DATA_BASE + KDATA_HARDWARE_INFO;
     case 323: return XBOX_KERNEL_DATA_BASE + KDATA_HD_KEY;
     case 324: return XBOX_KERNEL_DATA_BASE + KDATA_KRNL_VERSION;
@@ -213,6 +224,27 @@ static uint32_t kernel_data_va_for_ordinal(ULONG ordinal)
     case 357: return XBOX_KERNEL_DATA_BASE + KDATA_IDEX_CHANNEL;
     default:  return 0;  /* Not a data export */
     }
+}
+
+/* KeInterruptTime (ordinal 120) and KeSystemTime (ordinal 154): the two clocks
+ * a title reads as variables. Each is a KSYSTEM_TIME -- low, high, high again --
+ * and a reader starts over while the two highs differ, so the second high is
+ * written first and the first one last. */
+static void publish_system_time(uint32_t va, uint64_t t)
+{
+    BRIDGE_MEM32(va + 8) = (uint32_t)(t >> 32);
+    BRIDGE_MEM32(va + 0) = (uint32_t)t;
+    BRIDGE_MEM32(va + 4) = (uint32_t)(t >> 32);
+}
+
+void xbox_KernelClocksTick(void)
+{
+    LARGE_INTEGER now;
+
+    xbox_KeQuerySystemTime(&now);
+    publish_system_time(XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME, (uint64_t)now.QuadPart);
+    publish_system_time(XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME,
+                        xbox_KeQueryInterruptTime());
 }
 
 /**
@@ -304,6 +336,14 @@ static void kernel_data_init(void)
     BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_SEMAPHORE_OBJ_TYPE) = XBOX_KERNEL_DATA_BASE + KDATA_SEMAPHORE_OBJ_TYPE;
     BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_TIMER_OBJ_TYPE)     = XBOX_KERNEL_DATA_BASE + KDATA_TIMER_OBJ_TYPE;
     BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_FILE_OBJ_TYPE)      = XBOX_KERNEL_DATA_BASE + KDATA_FILE_OBJ_TYPE;
+    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_DIRECTORY_OBJ_TYPE) = XBOX_KERNEL_DATA_BASE + KDATA_DIRECTORY_OBJ_TYPE;
+    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_SYMLINK_OBJ_TYPE)   = XBOX_KERNEL_DATA_BASE + KDATA_SYMLINK_OBJ_TYPE;
+
+    /* No debugger, as on a retail console. KiBugCheckData, MmGlobalData,
+     * ObpObjectHandleTable and XboxEEPROMKey are there to be read and stay
+     * zero. The hardware thread keeps the clocks going from here. */
+    BRIDGE_MEM8(XBOX_KERNEL_DATA_BASE + KDATA_KD_NOT_PRESENT) = 1;
+    xbox_KernelClocksTick();
 
     /* KeTimeIncrement (ordinal 157) - 100ns units per clock tick. 0x2710 is
      * 1 ms, which is what KeTickCount above is updated at. A title dividing by
@@ -853,13 +893,14 @@ static void bridge_run_thread_inline(recomp_func_t fn, uint32_t ctx1,
      * CPU, which the creating call let go of (kernel_thunk_dispatch). On
      * the spawned path bridge_thread_main joins instead. */
     int took = xbox_GuestCpuEnterCallback();
+    uint32_t esp = g_esp;
 
     g_esp -= 4; BRIDGE_MEM32(g_esp) = ctx2;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = ctx1;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
     g_seh_ebp = g_esp;
     fn();
-    g_esp += 12;
+    g_esp = esp;    /* the routine is stdcall: it popped its own arguments */
     xbox_GuestCpuLeaveCallback(took);
 }
 
@@ -1043,6 +1084,8 @@ static void bridge_PsCreateSystemThreadEx(void)
         if (!fn) fn = recomp_lookup_manual(start_routine);
         if (fn) {
             if (is_first_call) {
+                uint32_t esp = g_esp;
+
                 /* Main game thread: run directly, inheriting register state */
                 /* Its TLS too: the stack is already in use, so the block
                  * comes from the heap, and the main TIB's fs:[0x28] object
@@ -1072,7 +1115,7 @@ static void bridge_PsCreateSystemThreadEx(void)
                     fn();
                     xbox_GuestCpuLeaveCallback(took);
                 }
-                g_esp += 12;
+                g_esp = esp;
                 fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: main thread returned (g_eax=0x%08X)\n", g_eax);
                 fflush(stderr);
             } else {
@@ -1767,7 +1810,14 @@ static void bridge_NtFreeVirtualMemory(void)
     uint32_t size_ptr = STACK_ARG(1);
     uint32_t free_type = STACK_ARG(2);
 
-    if (base_ptr && size_ptr) {
+    /* Both words are read below, before bridge_free_guest_pages() makes the
+     * same check, so a pointer into memory that is not there has to be
+     * answered here: it faulted on the host instead. */
+    if (!bridge_va_mapped(base_ptr, 4) || !bridge_va_mapped(size_ptr, 4)) {
+        g_eax = 0xC0000005u;                    /* STATUS_ACCESS_VIOLATION */
+        return;
+    }
+    {
         uint32_t vm_base = BRIDGE_MEM32(base_ptr);
         uint32_t vm_size = BRIDGE_MEM32(size_ptr);
         uint32_t vm_status;
@@ -1787,7 +1837,7 @@ static void bridge_NtFreeVirtualMemory(void)
      * VirtualFree, which fails, so none of it ever came back. Under
      * RECOMP_HEAP_RECLAIM a release returns the block to the heap and a
      * decommit zeroes the pages it names, since heap memory stays committed. */
-    if (xbox_HeapReclaimEnabled() && base_ptr && size_ptr) {
+    if (xbox_HeapReclaimEnabled()) {
         uint32_t vm_base = BRIDGE_MEM32(base_ptr);
         uint32_t left = xbox_HeapBlockSize(vm_base);
 
@@ -2709,6 +2759,9 @@ static void bridge_HalReadSMCTrayState(void)
  * mattered for anything here yet; when it does, the upgrade is a real queue
  * drained by the thread that lowered IRQL, not a second call site.
  */
+/* Whether this thread is inside a DPC routine, for KeIsExecutingDpc. */
+static RECOMP_TLS int g_dpc_active;
+
 /* Run a DPC's deferred routine on the calling thread.
  *
  * VOID DeferredRoutine(PKDPC, PVOID Context, PVOID Arg1, PVOID Arg2),
@@ -2751,7 +2804,9 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
         g_esp -= 4; BRIDGE_MEM32(g_esp) = context;
         g_esp -= 4; BRIDGE_MEM32(g_esp) = dpc_va;
         g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
+        g_dpc_active++;
         { int _irql = xbox_IrqlEnterInterrupt(2); fn(); xbox_IrqlLeaveInterrupt(_irql); }
+        g_dpc_active--;
         callback_regs_restore(&saved, 0);
     }
     return 1;
@@ -4845,7 +4900,7 @@ static void bridge_NtCreateFile(void)
      *
      * Off unless RECOMP_FMV_HOST is set: it is a substitute for the title's
      * own output, and that should be a decision rather than a default. */
-    if (g_eax == 0 && getenv("RECOMP_FMV_HOST")) {
+    if (g_eax == 0 && xbox_EnvOn("RECOMP_FMV_HOST")) {
         /* Declared here rather than included: the player lives in xbox_video,
          * which links xbox_d3d8, and having the kernel include its header
          * would make the dependency circular for no gain. Both land in the
@@ -5053,6 +5108,10 @@ static void bridge_XeUnloadSection(void) { bridge_XeSection(0); }
  * lives in guest stack memory that a title can corrupt: records must climb
  * toward the stack top, stay inside the stack, and stay 4-byte aligned. A
  * chain that breaks any of those is truncated instead of followed.
+ *
+ * "The stack" is the one the caller stands on. A worker's comes from the
+ * heap, and so does a fiber's, not from XBOX_STACK_BASE..XBOX_STACK_TOP:
+ * bounded by those two, no handler ever ran on any thread but the first.
  */
 #define XBOX_SEH_END_OF_CHAIN 0xFFFFFFFFu
 #define XBOX_EXCEPTION_UNWINDING  0x02u
@@ -5066,6 +5125,7 @@ static void bridge_RtlUnwind(void)
     uint32_t reg          = BRIDGE_MEM32(XBOX_FS_BASE);
     uint32_t prev_reg     = 0;
     uint32_t scratch      = 0;
+    uint32_t esp          = g_esp;
     int      guard;
 
     /* An unwind with no record of its own still has to tell the handlers it
@@ -5085,7 +5145,7 @@ static void bridge_RtlUnwind(void)
 
         if (reg == XBOX_SEH_END_OF_CHAIN || reg == 0 || reg == target_frame)
             break;
-        if ((reg & 3u) || reg < XBOX_STACK_BASE || reg >= XBOX_STACK_TOP)
+        if ((reg & 3u) || reg - esp >= XBOX_STACK_SIZE)
             break;                       /* not a stack frame: chain is broken */
         if (prev_reg && reg <= prev_reg)
             break;                       /* not climbing: cycle or corruption */
@@ -5189,7 +5249,7 @@ static int bridge_async_io_enabled(void)
 {
     static int on = -1;
     if (on < 0)
-        on = getenv("RECOMP_ASYNC_IO") ? 1 : 0;
+        on = xbox_EnvOn("RECOMP_ASYNC_IO");
     return on;
 }
 
@@ -5603,17 +5663,18 @@ static void bridge_IoCreateFile(void)
 #define XBOX_DISK_CYLINDERS          1216u    /* ~10 GB, a retail 8 GB drive */
 
 /* READ DVD STRUCTURE (SCSI 0xAD) answered the way a DVD-ROM drive answers it,
- * instead of with zeros. Off unless RECOMP_DVD_STRUCTURE is set: titles that
+ * instead of with zeros. Off unless RECOMP_DVD_STRUCTURE=1: titles that
  * pass their media check on zeros keep doing so, and a title that rejects
  * zeros (five tries, then HalReturnToFirmware) gets the reply an emulated
- * ATAPI drive gives (QEMU/xemu hw/ide/atapi.c, ide_dvd_read_structure),
- * and the Xbox security-sector read gets a reply XAPI's check accepts.
+ * ATAPI drive gives (QEMU hw/ide/atapi.c, ide_dvd_read_structure), and the
+ * Xbox security-sector read gets a reply XAPI's check accepts.
  * Returns the bytes written to the data buffer. */
 #define DVD_STRUCTURE_SECTORS 3820880u   /* an Xbox game partition, 2048-byte */
 
 static int bridge_dvd_structure_enabled(void)
 {
-    return getenv("RECOMP_DVD_STRUCTURE") != NULL;   /* a handful of calls */
+    const char *e = getenv("RECOMP_DVD_STRUCTURE");  /* a handful of calls */
+    return e && *e == '1';
 }
 
 /* The Xbox security-sector read: READ DVD STRUCTURE format 0, layer 0xFE
@@ -6355,18 +6416,19 @@ static void bridge_HalReadWritePCISpace(void)
     g_eax = 0;
 }
 
-/* ── HalRequestSoftwareInterrupt / HalClearSoftwareInterrupt (48 / 38, 1 arg)
+/* ── HalRequestSoftwareInterrupt / HalClearSoftwareInterrupt (48 / 38,
+ * fastcall: cl = RequestIrql)
  * DPC/APC delivery hooks with no interrupt-driven machinery behind them here;
  * both xbox_* versions are documented no-ops. */
 static void bridge_HalRequestSoftwareInterrupt(void)
 {
-    xbox_HalRequestSoftwareInterrupt((KIRQL)STACK_ARG(0));
+    xbox_HalRequestSoftwareInterrupt((KIRQL)g_ecx);
     g_eax = 0;
 }
 
 static void bridge_HalClearSoftwareInterrupt(void)
 {
-    xbox_HalClearSoftwareInterrupt((KIRQL)STACK_ARG(0));
+    xbox_HalClearSoftwareInterrupt((KIRQL)g_ecx);
     g_eax = 0;
 }
 
@@ -6718,10 +6780,10 @@ static void bridge_AvSetSavedDataAddress(void)
     g_eax = 0;
 }
 
-/* ── HalDisableSystemInterrupt (ordinal 39, 2 args) */
+/* ── HalDisableSystemInterrupt (ordinal 39, 1 arg) */
 static void bridge_HalDisableSystemInterrupt(void)
 {
-    xbox_HalDisableSystemInterrupt(STACK_ARG(0), (KIRQL)STACK_ARG(1));
+    xbox_HalDisableSystemInterrupt(STACK_ARG(0));
     g_eax = 0;
 }
 
@@ -6831,23 +6893,20 @@ static void bridge_IoSetIoCompletion(void)
 
 static void bridge_IoStartNextPacket(void)
 {
-    xbox_IoStartNextPacket(XBOX_TO_NATIVE(STACK_ARG(0)),
-        (BOOLEAN)STACK_ARG(1));
+    xbox_IoStartNextPacket(XBOX_TO_NATIVE(STACK_ARG(0)));
     g_eax = 0;
 }
 
 static void bridge_IoStartNextPacketByKey(void)
 {
-    xbox_IoStartNextPacketByKey(XBOX_TO_NATIVE(STACK_ARG(0)),
-        (BOOLEAN)STACK_ARG(1), STACK_ARG(2));
+    xbox_IoStartNextPacketByKey(XBOX_TO_NATIVE(STACK_ARG(0)), STACK_ARG(1));
     g_eax = 0;
 }
 
 static void bridge_IoStartPacket(void)
 {
     xbox_IoStartPacket(XBOX_TO_NATIVE(STACK_ARG(0)),
-        XBOX_TO_NATIVE(STACK_ARG(1)), (PULONG)XBOX_TO_NATIVE(STACK_ARG(2)),
-        XBOX_TO_NATIVE(STACK_ARG(3)));
+        XBOX_TO_NATIVE(STACK_ARG(1)), (PULONG)XBOX_TO_NATIVE(STACK_ARG(2)));
     g_eax = 0;
 }
 
@@ -7007,6 +7066,41 @@ static void bridge_RtlRip(void)
     g_eax = 0;
 }
 
+/* ── ANSI <-> Unicode, the part all seven conversions share ──────────────
+ *
+ * One byte is one character. The console has no code page tables, and the
+ * host's own ANSI code page must not decide what a title reads: the same bytes
+ * came out differently on a Japanese PC, a Western PC and Linux. A character
+ * above 0xFF has no byte and becomes '?'. Both stop at the shorter of source
+ * and destination, never write a terminator, and return the characters done. */
+static uint32_t bridge_widen(uint32_t dst_va, uint32_t dst_chars,
+                             uint32_t src_va, uint32_t src_chars)
+{
+    uint32_t i, n = src_chars < dst_chars ? src_chars : dst_chars;
+
+    if (!dst_va || !src_va)
+        return 0;
+    for (i = 0; i < n; i++)
+        BRIDGE_MEM16(dst_va + i * 2) = BRIDGE_MEM8(src_va + i);
+    return n;
+}
+
+static uint32_t bridge_narrow(uint32_t dst_va, uint32_t dst_chars,
+                              uint32_t src_va, uint32_t src_chars, int upcase)
+{
+    uint32_t i, n = src_chars < dst_chars ? src_chars : dst_chars;
+
+    if (!dst_va || !src_va)
+        return 0;
+    for (i = 0; i < n; i++) {
+        uint32_t c = BRIDGE_MEM16(src_va + i * 2);
+        if (upcase)
+            c = (uint32_t)towupper((wint_t)c);
+        BRIDGE_MEM8(dst_va + i) = (uint8_t)(c > 0xFF ? '?' : c);
+    }
+    return n;
+}
+
 /* ── RtlAnsiStringToUnicodeString (ordinal 260, 3 args) ──────────────────
  *
  * NOT a call into xbox_RtlAnsiStringToUnicodeString. That one HeapAllocs on
@@ -7025,9 +7119,8 @@ static void bridge_RtlAnsiStringToUnicodeString(void)
     uint32_t dst_va  = STACK_ARG(0);
     uint32_t src_va  = STACK_ARG(1);
     uint32_t do_alloc = STACK_ARG(2);
-    uint32_t s_len, s_buf_va, d_max, d_buf_va = 0;
+    uint32_t s_len, s_buf_va, d_buf_va = 0;
     uint32_t unicode_bytes;
-    int result;
 
     if (!dst_va || !src_va) {
         g_eax = 0xC000000Du;   /* STATUS_INVALID_PARAMETER */
@@ -7035,13 +7128,12 @@ static void bridge_RtlAnsiStringToUnicodeString(void)
     }
     s_len   = BRIDGE_MEM16(src_va + 0);
     s_buf_va = BRIDGE_MEM32(src_va + 4);
-    if (!s_buf_va) {
+    if (s_len && !s_buf_va) {
         g_eax = 0xC000000Du;
         return;
     }
     unicode_bytes = (uint32_t)(s_len + 1) * sizeof(WCHAR);
 
-    d_max = BRIDGE_MEM16(dst_va + 2);
     if (do_alloc) {
         d_buf_va = xbox_HeapAlloc(unicode_bytes, 16);
         if (!d_buf_va) {
@@ -7051,8 +7143,8 @@ static void bridge_RtlAnsiStringToUnicodeString(void)
         BRIDGE_MEM16(dst_va + 2) = (uint16_t)unicode_bytes;
         BRIDGE_MEM32(dst_va + 4) = d_buf_va;
     } else {
-        if (d_max < unicode_bytes) {
-            g_eax = 0xC0000205u;   /* STATUS_BUFFER_OVERFLOW */
+        if (BRIDGE_MEM16(dst_va + 2) < unicode_bytes) {
+            g_eax = (uint32_t)STATUS_BUFFER_OVERFLOW;
             return;
         }
         d_buf_va = BRIDGE_MEM32(dst_va + 4);
@@ -7062,16 +7154,10 @@ static void bridge_RtlAnsiStringToUnicodeString(void)
         }
     }
 
-    result = MultiByteToWideChar(CP_ACP, 0,
-        (const char*)XBOX_TO_NATIVE(s_buf_va), (int)s_len,
-        (WCHAR*)XBOX_TO_NATIVE(d_buf_va), (int)(unicode_bytes / sizeof(WCHAR)));
-    if (result > 0) {
-        BRIDGE_MEM16(dst_va + 0) = (uint16_t)(result * sizeof(WCHAR));
-        ((WCHAR*)XBOX_TO_NATIVE(d_buf_va))[result] = 0;
-        g_eax = 0;
-    } else {
-        g_eax = 0xC0000001u;   /* STATUS_UNSUCCESSFUL */
-    }
+    bridge_widen(d_buf_va, s_len, s_buf_va, s_len);
+    BRIDGE_MEM16(d_buf_va + s_len * 2) = 0;
+    BRIDGE_MEM16(dst_va + 0) = (uint16_t)(s_len * sizeof(WCHAR));
+    g_eax = 0;
 }
 
 /* ── RtlUnicodeStringToAnsiString (ordinal 308, 3 args)
@@ -7081,54 +7167,49 @@ static void bridge_RtlUnicodeStringToAnsiString(void)
     uint32_t dst_va  = STACK_ARG(0);
     uint32_t src_va  = STACK_ARG(1);
     uint32_t do_alloc = STACK_ARG(2);
-    uint32_t s_len, s_buf_va, d_max, d_buf_va = 0;
-    uint32_t ansi_bytes;
-    int result;
+    uint32_t chars, s_buf_va, d_max, d_buf_va = 0;
 
     if (!dst_va || !src_va) {
         g_eax = 0xC000000Du;
         return;
     }
-    s_len   = BRIDGE_MEM16(src_va + 0);
+    chars    = BRIDGE_MEM16(src_va + 0) / sizeof(WCHAR);
     s_buf_va = BRIDGE_MEM32(src_va + 4);
-    if (!s_buf_va) {
+    if (chars && !s_buf_va) {
         g_eax = 0xC000000Du;
         return;
     }
-    ansi_bytes = s_len / sizeof(WCHAR) + 1;
 
-    d_max = BRIDGE_MEM16(dst_va + 2);
     if (do_alloc) {
-        d_buf_va = xbox_HeapAlloc(ansi_bytes, 16);
+        d_max = chars + 1;
+        d_buf_va = xbox_HeapAlloc(d_max, 16);
         if (!d_buf_va) {
             g_eax = 0xC0000017u;
             return;
         }
-        BRIDGE_MEM16(dst_va + 2) = (uint16_t)ansi_bytes;
+        BRIDGE_MEM16(dst_va + 2) = (uint16_t)d_max;
         BRIDGE_MEM32(dst_va + 4) = d_buf_va;
     } else {
-        if (d_max < ansi_bytes) {
-            g_eax = 0xC0000205u;
-            return;
-        }
+        d_max = BRIDGE_MEM16(dst_va + 2);
         d_buf_va = BRIDGE_MEM32(dst_va + 4);
-        if (!d_buf_va) {
+        if (d_max && !d_buf_va) {
             g_eax = 0xC000000Du;
             return;
         }
     }
 
-    result = WideCharToMultiByte(CP_ACP, 0,
-        (const WCHAR*)XBOX_TO_NATIVE(s_buf_va), (int)(s_len / sizeof(WCHAR)),
-        (char*)XBOX_TO_NATIVE(d_buf_va), (int)ansi_bytes, NULL, NULL);
-    if (result > 0) {
-        BRIDGE_MEM16(dst_va + 0) = (uint16_t)result;
-        if ((uint16_t)result < d_max)
-            ((char*)XBOX_TO_NATIVE(d_buf_va))[result] = 0;
-        g_eax = 0;
-    } else {
-        g_eax = 0xC0000001u;
+    /* Too small a buffer still gets the part that fits, and the caller hears
+     * about it from the status. */
+    g_eax = 0;
+    if (chars >= d_max) {
+        g_eax = (uint32_t)STATUS_BUFFER_OVERFLOW;
+        if (!d_max)
+            return;
+        chars = d_max - 1;
     }
+    bridge_narrow(d_buf_va, chars, s_buf_va, chars, 0);
+    BRIDGE_MEM8(d_buf_va + chars) = 0;
+    BRIDGE_MEM16(dst_va + 0) = (uint16_t)chars;
 }
 
 /* ── NtDuplicateObject (ordinal 197, 3 args)
@@ -7243,11 +7324,22 @@ static void bridge_RtlAppendStringToString(void)
     d_buf = BRIDGE_MEM32(dst_va + 4);
     s_len = BRIDGE_MEM16(src_va + 0);
     s_buf = BRIDGE_MEM32(src_va + 4);
+    if (!s_len) { g_eax = 0; return; }   /* nothing to add, buffers unused */
     if (!d_buf || !s_buf) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
     if ((uint32_t)d_len + s_len > d_max) { g_eax = (uint32_t)STATUS_BUFFER_TOO_SMALL; return; }
     memcpy((char *)XBOX_TO_NATIVE(d_buf) + d_len, XBOX_TO_NATIVE(s_buf), s_len);
     BRIDGE_MEM16(dst_va + 0) = (uint16_t)(d_len + s_len);
     g_eax = 0;   /* STATUS_SUCCESS */
+}
+
+/* NT ends the Buffer of a UNICODE_STRING it appended or copied to with a NUL
+ * when there is room, and titles do read Buffer as a plain C string. */
+static void bridge_unicode_terminate(uint32_t str_va)
+{
+    uint32_t len = BRIDGE_MEM16(str_va + 0), buf = BRIDGE_MEM32(str_va + 4);
+
+    if (buf && len + 2 <= BRIDGE_MEM16(str_va + 2))
+        BRIDGE_MEM16(buf + len) = 0;
 }
 
 /* 262: NTSTATUS RtlAppendUnicodeStringToString(PXBOX_UNICODE_STRING, PXBOX_UNICODE_STRING) */
@@ -7264,10 +7356,12 @@ static void bridge_RtlAppendUnicodeStringToString(void)
     d_buf = BRIDGE_MEM32(dst_va + 4);
     s_len = BRIDGE_MEM16(src_va + 0);
     s_buf = BRIDGE_MEM32(src_va + 4);
+    if (!s_len) { g_eax = 0; return; }   /* nothing to add, buffers unused */
     if (!d_buf || !s_buf) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
     if ((uint32_t)d_len + s_len > d_max) { g_eax = (uint32_t)STATUS_BUFFER_TOO_SMALL; return; }
     memcpy((char *)XBOX_TO_NATIVE(d_buf) + d_len, XBOX_TO_NATIVE(s_buf), s_len);
     BRIDGE_MEM16(dst_va + 0) = (uint16_t)(d_len + s_len);
+    bridge_unicode_terminate(dst_va);
     g_eax = 0;   /* STATUS_SUCCESS */
 }
 
@@ -7288,12 +7382,15 @@ static void bridge_RtlAppendUnicodeToString(void)
     if ((uint32_t)d_len + add_bytes > d_max) { g_eax = (uint32_t)STATUS_BUFFER_TOO_SMALL; return; }
     memcpy((char *)XBOX_TO_NATIVE(d_buf) + d_len, XBOX_TO_NATIVE(src_va), add_bytes);
     BRIDGE_MEM16(dst_va + 0) = (uint16_t)(d_len + add_bytes);
+    bridge_unicode_terminate(dst_va);
     g_eax = 0;   /* STATUS_SUCCESS */
 }
 
 /* ── Rtl Compare (ordinals 270, 271, 280) ───────────────────
  * <0 / 0 / >0 against the string bodies (not just the prefix), matching the
- * NT RtlCompare* contract: compare up to the common length, then lengths. */
+ * NT RtlCompare* contract: compare up to the common length, then lengths.
+ * Ignoring case means upcasing, which decides the order: '_' sorts after 'Z'
+ * but before 'a', and a sorted table was sorted by that rule. */
 
 /* 270: LONG RtlCompareString(PXBOX_ANSI_STRING, PXBOX_ANSI_STRING, BOOLEAN) */
 static void bridge_RtlCompareString(void)
@@ -7310,13 +7407,14 @@ static void bridge_RtlCompareString(void)
     l2 = BRIDGE_MEM16(s2_va + 0);
     p1 = (const uint8_t *)XBOX_TO_NATIVE(BRIDGE_MEM32(s1_va + 4));
     p2 = (const uint8_t *)XBOX_TO_NATIVE(BRIDGE_MEM32(s2_va + 4));
-    if (!p1 || !p2) { g_eax = 0; return; }
+    if (!p1) l1 = 0;   /* no buffer is an empty string, not an equal one */
+    if (!p2) l2 = 0;
 
     common = l1 < l2 ? l1 : l2;
     diff = 0;
     for (i = 0; i < common; i++) {
         int a = p1[i], b = p2[i];
-        if (nocase) { a = tolower(a); b = tolower(b); }
+        if (nocase) { a = toupper(a); b = toupper(b); }
         if (a != b) { diff = a - b; break; }
     }
     if (!diff)
@@ -7339,13 +7437,14 @@ static void bridge_RtlCompareUnicodeString(void)
     b2 = BRIDGE_MEM16(s2_va + 0);
     p1 = (const uint16_t *)XBOX_TO_NATIVE(BRIDGE_MEM32(s1_va + 4));
     p2 = (const uint16_t *)XBOX_TO_NATIVE(BRIDGE_MEM32(s2_va + 4));
-    if (!p1 || !p2) { g_eax = 0; return; }
+    if (!p1) b1 = 0;   /* no buffer is an empty string, not an equal one */
+    if (!p2) b2 = 0;
 
     common = b1 < b2 ? b1 : b2;
     diff = 0;
     for (i = 0; i < common / 2; i++) {
         int a = p1[i], b = p2[i];
-        if (nocase) { a = towlower((wint_t)a); b = towlower((wint_t)b); }
+        if (nocase) { a = towupper((wint_t)a); b = towupper((wint_t)b); }
         if (a != b) { diff = a - b; break; }
     }
     if (!diff)
@@ -7420,6 +7519,7 @@ static void bridge_RtlCopyUnicodeString(void)
     if (copy && d_buf && s_buf)
         memcpy(XBOX_TO_NATIVE(d_buf), XBOX_TO_NATIVE(s_buf), copy);
     BRIDGE_MEM16(dst_va + 0) = (uint16_t)copy;
+    bridge_unicode_terminate(dst_va);
     g_eax = 0;
 }
 
@@ -7548,7 +7648,7 @@ static void bridge_RtlDowncaseUnicodeString(void)
     } else {
         d_max = BRIDGE_MEM16(dst_va + 2);
         d_buf = BRIDGE_MEM32(dst_va + 4);
-        if (d_max < s_len) { g_eax = (uint32_t)STATUS_BUFFER_TOO_SMALL; return; }
+        if (d_max < s_len) { g_eax = (uint32_t)STATUS_BUFFER_OVERFLOW; return; }
         if (s_len && !d_buf) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
     }
 
@@ -7556,7 +7656,8 @@ static void bridge_RtlDowncaseUnicodeString(void)
     dp = (uint16_t *)XBOX_TO_NATIVE(d_buf);
     for (i = 0; i < (uint32_t)(s_len / 2); i++)
         dp[i] = (uint16_t)towlower((wint_t)sp[i]);
-    dp[(uint32_t)(s_len / 2)] = 0;
+    if (do_alloc || d_max >= s_len + 2u)   /* never past the caller's buffer */
+        dp[(uint32_t)(s_len / 2)] = 0;
     BRIDGE_MEM16(dst_va + 0) = s_len;
     g_eax = 0;   /* STATUS_SUCCESS */
 }
@@ -7585,7 +7686,7 @@ static void bridge_RtlUpcaseUnicodeString(void)
     } else {
         d_max = BRIDGE_MEM16(dst_va + 2);
         d_buf = BRIDGE_MEM32(dst_va + 4);
-        if (d_max < s_len) { g_eax = (uint32_t)STATUS_BUFFER_TOO_SMALL; return; }
+        if (d_max < s_len) { g_eax = (uint32_t)STATUS_BUFFER_OVERFLOW; return; }
         if (s_len && !d_buf) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
     }
 
@@ -7593,105 +7694,75 @@ static void bridge_RtlUpcaseUnicodeString(void)
     dp = (uint16_t *)XBOX_TO_NATIVE(d_buf);
     for (i = 0; i < (uint32_t)(s_len / 2); i++)
         dp[i] = (uint16_t)towupper((wint_t)sp[i]);
-    dp[(uint32_t)(s_len / 2)] = 0;
+    if (do_alloc || d_max >= s_len + 2u)   /* never past the caller's buffer */
+        dp[(uint32_t)(s_len / 2)] = 0;
     BRIDGE_MEM16(dst_va + 0) = s_len;
     g_eax = 0;   /* STATUS_SUCCESS */
 }
 
 /* ── Rtl Integer conversion (ordinals 292, 293) ─────────────
- * NT pads RtlIntegerToChar's output to Length with leading zeros and expects
- * Length+1 bytes of buffer (the NUL goes at [Length]). */
+ * The value is unsigned and the base is 2, 8, 10 or 16, with 0 for 10. The
+ * terminator is written only when the buffer has room for it. */
 
-/* 292: NTSTATUS RtlIntegerToChar(ULONG Value, ULONG Base, ULONG Length, PCHAR String) */
+/* The digits of value, right-aligned in out. Returns how many, 0 for a base
+ * NT does not take. */
+static uint32_t bridge_int_digits(uint32_t value, uint32_t base, char out[32])
+{
+    uint32_t n = 0;
+
+    if (base == 0)
+        base = 10;
+    if (base != 2 && base != 8 && base != 10 && base != 16)
+        return 0;
+    do {
+        out[31 - n++] = "0123456789ABCDEF"[value % base];
+        value /= base;
+    } while (value);
+    return n;
+}
+
+/* 292: NTSTATUS RtlIntegerToChar(ULONG Value, ULONG Base, LONG Length, PCHAR String)
+ * A negative Length asks for that many digits, filled up with zeros. */
 static void bridge_RtlIntegerToChar(void)
 {
-    static const char digs[] = "0123456789ABCDEF";
-    uint32_t value = STACK_ARG(0);
-    uint32_t base  = STACK_ARG(1);
-    uint32_t len   = STACK_ARG(2);
+    int32_t  len    = (int32_t)STACK_ARG(2);
     uint32_t str_va = STACK_ARG(3);
-    char tmp[40];
-    uint32_t i, n;
+    uint32_t room   = len < 0 ? 0u - (uint32_t)len : (uint32_t)len;
+    uint32_t i, n, zeros;
+    char digits[32];
 
-    if (!str_va) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
-    if (base < 2 || base > 16) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
+    n = bridge_int_digits(STACK_ARG(0), STACK_ARG(1), digits);
+    if (!n || !str_va) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
+    if (n > room) { g_eax = (uint32_t)STATUS_BUFFER_OVERFLOW; return; }
 
-    n = 0;
-    {
-        uint32_t v = value;
-        if (v == 0)
-            tmp[n++] = '0';
-        while (v) {
-            tmp[n++] = digs[v % base];
-            v /= base;
-        }
-        for (i = 0; i < n / 2; i++) {
-            char t = tmp[i];
-            tmp[i] = tmp[n - 1 - i];
-            tmp[n - 1 - i] = t;
-        }
-    }
-    if (n > len) { g_eax = (uint32_t)STATUS_BUFFER_TOO_SMALL; return; }
-
-    for (i = 0; i < len - n; i++)
-        BRIDGE_MEM8(str_va + i) = (uint8_t)'0';
-    for (i = 0; i < n; i++)
-        BRIDGE_MEM8(str_va + (len - n + i)) = (uint8_t)tmp[i];
-    BRIDGE_MEM8(str_va + len) = 0;
+    zeros = len < 0 ? room - n : 0;
+    for (i = 0; i < zeros; i++)
+        BRIDGE_MEM8(str_va + i) = '0';
+    memcpy(XBOX_TO_NATIVE(str_va + zeros), digits + 32 - n, n);
+    if (zeros + n < room)
+        BRIDGE_MEM8(str_va + n) = 0;
     g_eax = 0;   /* STATUS_SUCCESS */
 }
 
 /* 293: NTSTATUS RtlIntegerToUnicodeString(ULONG Value, ULONG Base, PXBOX_UNICODE_STRING String) */
 static void bridge_RtlIntegerToUnicodeString(void)
 {
-    static const uint16_t digs[] = { '0','1','2','3','4','5','6','7','8','9',
-                                     'A','B','C','D','E','F' };
-    uint32_t value = STACK_ARG(0);
-    uint32_t base  = STACK_ARG(1);
     uint32_t str_va = STACK_ARG(2);
-    uint16_t body[32], d_max;
-    uint32_t d_buf, i, n_body = 0, total;
-    uint32_t v;
-    int neg = 0;
-    uint16_t *dst;
+    uint32_t d_max, d_buf, i, n;
+    char digits[32];
 
-    if (!str_va) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
-    if (base < 2 || base > 16) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
+    n = bridge_int_digits(STACK_ARG(0), STACK_ARG(1), digits);
+    if (!n || !str_va) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
     d_max = BRIDGE_MEM16(str_va + 2);
     d_buf = BRIDGE_MEM32(str_va + 4);
     if (!d_buf) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
+    if (n * 2 > d_max) { g_eax = (uint32_t)STATUS_BUFFER_OVERFLOW; return; }
 
-    if (base == 10 && (LONG)value < 0) {
-        neg = 1;
-        v = (uint32_t)(0u - value);
-    } else {
-        v = value;
-    }
-    if (v == 0)
-        body[n_body++] = digs[0];
-    while (v) {
-        body[n_body++] = digs[v % base];
-        v /= base;
-    }
-    for (i = 0; i < n_body / 2; i++) {
-        uint16_t t = body[i];
-        body[i] = body[n_body - 1 - i];
-        body[n_body - 1 - i] = t;
-    }
-
-    total = n_body + (uint32_t)neg;
-    if (total * 2 > d_max) { g_eax = (uint32_t)STATUS_BUFFER_TOO_SMALL; return; }
-
-    dst = (uint16_t *)XBOX_TO_NATIVE(d_buf);
-    {
-        uint32_t k = 0;
-        if (neg)
-            dst[k++] = (uint16_t)L'-';
-        for (i = 0; i < n_body; i++)
-            dst[k++] = body[i];
-        dst[k] = 0;
-    }
-    BRIDGE_MEM16(str_va + 0) = (uint16_t)(total * 2);
+    for (i = 0; i < n; i++)
+        BRIDGE_MEM16(d_buf + i * 2) = (uint16_t)digits[32 - n + i];
+    if ((n + 1) * 2 <= d_max)
+        BRIDGE_MEM16(d_buf + n * 2) = 0;
+    BRIDGE_MEM16(str_va + 0) = (uint16_t)(n * 2);
     g_eax = 0;   /* STATUS_SUCCESS */
 }
 
@@ -7733,28 +7804,21 @@ static void bridge_RtlZeroMemory(void)
 }
 
 /* ── Rtl MultiByte <-> Unicode (ordinals 299, 300, 310, 311, 315) ──
- * All buffers are guest VAs.  MultiByteToWideChar / WideCharToMultiByte are
- * available on both host platforms.  UNICODE_STRING lengths are byte counts. */
+ * All buffers are guest VAs and all lengths are byte counts. NT has no failure
+ * here: a destination that is too small takes what fits and an empty source
+ * gives an empty result, both with STATUS_SUCCESS. */
 
 /* 299: NTSTATUS RtlMultiByteToUnicodeN(PWCH UnicodeString, ULONG MaxBytesInUnicodeString,
  *       PULONG BytesInUnicodeString, PCCH MultiByteString, ULONG BytesInMultiByteString) */
 static void bridge_RtlMultiByteToUnicodeN(void)
 {
-    uint32_t uni_va    = STACK_ARG(0);
-    uint32_t max_bytes = STACK_ARG(1);
-    uint32_t bytes_va  = STACK_ARG(2);
-    uint32_t mb_va     = STACK_ARG(3);
-    uint32_t mb_bytes  = STACK_ARG(4);
-    int chars, result;
+    uint32_t bytes_va = STACK_ARG(2);
+    uint32_t n = bridge_widen(STACK_ARG(0), STACK_ARG(1) / sizeof(WCHAR),
+                              STACK_ARG(3), STACK_ARG(4));
 
-    if (!uni_va && max_bytes) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
-    chars = (int)(max_bytes / sizeof(WCHAR));
-    result = MultiByteToWideChar(CP_ACP, 0,
-        (const char *)XBOX_TO_NATIVE(mb_va), (int)mb_bytes,
-        uni_va ? (WCHAR *)XBOX_TO_NATIVE(uni_va) : NULL, chars);
     if (bytes_va)
-        BRIDGE_MEM32(bytes_va) = result > 0 ? (uint32_t)(result * sizeof(WCHAR)) : 0;
-    g_eax = result > 0 ? 0 : (uint32_t)STATUS_UNSUCCESSFUL;
+        BRIDGE_MEM32(bytes_va) = n * sizeof(WCHAR);
+    g_eax = 0;
 }
 
 /* 300: NTSTATUS RtlMultiByteToUnicodeSize(PULONG BytesInUnicodeString,
@@ -7762,97 +7826,44 @@ static void bridge_RtlMultiByteToUnicodeN(void)
 static void bridge_RtlMultiByteToUnicodeSize(void)
 {
     uint32_t bytes_va = STACK_ARG(0);
-    uint32_t mb_va    = STACK_ARG(1);
-    uint32_t mb_bytes = STACK_ARG(2);
-    int result;
 
-    result = MultiByteToWideChar(CP_ACP, 0,
-        (const char *)XBOX_TO_NATIVE(mb_va), (int)mb_bytes, NULL, 0);
     if (bytes_va)
-        BRIDGE_MEM32(bytes_va) = result > 0 ? (uint32_t)(result * sizeof(WCHAR)) : 0;
-    g_eax = result > 0 ? 0 : (uint32_t)STATUS_UNSUCCESSFUL;
+        BRIDGE_MEM32(bytes_va) = STACK_ARG(2) * sizeof(WCHAR);
+    g_eax = 0;
 }
 
 /* 310: NTSTATUS RtlUnicodeToMultiByteN(PCHAR MultiByteString, ULONG MaxBytesInMultiByteString,
- *       PULONG BytesInMultiByteString, PCWCH UnicodeString, ULONG BytesInUnicodeString) */
-static void bridge_RtlUnicodeToMultiByteN(void)
+ *       PULONG BytesInMultiByteString, PCWCH UnicodeString, ULONG BytesInUnicodeString)
+ * 315: RtlUpcaseUnicodeToMultiByteN, the same with the text upcased. */
+static void bridge_unicode_to_multibyte(int upcase)
 {
-    uint32_t mb_va    = STACK_ARG(0);
-    uint32_t max_bytes = STACK_ARG(1);
     uint32_t bytes_va = STACK_ARG(2);
-    uint32_t uni_va   = STACK_ARG(3);
-    uint32_t uni_bytes = STACK_ARG(4);
-    int result;
+    uint32_t n = bridge_narrow(STACK_ARG(0), STACK_ARG(1), STACK_ARG(3),
+                               STACK_ARG(4) / sizeof(WCHAR), upcase);
 
-    if (!mb_va && max_bytes) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
-    result = WideCharToMultiByte(CP_ACP, 0,
-        (const WCHAR *)XBOX_TO_NATIVE(uni_va), (int)(uni_bytes / sizeof(WCHAR)),
-        mb_va ? (char *)XBOX_TO_NATIVE(mb_va) : NULL, (int)max_bytes,
-        NULL, NULL);
     if (bytes_va)
-        BRIDGE_MEM32(bytes_va) = result > 0 ? (uint32_t)result : 0;
-    g_eax = result > 0 ? 0 : (uint32_t)STATUS_UNSUCCESSFUL;
+        BRIDGE_MEM32(bytes_va) = n;
+    g_eax = 0;
 }
+static void bridge_RtlUnicodeToMultiByteN(void)       { bridge_unicode_to_multibyte(0); }
+static void bridge_RtlUpcaseUnicodeToMultiByteN(void) { bridge_unicode_to_multibyte(1); }
 
 /* 311: NTSTATUS RtlUnicodeToMultiByteSize(PULONG BytesInMultiByteString,
  *       PCWCH UnicodeString, ULONG BytesInUnicodeString) */
 static void bridge_RtlUnicodeToMultiByteSize(void)
 {
     uint32_t bytes_va = STACK_ARG(0);
-    uint32_t uni_va   = STACK_ARG(1);
-    uint32_t uni_bytes = STACK_ARG(2);
-    int result;
 
-    result = WideCharToMultiByte(CP_ACP, 0,
-        (const WCHAR *)XBOX_TO_NATIVE(uni_va), (int)(uni_bytes / sizeof(WCHAR)),
-        NULL, 0, NULL, NULL);
     if (bytes_va)
-        BRIDGE_MEM32(bytes_va) = result > 0 ? (uint32_t)result : 0;
-    g_eax = result > 0 ? 0 : (uint32_t)STATUS_UNSUCCESSFUL;
-}
-
-/* 315: NTSTATUS RtlUpcaseUnicodeToMultiByteN(PCHAR MultiByteString,
- *       ULONG MaxBytesInUnicodeString, PULONG BytesInMultiByteString,
- *       PCWCH UnicodeString, ULONG BytesInUnicodeString)
- * WideCharToMultiByte has no case flag, so the source is upcased into a
- * temporary host buffer first. */
-static void bridge_RtlUpcaseUnicodeToMultiByteN(void)
-{
-    uint32_t mb_va     = STACK_ARG(0);
-    uint32_t max_bytes = STACK_ARG(1);
-    uint32_t bytes_va  = STACK_ARG(2);
-    uint32_t uni_va    = STACK_ARG(3);
-    uint32_t uni_bytes = STACK_ARG(4);
-    uint32_t wc = uni_bytes / sizeof(WCHAR);
-    uint16_t *tmp = NULL;
-    int result;
-    uint32_t i;
-
-    if (!mb_va && max_bytes) { g_eax = (uint32_t)STATUS_INVALID_PARAMETER; return; }
-    if (wc) {
-        tmp = (uint16_t *)malloc(((size_t)wc + 1) * sizeof(uint16_t));
-        if (!tmp) { g_eax = (uint32_t)STATUS_NO_MEMORY; return; }
-        {
-            const uint16_t *sp = (const uint16_t *)XBOX_TO_NATIVE(uni_va);
-            for (i = 0; i < wc; i++)
-                tmp[i] = (uint16_t)towupper((wint_t)sp[i]);
-            tmp[wc] = 0;
-        }
-    }
-    result = WideCharToMultiByte(CP_ACP, 0,
-        tmp, (int)wc,
-        mb_va ? (char *)XBOX_TO_NATIVE(mb_va) : NULL, (int)max_bytes,
-        NULL, NULL);
-    free(tmp);
-    if (bytes_va)
-        BRIDGE_MEM32(bytes_va) = result > 0 ? (uint32_t)result : 0;
-    g_eax = result > 0 ? 0 : (uint32_t)STATUS_UNSUCCESSFUL;
+        BRIDGE_MEM32(bytes_va) = STACK_ARG(2) / sizeof(WCHAR);
+    g_eax = 0;
 }
 
 /* ── Rtl String -> Integer (ordinals 267, 309) ────────────── */
 
 /* 267: NTSTATUS RtlCharToInteger(PCSTR Str, ULONG Base, PULONG Value)
- * Base 0 autodetects (0x -> 16, 0 -> 8, else 10), mirroring strtoul. */
+ * Base 0 autodetects by NT's rule, not strtoul's: 0x -> 16, 0o -> 8, 0b -> 2,
+ * else 10, so "010" is ten. */
 static void bridge_RtlCharToInteger(void)
 {
     uint32_t str_va = STACK_ARG(0);
@@ -7876,9 +7887,11 @@ static void bridge_RtlCharToInteger(void)
     else if (*p == '+') p++;
 
     if (base_ == 0) {
-        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { base_ = 16; p += 2; }
-        else if (p[0] == '0') { base_ = 8; }
-        else base_ = 10;
+        base_ = 10;
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) base_ = 16;
+        else if (p[0] == '0' && p[1] == 'o') base_ = 8;
+        else if (p[0] == '0' && p[1] == 'b') base_ = 2;
+        if (base_ != 10) p += 2;
     }
 
     for (; *p; p++) {
@@ -7932,15 +7945,10 @@ static void bridge_RtlUnicodeStringToInteger(void)
     else if (i < nch && wp[i] == (uint16_t)'+') i++;
 
     if (base_ == 0) {
-        if (i + 1 < nch && wp[i] == (uint16_t)'0' &&
-            (wp[i + 1] == (uint16_t)'x' || wp[i + 1] == (uint16_t)'X')) {
-            base_ = 16;
+        uint16_t c = i + 1 < nch && wp[i] == '0' ? wp[i + 1] : 0;
+        base_ = c == 'x' || c == 'X' ? 16 : c == 'o' ? 8 : c == 'b' ? 2 : 10;
+        if (base_ != 10)
             i += 2;
-        } else if (i < nch && wp[i] == (uint16_t)'0') {
-            base_ = 8;
-        } else {
-            base_ = 10;
-        }
     }
 
     for (; i < nch; i++) {
@@ -7965,12 +7973,13 @@ static void bridge_RtlUnicodeStringToInteger(void)
 }
 
 /* ── Rtl Byte swaps (ordinals 307, 318) ─────────────────────
- * Hand-rolled rather than MSVC _byteswap_* so the file stays portable. */
+ * Hand-rolled rather than MSVC _byteswap_* so the file stays portable.
+ * Both are fastcall: the value arrives in ecx, nothing is on the stack. */
 
 /* 307: ULONG RtlUlongByteSwap(ULONG Value) */
 static void bridge_RtlUlongByteSwap(void)
 {
-    uint32_t v = STACK_ARG(0);
+    uint32_t v = g_ecx;
     g_eax = ((v & 0x000000FFu) << 24) |
             ((v & 0x0000FF00u) << 8)  |
             ((v & 0x00FF0000u) >> 8)  |
@@ -7980,7 +7989,7 @@ static void bridge_RtlUlongByteSwap(void)
 /* 318: USHORT RtlUshortByteSwap(USHORT Value) */
 static void bridge_RtlUshortByteSwap(void)
 {
-    uint32_t v = STACK_ARG(0);
+    uint32_t v = g_ecx;
     g_eax = (uint32_t)(uint16_t)(((v & 0xFFu) << 8) | ((v >> 8) & 0xFFu));
 }
 
@@ -8033,34 +8042,22 @@ static void bridge_RtlWalkFrameChain(void)
     g_eax = 0;
 }
 
-/* 321: XboxEEPROMKey (data export, 0 args)
- * Not in the kernel_data_va_for_ordinal table, so it needs a bridge that hands
- * the caller a guest-addressable 16-byte key.  Carved from the guest heap once. */
-static void bridge_XboxEEPROMKey(void)
-{
-    static uint32_t eeprom_va = 0;
-
-    if (!eeprom_va) {
-        eeprom_va = xbox_HeapAlloc(16, 16);
-        if (eeprom_va)
-            memset(XBOX_TO_NATIVE(eeprom_va), 0, 16);
-    }
-    g_eax = eeprom_va;
-}
-
 /* ── Rtl Exception (ordinals 264, 265, 266, 303) ──────────── */
 
-/* 264: VOID RtlAssert(PVOID FailedAssertion, PVOID FileName, ULONG LineNumber) */
+/* 264: VOID RtlAssert(PVOID FailedAssertion, PVOID FileName, ULONG LineNumber,
+ *       PCHAR Message) */
 static void bridge_RtlAssert(void)
 {
     uint32_t assert_va = STACK_ARG(0);
     uint32_t file_va   = STACK_ARG(1);
     uint32_t line      = STACK_ARG(2);
+    uint32_t msg_va    = STACK_ARG(3);
     const char *a = assert_va ? (const char *)XBOX_TO_NATIVE(assert_va) : NULL;
     const char *f = file_va   ? (const char *)XBOX_TO_NATIVE(file_va) : NULL;
+    const char *m = msg_va    ? (const char *)XBOX_TO_NATIVE(msg_va) : "";
 
-    xbox_log(XBOX_LOG_ERROR, XBOX_LOG_RTL, "RtlAssert: %s:%u %s",
-             f ? f : "?", line, a ? a : "?");
+    xbox_log(XBOX_LOG_ERROR, XBOX_LOG_RTL, "RtlAssert: %s:%u %s %s",
+             f ? f : "?", line, a ? a : "?", m);
 #ifdef _DEBUG
     DebugBreak();
 #endif
@@ -8078,8 +8075,7 @@ static void bridge_RtlCaptureContext(void)
 }
 
 /* 266: ULONG RtlCaptureStackBackTrace(FramesToSkip, FramesToCapture,
- *       BackTrace, BackTraceHash) - stub, returns 0 frames. Stack is cleaned
- *       up per stdcall_args_for_ordinal (20 bytes in kernel_bridge.c). */
+ *       BackTrace, BackTraceHash) - stub, returns 0 frames. */
 static void bridge_RtlCaptureStackBackTrace(void)
 {
     g_eax = 0;
@@ -8274,90 +8270,6 @@ static HANDLE ke_guest_event(uint32_t guest_va, int *type)
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * Data Exports (102, 120, 154, 240, 245, 249)
- *
- * These ordinals are DATA exports, not functions. The bridge returns a guest
- * VA inside the kernel data page so the title can dereference it. The offsets
- * below (0x510-0x558) are free in xbox_memory_layout.h's KDATA block (existing
- * slots end at 0x4B0+64, KiBugCheckData uses 0x500, page is 4 KB). Prefer
- * moving them into xbox_memory_layout.h and dropping the guarded defines here.
- * ═══════════════════════════════════════════════════════════════════════════
- */
-#ifndef KDATA_MMGLOBAL
-#define KDATA_MMGLOBAL          0x510  /* MmGlobalData (4 bytes) */
-#endif
-#ifndef KDATA_INTERRUPT_TIME
-#define KDATA_INTERRUPT_TIME    0x520  /* KeInterruptTime (LARGE_INTEGER, 8 bytes) */
-#endif
-#ifndef KDATA_SYSTEM_TIME
-#define KDATA_SYSTEM_TIME       0x530  /* KeSystemTime (LARGE_INTEGER, 8 bytes) */
-#endif
-#ifndef KDATA_OBJ_DIR_TYPE
-#define KDATA_OBJ_DIR_TYPE      0x540  /* ObDirectoryObjectType (4 bytes) */
-#endif
-#ifndef KDATA_OBJ_HANDLE_TABLE
-#define KDATA_OBJ_HANDLE_TABLE  0x548  /* ObpObjectHandleTable (4 bytes) */
-#endif
-#ifndef KDATA_OBJ_SYM_LINK_TYPE
-#define KDATA_OBJ_SYM_LINK_TYPE 0x550  /* ObSymbolicLinkObjectType (4 bytes) */
-#endif
-
-/* --- MmGlobalData (ordinal 102, 0 args) --- */
-static void bridge_MmGlobalData(void)
-{
-    /* Titles rarely dereference this; give it a stable, mapped address that
-     * reads back the address itself (self-referential placeholder). */
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_MMGLOBAL) =
-        XBOX_KERNEL_DATA_BASE + KDATA_MMGLOBAL;
-    g_eax = XBOX_KERNEL_DATA_BASE + KDATA_MMGLOBAL;
-}
-
-/* --- KeInterruptTime (ordinal 120, 0 args) --- */
-static void bridge_KeInterruptTime(void)
-{
-    /* Refresh the 100ns-since-boot counter before handing out the pointer. */
-    ULONGLONG t = (ULONGLONG)GetTickCount64() * 10000ull;
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME + 0) = (uint32_t)t;
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME + 4) = (uint32_t)(t >> 32);
-    g_eax = XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME;
-}
-
-/* --- KeSystemTime (ordinal 154, 0 args) --- */
-static void bridge_KeSystemTime(void)
-{
-    /* Refresh the 100ns-since-1601 clock before handing out the pointer. */
-    FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME + 0) = ft.dwLowDateTime;
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME + 4) = ft.dwHighDateTime;
-    g_eax = XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME;
-}
-
-/* --- ObDirectoryObjectType (ordinal 240, 0 args) --- */
-static void bridge_ObDirectoryObjectType(void)
-{
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_OBJ_DIR_TYPE) =
-        XBOX_KERNEL_DATA_BASE + KDATA_OBJ_DIR_TYPE;
-    g_eax = XBOX_KERNEL_DATA_BASE + KDATA_OBJ_DIR_TYPE;
-}
-
-/* --- ObpObjectHandleTable (ordinal 245, 0 args) --- */
-static void bridge_ObpObjectHandleTable(void)
-{
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_OBJ_HANDLE_TABLE) =
-        XBOX_KERNEL_DATA_BASE + KDATA_OBJ_HANDLE_TABLE;
-    g_eax = XBOX_KERNEL_DATA_BASE + KDATA_OBJ_HANDLE_TABLE;
-}
-
-/* --- ObSymbolicLinkObjectType (ordinal 249, 0 args) --- */
-static void bridge_ObSymbolicLinkObjectType(void)
-{
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_OBJ_SYM_LINK_TYPE) =
-        XBOX_KERNEL_DATA_BASE + KDATA_OBJ_SYM_LINK_TYPE;
-    g_eax = XBOX_KERNEL_DATA_BASE + KDATA_OBJ_SYM_LINK_TYPE;
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
  * Dbg (6, 7, 8, 10, 11)
  * ═══════════════════════════════════════════════════════════════════════════
  */
@@ -8396,13 +8308,41 @@ static void bridge_DbgPrint(void)
     g_eax = 0;
 }
 
-/* --- DbgPrompt (ordinal 10, 2 args = 8 bytes) --- */
+/* --- DbgPrompt (ordinal 10, 3 args = 12 bytes)
+ * ULONG DbgPrompt(PCH Prompt, PCH Response, ULONG MaximumResponseLength);
+ * Nobody is there to answer: no characters read. */
 static void bridge_DbgPrompt(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
     g_eax = 0;
 }
+
+/* A bridge that only answers its call ends in BRIDGE_NOT_IMPLEMENTED. The
+ * first call of each prints one line with the caller. The answer is 0, which
+ * reads as success where the export returns an NTSTATUS; those pass the
+ * status RECOMP_KERNEL_UNIMPL_FAIL=1 answers instead. The others pass 0.
+ * tools/kernel_audit/coverage.py counts a bridge that uses this as missing. */
+static void bridge_not_implemented(const char *name, int *told, uint32_t status)
+{
+    static int fail = -1;
+
+    if (fail < 0) {
+        const char *e = getenv("RECOMP_KERNEL_UNIMPL_FAIL");
+        fail = e && *e && *e != '0';
+    }
+    g_eax = fail ? status : 0;
+    if (!*told) {
+        *told = 1;
+        fprintf(stderr, "  [KERNEL] %s is not implemented (called from 0x%08X),"
+                " returning 0x%08X\n", name, g_xbox_kernel_caller, g_eax);
+        fflush(stderr);
+    }
+}
+/* __func__ without its "bridge_". */
+#define BRIDGE_NOT_IMPLEMENTED(status)                                        \
+    do {                                                                      \
+        static int told;                                                      \
+        bridge_not_implemented(__func__ + 7, &told, (uint32_t)(status));      \
+    } while (0)
 
 /* --- DbgUnLoadImageSymbols (ordinal 11, 3 args = 12 bytes) --- */
 static void bridge_DbgUnLoadImageSymbols(void)
@@ -8418,34 +8358,80 @@ static void bridge_DbgUnLoadImageSymbols(void)
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-/* --- ExAcquireReadWriteLockExclusive (ordinal 12, 1 arg = 4 bytes) --- */
+/* --- Read-write locks (ordinals 12, 13, 18, 28, 1 arg = 4 bytes each) ---
+ *
+ * ERWLOCK starts { LONG LockCount; ULONG WritersWaitingCount;
+ * ULONG ReadersWaitingCount; ULONG ReadersEntryCount; }: LockCount is -1 when
+ * the lock is free and grows by one per holder, ReadersEntryCount counts the
+ * readers inside, so it is 0 under a writer. A waiting writer keeps new
+ * readers out. Waiters sleep on one host condition variable, not on the event
+ * and the semaphore behind those fields. */
+static CRITICAL_SECTION   g_erw_cs;
+static INIT_ONCE          g_erw_once = INIT_ONCE_STATIC_INIT;
+static CONDITION_VARIABLE g_erw_cv = CONDITION_VARIABLE_INIT;
+
+static BOOL CALLBACK erw_init(PINIT_ONCE o, PVOID p, PVOID *c)
+{
+    (void)o; (void)p; (void)c;
+    InitializeCriticalSection(&g_erw_cs);
+    return TRUE;
+}
+
+/* A writer waits for anyone inside, a reader for a writer inside or waiting. */
+static int erw_must_wait(uint32_t lock, int shared)
+{
+    int held = (LONG)BRIDGE_MEM32(lock) >= 0;
+
+    if (!shared)
+        return held;
+    return BRIDGE_MEM32(lock + 4) || (held && !BRIDGE_MEM32(lock + 12));
+}
+
+static void erw_acquire(uint32_t lock, int shared)
+{
+    uint32_t waiting = lock + (shared ? 8 : 4);
+
+    InitOnceExecuteOnce(&g_erw_once, erw_init, NULL, NULL);
+    EnterCriticalSection(&g_erw_cs);
+    BRIDGE_MEM32(waiting)++;
+    while (erw_must_wait(lock, shared)) {
+        xbox_GuestCpuBlocked();
+        SleepConditionVariableCS(&g_erw_cv, &g_erw_cs, INFINITE);
+    }
+    BRIDGE_MEM32(waiting)--;
+    BRIDGE_MEM32(lock)++;
+    if (shared)
+        BRIDGE_MEM32(lock + 12)++;
+    LeaveCriticalSection(&g_erw_cs);
+    g_eax = 0;
+}
+
 static void bridge_ExAcquireReadWriteLockExclusive(void)
 {
-    (void)STACK_ARG(0);
-    g_eax = 0;
+    erw_acquire(STACK_ARG(0), 0);
 }
 
-/* --- ExAcquireReadWriteLockShared (ordinal 13, 1 arg = 4 bytes) --- */
 static void bridge_ExAcquireReadWriteLockShared(void)
 {
-    (void)STACK_ARG(0);
-    g_eax = 0;
+    erw_acquire(STACK_ARG(0), 1);
 }
 
-/* --- ExInitializeReadWriteLock (ordinal 18, 1 arg = 4 bytes) --- */
 static void bridge_ExInitializeReadWriteLock(void)
 {
     uint32_t lock_va = STACK_ARG(0);
-    if (lock_va)
+    if (lock_va) {
         memset(XBOX_TO_NATIVE(lock_va), 0, 24);
+        BRIDGE_MEM32(lock_va) = 0xFFFFFFFFu;    /* LockCount: free */
+    }
     g_eax = 0;
 }
 
-/* --- ExInterlockedAddLargeInteger (ordinal 19, 3 args = 12 bytes)
+/* --- ExInterlockedAddLargeInteger (ordinal 19, 4 args = 16 bytes)
  * LARGE_INTEGER ExInterlockedAddLargeInteger(PLARGE_INTEGER Addend,
- *                                            LARGE_INTEGER Increment);
- * Addend (4) + Increment.Low (4) + Increment.High (4). Returns the PREVIOUS
- * value of Addend in edx:eax. */
+ *                                            LARGE_INTEGER Increment,
+ *                                            PKSPIN_LOCK Lock);
+ * Addend (4) + Increment.Low (4) + Increment.High (4) + Lock (4). The add is
+ * atomic without the lock. Returns the PREVIOUS value of Addend in edx:eax. */
 static void bridge_ExInterlockedAddLargeInteger(void)
 {
     uint32_t addend_va = STACK_ARG(0);
@@ -8481,14 +8467,13 @@ static void bridge_ExInterlockedAddLargeInteger(void)
     g_edx = (uint32_t)((uint64_t)old >> 32);
 }
 
-/* --- ExInterlockedAddLargeStatistic (ordinal 20, 2 args = 8 bytes)
- * LARGE_INTEGER ExInterlockedAddLargeStatistic(PLARGE_INTEGER Addend,
- *                                              ULONG Increment);
- * Addend (4) + Increment (4). Atomic add; per task spec, returns 0. */
+/* --- ExInterlockedAddLargeStatistic (ordinal 20)
+ * VOID ExInterlockedAddLargeStatistic(PLARGE_INTEGER Addend, ULONG Increment);
+ * fastcall: ecx=Addend, edx=Increment (unsigned). */
 static void bridge_ExInterlockedAddLargeStatistic(void)
 {
-    uint32_t addend_va = STACK_ARG(0);
-    LONG increment = (LONG)STACK_ARG(1);
+    uint32_t addend_va = g_ecx;
+    uint32_t increment = g_edx;
     volatile LONG *p = (volatile LONG *)XBOX_TO_NATIVE(addend_va);
 
     if (p) {
@@ -8512,28 +8497,22 @@ static void bridge_ExInterlockedAddLargeStatistic(void)
     g_eax = 0;
 }
 
-/* --- ExInterlockedCompareExchange64 (ordinal 21, 4 args = 16 bytes)
+/* --- ExInterlockedCompareExchange64 (ordinal 21)
  * LONGLONG ExInterlockedCompareExchange64(PLONGLONG Destination,
- *                                         LONGLONG Exchange,
+ *                                         PLONGLONG Exchange,
  *                                         PLONGLONG Comparand);
- * Arg layout on a 32-bit stack is Destination (4) + Exchange (8) +
- * Comparand.Low (4) -- the Comparand high dword is not passed, so the
- * comparison is against a zero-extended 32-bit value. Returns the old value
- * in edx:eax. */
+ * fastcall: ecx=Destination, edx=Exchange, and the third argument, Comparand,
+ * on the stack (4 bytes). All three are pointers. Returns the old value in
+ * edx:eax. */
 static void bridge_ExInterlockedCompareExchange64(void)
 {
+    volatile LONGLONG *dst = (volatile LONGLONG *)XBOX_TO_NATIVE(g_ecx);
+    const LONGLONG *exchange = (const LONGLONG *)XBOX_TO_NATIVE(g_edx);
+    const LONGLONG *comparand = (const LONGLONG *)XBOX_TO_NATIVE(STACK_ARG(0));
     LONGLONG old = 0;
-    volatile LONGLONG *qp;
-    LONGLONG exchange;
-    LONGLONG comparand;
 
-    exchange  = ((LONGLONG)(uint32_t)STACK_ARG(2) << 32)
-              | (LONGLONG)(uint32_t)STACK_ARG(1);
-    comparand = (LONGLONG)(uint32_t)STACK_ARG(3);
-    qp = (volatile LONGLONG *)XBOX_TO_NATIVE(STACK_ARG(0));
-
-    if (qp)
-        old = InterlockedCompareExchange64(qp, exchange, comparand);
+    if (dst && exchange && comparand)
+        old = InterlockedCompareExchange64(dst, *exchange, *comparand);
 
     g_eax = (uint32_t)old;
     g_edx = (uint32_t)((uint64_t)old >> 32);
@@ -8548,112 +8527,104 @@ static void bridge_ExReadWriteRefurbInfo(void)
     g_eax = 0;
 }
 
-/* --- ExRaiseException (ordinal 26, 1 arg = 4 bytes) --- */
+/* --- ExRaiseException (ordinal 26), ExRaiseStatus (ordinal 27), 1 arg = 4 bytes
+ * What RtlRaiseException and RtlRaiseStatus do, and like them without a
+ * handler to run yet: the log names what was raised. */
+static void bridge_RtlRaiseStatus(void);
+
 static void bridge_ExRaiseException(void)
 {
-    (void)STACK_ARG(0);
-    g_eax = 0;
+    bridge_RtlRaiseException();
 }
 
-/* --- ExRaiseStatus (ordinal 27, 1 arg = 4 bytes) --- */
 static void bridge_ExRaiseStatus(void)
 {
-    (void)STACK_ARG(0);
-    g_eax = 0;
+    bridge_RtlRaiseStatus();
 }
 
-/* --- ExReleaseReadWriteLock (ordinal 28, 1 arg = 4 bytes) --- */
 static void bridge_ExReleaseReadWriteLock(void)
 {
-    (void)STACK_ARG(0);
+    uint32_t lock = STACK_ARG(0);
+
+    InitOnceExecuteOnce(&g_erw_once, erw_init, NULL, NULL);
+    EnterCriticalSection(&g_erw_cs);
+    if (BRIDGE_MEM32(lock + 12))
+        BRIDGE_MEM32(lock + 12)--;
+    BRIDGE_MEM32(lock)--;
+    LeaveCriticalSection(&g_erw_cs);
+    WakeAllConditionVariable(&g_erw_cv);
     g_eax = 0;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * ExfInterlocked linked-list operations (32, 33, 34)
+ * ExfInterlocked linked-list operations (32, 33, 34) -- __fastcall:
+ * ecx=ListHead, edx=ListEntry, nothing on the guest stack.
  *
- * The Xbox ABI keeps a spin-lock around these; with a single-threaded guest
- * the two-pointer fix-up after the atomic head swap is sufficient.
+ * The console runs these with interrupts off. Guest threads are host threads
+ * here, so one lock stands in for that. The list ends point back at the head,
+ * which is never handed out: an empty list answers NULL.
  * ═══════════════════════════════════════════════════════════════════════════
  */
+static volatile LONG s_exf_list_lock;
 
-/* --- ExfInterlockedInsertHeadList (ordinal 32, 2 args = 8 bytes)
- * PLIST_ENTRY ExfInterlockedInsertHeadList(ListHead, Entry);
- * Returns the entry's old Flink (the previous first entry, or ListHead
- * itself for an empty list). */
+static void exf_list_lock(void)
+{
+    while (InterlockedCompareExchange(&s_exf_list_lock, 1, 0) != 0)
+        SwitchToThread();
+}
+static void exf_list_unlock(void) { InterlockedExchange(&s_exf_list_lock, 0); }
+
+/* --- ExfInterlockedInsertHeadList (ordinal 32)
+ * PLIST_ENTRY ExfInterlockedInsertHeadList(ListHead, ListEntry);
+ * Returns the entry that was first before. */
 static void bridge_ExfInterlockedInsertHeadList(void)
 {
-    uint32_t entry_va = STACK_ARG(0);
-    uint32_t head_va  = STACK_ARG(1);
-    volatile LONG *h_flink = (volatile LONG *)XBOX_TO_NATIVE(head_va);
-    uint32_t old_flink = 0;
+    uint32_t head = g_ecx, entry = g_edx, first;
 
-    if (h_flink) {
-        /* Atomically seat the new head; remember what used to be first. */
-        old_flink = (uint32_t)InterlockedExchange(h_flink, (LONG)entry_va);
-        BRIDGE_MEM32(entry_va + 0) = old_flink;  /* Entry->Flink = old first */
-        BRIDGE_MEM32(entry_va + 4) = head_va;    /* Entry->Blink = head       */
-        if (old_flink)
-            BRIDGE_MEM32(old_flink + 4) = entry_va; /* old first->Blink = Entry */
-    }
-    g_eax = old_flink;
+    exf_list_lock();
+    first = BRIDGE_MEM32(head);
+    BRIDGE_MEM32(entry)     = first;
+    BRIDGE_MEM32(entry + 4) = head;
+    BRIDGE_MEM32(first + 4) = entry;
+    BRIDGE_MEM32(head)      = entry;
+    exf_list_unlock();
+    g_eax = first == head ? 0 : first;
 }
 
-/* --- ExfInterlockedInsertTailList (ordinal 33, 2 args = 8 bytes)
- * PLIST_ENTRY ExfInterlockedInsertTailList(ListHead, Entry);
- * Returns the previous tail. NT semantics return the old Blink (the entry
- * that was last, or ListHead for an empty list); note the task brief said
- * "old Flink" but the canonical Xbox/NT behaviour is the old Blink. */
+/* --- ExfInterlockedInsertTailList (ordinal 33)
+ * PLIST_ENTRY ExfInterlockedInsertTailList(ListHead, ListEntry);
+ * Returns the entry that was last before. */
 static void bridge_ExfInterlockedInsertTailList(void)
 {
-    uint32_t entry_va = STACK_ARG(0);
-    uint32_t head_va  = STACK_ARG(1);
-    volatile LONG *h_blink = (volatile LONG *)XBOX_TO_NATIVE(head_va + 4);
-    uint32_t old_blink = 0;
+    uint32_t head = g_ecx, entry = g_edx, last;
 
-    if (h_blink) {
-        /* Atomically seat the new tail; remember what used to be last. */
-        old_blink = (uint32_t)InterlockedExchange(h_blink, (LONG)entry_va);
-        BRIDGE_MEM32(entry_va + 0) = head_va;     /* Entry->Flink = head      */
-        BRIDGE_MEM32(entry_va + 4) = old_blink;   /* Entry->Blink = old last  */
-        if (old_blink)
-            BRIDGE_MEM32(old_blink + 0) = entry_va; /* old last->Flink = Entry */
-    }
-    g_eax = old_blink;
+    exf_list_lock();
+    last = BRIDGE_MEM32(head + 4);
+    BRIDGE_MEM32(entry)     = head;
+    BRIDGE_MEM32(entry + 4) = last;
+    BRIDGE_MEM32(last)      = entry;
+    BRIDGE_MEM32(head + 4)  = entry;
+    exf_list_unlock();
+    g_eax = last == head ? 0 : last;
 }
 
-/* --- ExfInterlockedRemoveHeadList (ordinal 34, 1 arg = 4 bytes)
+/* --- ExfInterlockedRemoveHeadList (ordinal 34)
  * PLIST_ENTRY ExfInterlockedRemoveHeadList(ListHead);
- * Returns the removed first entry, or 0 when the list is empty. */
+ * Returns the removed first entry. */
 static void bridge_ExfInterlockedRemoveHeadList(void)
 {
-    uint32_t head_va = STACK_ARG(0);
-    volatile LONG *h_flink = (volatile LONG *)XBOX_TO_NATIVE(head_va);
-    uint32_t removed = 0;
+    uint32_t head = g_ecx, first;
 
-    if (h_flink) {
-        for (;;) {
-            uint32_t first = (uint32_t)*h_flink;
-            if (first == head_va) {   /* empty list */
-                removed = 0;
-                break;
-            }
-            /* Pull Entry = first; Entry's Flink becomes the new head, but only
-             * if the head still points at first (single-threaded: it does). */
-            {
-                uint32_t entry_flink = BRIDGE_MEM32(first + 0);
-                if (InterlockedCompareExchange(h_flink,
-                                              (LONG)entry_flink,
-                                              (LONG)first) == (LONG)first) {
-                    if (entry_flink)
-                        BRIDGE_MEM32(entry_flink + 4) = head_va;
-                    removed = first;
-                    break;
-                }
-            }
-        }
+    exf_list_lock();
+    first = BRIDGE_MEM32(head);
+    if (first != head) {
+        uint32_t next = BRIDGE_MEM32(first);
+
+        BRIDGE_MEM32(head)     = next;
+        BRIDGE_MEM32(next + 4) = head;
     }
-    g_eax = removed;
+    exf_list_unlock();
+    g_eax = first == head ? 0 : first;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -8694,17 +8665,18 @@ static void bridge_HalWriteSMCScratchRegister(void)
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * Interlocked (51-58) -- __fastcall: args travel in ecx/edx/eax, never on
- * the guest stack, so the arg-size entries are all 0 for these. The guest VA
- * in ecx/edx must go through XBOX_TO_NATIVE, exactly like the existing
- * bridge_ObfDereferenceObject.
+ * Interlocked (51-58) -- __fastcall: the first two args travel in ecx/edx and
+ * only a third one is on the guest stack, so the arg-size entries are 0 except
+ * for InterlockedCompareExchange. The guest VA in ecx/edx must go through
+ * XBOX_TO_NATIVE, exactly like the existing bridge_ObfDereferenceObject.
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
 /* --- InterlockedCompareExchange (ordinal 51)
  * LONG InterlockedCompareExchange(PLONG Destination, LONG Exchange,
  *                                 LONG Comparand);
- * fastcall: ecx=Destination, edx=Exchange, eax=Comparand-in/old-out. */
+ * fastcall: ecx=Destination, edx=Exchange, stack=Comparand; the old value in
+ * eax. */
 static void bridge_InterlockedCompareExchange(void)
 {
     LONG *dst = (LONG *)XBOX_TO_NATIVE(g_ecx);
@@ -8712,7 +8684,8 @@ static void bridge_InterlockedCompareExchange(void)
         g_eax = 0;
         return;
     }
-    g_eax = (uint32_t)InterlockedCompareExchange(dst, (LONG)g_edx, (LONG)g_eax);
+    g_eax = (uint32_t)InterlockedCompareExchange(dst, (LONG)g_edx,
+                                                  (LONG)STACK_ARG(0));
 }
 
 /* --- InterlockedDecrement (ordinal 52)
@@ -8763,26 +8736,44 @@ static void bridge_InterlockedExchangeAdd(void)
     g_eax = (uint32_t)InterlockedExchangeAdd(dst, (LONG)g_edx);
 }
 
-/* --- InterlockedFlushSList (ordinal 56, fastcall) --- */
+/* --- Interlocked singly linked lists (ordinals 56, 57, 58, fastcall) ---
+ *
+ * SLIST_HEADER is { PSLIST_ENTRY Next; USHORT Depth; USHORT Sequence; }. The
+ * console swaps all eight bytes at once; one lock does the same here, because
+ * nothing but these three exports changes a header in use. */
+static SRWLOCK g_slist_lock = SRWLOCK_INIT;
+
+/* The whole chain comes off, the sequence number stays. */
 static void bridge_InterlockedFlushSList(void)
 {
-    (void)g_ecx;
-    g_eax = 0;
+    AcquireSRWLockExclusive(&g_slist_lock);
+    g_eax = BRIDGE_MEM32(g_ecx);
+    BRIDGE_MEM32(g_ecx) = 0;
+    BRIDGE_MEM16(g_ecx + 4) = 0;
+    ReleaseSRWLockExclusive(&g_slist_lock);
 }
 
-/* --- InterlockedPopEntrySList (ordinal 57, fastcall) --- */
 static void bridge_InterlockedPopEntrySList(void)
 {
-    (void)g_ecx;
-    g_eax = 0;
+    AcquireSRWLockExclusive(&g_slist_lock);
+    g_eax = BRIDGE_MEM32(g_ecx);
+    if (g_eax) {
+        BRIDGE_MEM32(g_ecx) = BRIDGE_MEM32(g_eax);
+        BRIDGE_MEM16(g_ecx + 4)--;
+    }
+    ReleaseSRWLockExclusive(&g_slist_lock);
 }
 
-/* --- InterlockedPushEntrySList (ordinal 58, fastcall) --- */
+/* Returns the entry that was on top. */
 static void bridge_InterlockedPushEntrySList(void)
 {
-    (void)g_ecx;
-    (void)g_edx;
-    g_eax = 0;
+    AcquireSRWLockExclusive(&g_slist_lock);
+    g_eax = BRIDGE_MEM32(g_ecx);
+    BRIDGE_MEM32(g_edx) = g_eax;
+    BRIDGE_MEM32(g_ecx) = g_edx;
+    BRIDGE_MEM16(g_ecx + 4)++;
+    BRIDGE_MEM16(g_ecx + 6)++;
+    ReleaseSRWLockExclusive(&g_slist_lock);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -8790,18 +8781,16 @@ static void bridge_InterlockedPushEntrySList(void)
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-/* --- IoAllocateIrp (ordinal 59, 2 args = 8 bytes)
- * PIRP IoAllocateIrp(CCHAR StackSize, BOOLEAN ChargeQuota);
+/* --- IoAllocateIrp (ordinal 59, 1 arg = 4 bytes)
+ * PIRP IoAllocateIrp(CCHAR StackSize);
  * Allocates an IRP header plus StackSize IO_STACK_LOCATIONs from the guest
  * heap. Pair with IoFreeIrp (ordinal 72), which frees through the same heap. */
 static void bridge_IoAllocateIrp(void)
 {
     uint32_t stack_size = STACK_ARG(0);
-    uint32_t charge_quota = STACK_ARG(1);
     uint32_t total = 0x28 + stack_size * 0x20;  /* header + stack locations */
     uint32_t va;
 
-    (void)charge_quota;
     va = xbox_HeapAlloc(total, 16);
     if (va)
         memset((void *)((uintptr_t)va + g_xbox_mem_offset), 0, total);
@@ -8820,7 +8809,7 @@ static void bridge_IoBuildAsynchronousFsdRequest(void)
     (void)STACK_ARG(4);
     (void)STACK_ARG(5);
     (void)STACK_ARG(6);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- IoCheckShareAccess (ordinal 63, 5 args = 20 bytes) --- */
@@ -8877,14 +8866,9 @@ static void bridge_IoRemoveShareAccess(void)
     (void)STACK_ARG(1);
 }
 
-/* --- IoSetShareAccess (ordinal 80, 5 args = 20 bytes) --- */
+/* --- IoSetShareAccess (ordinal 80, 4 args = 16 bytes) --- */
 static void bridge_IoSetShareAccess(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    (void)STACK_ARG(4);
 }
 
 /* --- IoDismountVolume (ordinal 90, 1 arg = 4 bytes) --- */
@@ -8899,23 +8883,6 @@ static void bridge_IoDismountVolumeByName(void)
 {
     (void)STACK_ARG(0);
     g_eax = 0;
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
- * Kd (88, 89)
- * ═══════════════════════════════════════════════════════════════════════════
- */
-
-/* --- KdDebuggerEnabled (ordinal 88, 0 args = 0 bytes) --- */
-static void bridge_KdDebuggerEnabled(void)
-{
-    g_eax = 0;  /* not connected */
-}
-
-/* --- KdDebuggerNotPresent (ordinal 89, 0 args = 0 bytes) --- */
-static void bridge_KdDebuggerNotPresent(void)
-{
-    g_eax = 1;  /* true: no debugger present */
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -9165,7 +9132,7 @@ static void bridge_KeEnterCriticalRegion(void)
     g_eax = 0;
 }
 
-/* --- KeInitializeApc (ordinal 105, 6 args = 24 bytes) --- */
+/* --- KeInitializeApc (ordinal 105, 7 args = 28 bytes) --- */
 static void bridge_KeInitializeApc(void)
 {
     uint32_t apc_va = STACK_ARG(0);
@@ -9229,7 +9196,7 @@ static void bridge_KeInsertByKeyDeviceQueue(void)
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeInsertDeviceQueue (ordinal 115, 2 args = 8 bytes) --- */
@@ -9237,7 +9204,7 @@ static void bridge_KeInsertDeviceQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeInsertHeadQueue (ordinal 116, 2 args = 8 bytes) --- */
@@ -9245,7 +9212,7 @@ static void bridge_KeInsertHeadQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeInsertQueue (ordinal 117, 2 args = 8 bytes) --- */
@@ -9253,7 +9220,7 @@ static void bridge_KeInsertQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeInsertQueueApc (ordinal 118, 4 args = 16 bytes) --- */
@@ -9275,7 +9242,7 @@ static void bridge_KeInsertQueueApc(void)
 /* --- KeIsExecutingDpc (ordinal 121, 0 args = 0 bytes) --- */
 static void bridge_KeIsExecutingDpc(void)
 {
-    g_eax = 0;
+    g_eax = (uint32_t)g_dpc_active;
 }
 
 /* --- KeLeaveCriticalRegion (ordinal 122, 0 args = 0 bytes) --- */
@@ -9284,10 +9251,11 @@ static void bridge_KeLeaveCriticalRegion(void)
     g_eax = 0;
 }
 
-/* --- KeRaiseIrqlToSynchLevel (ordinal 130, 0 args = 0 bytes) --- */
+/* --- KeRaiseIrqlToSynchLevel (ordinal 130, 0 args = 0 bytes)
+ * SYNCH_LEVEL is DISPATCH_LEVEL on a machine with one processor. */
 static void bridge_KeRaiseIrqlToSynchLevel(void)
 {
-    g_eax = 0;  /* PASSIVE_LEVEL; IRQL is not modelled */
+    g_eax = (uint32_t)xbox_KfRaiseIrql(DISPATCH_LEVEL);
 }
 
 /* --- KeRemoveByKeyDeviceQueue (ordinal 133, 2 args = 8 bytes) --- */
@@ -9295,14 +9263,14 @@ static void bridge_KeRemoveByKeyDeviceQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeRemoveDeviceQueue (ordinal 134, 1 arg = 4 bytes) --- */
 static void bridge_KeRemoveDeviceQueue(void)
 {
     (void)STACK_ARG(0);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeRemoveEntryDeviceQueue (ordinal 135, 2 args = 8 bytes) --- */
@@ -9310,14 +9278,14 @@ static void bridge_KeRemoveEntryDeviceQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeRemoveQueue (ordinal 136, 1 arg = 4 bytes) --- */
 static void bridge_KeRemoveQueue(void)
 {
     (void)STACK_ARG(0);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeRemoveQueueDpc (ordinal 137, 1 arg = 4 bytes) ---
@@ -9329,7 +9297,7 @@ static void bridge_KeRemoveQueue(void)
 static void bridge_KeRundownQueue(void)
 {
     (void)STACK_ARG(0);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeSetEventBoostPriority (ordinal 146, 2 args = 8 bytes) --- */
@@ -9373,31 +9341,25 @@ static void bridge_KeTestAlertThread(void)
     g_eax = 0;
 }
 
-/* --- KiBugCheckData (ordinal 162, 0 args = 0 bytes) --- */
-static void bridge_KiBugCheckData(void)
-{
-    g_eax = XBOX_KERNEL_DATA_BASE + 0x500;
-}
+/* KiBugCheckData (ordinal 162) is data: see kernel_data_va_for_ordinal. */
 
-/* --- KiUnlockDispatcherDatabase (ordinal 163, 1 arg = 4 bytes) --- */
+/* --- KiUnlockDispatcherDatabase (ordinal 163, fastcall: cl = OldIrql) --- */
 static void bridge_KiUnlockDispatcherDatabase(void)
 {
-    (void)STACK_ARG(0);
     g_eax = 0;
 }
 
 /* --- KeGetCurrentIrql (ordinal 103, 0 args = 0 bytes)
- * Stack-based with 0 args (not the Kf* fastcall form). IRQL is unmounted, so
- * report PASSIVE_LEVEL. */
+ * Stack-based with 0 args (not the Kf* fastcall form). */
 static void bridge_KeGetCurrentIrql(void)
 {
-    g_eax = 0;  /* PASSIVE_LEVEL */
+    g_eax = (uint32_t)xbox_IrqlCurrent();
 }
 
 /* --- KeGetCurrentThread (ordinal 104, 0 args = 0 bytes) --- */
 static void bridge_KeGetCurrentThread(void)
 {
-    g_eax = 0;
+    g_eax = thobj_current();
 }
 
 /* --- KeSetDisableBoostThread (ordinal 144, 2 args = 8 bytes) --- */
@@ -9499,7 +9461,7 @@ static void bridge_NtCreateIoCompletion(void)
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtCreateTimer (ordinal 194, 3 args = 12 bytes)
@@ -9538,7 +9500,7 @@ static void bridge_NtOpenDirectoryObject(void)
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtProtectVirtualMemory (ordinal 204, 4 args = 16 bytes)
@@ -9586,7 +9548,7 @@ static void bridge_NtQueryDirectoryObject(void)
     (void)STACK_ARG(4);
     (void)STACK_ARG(5);
     (void)STACK_ARG(6);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQueryEvent (ordinal 209, 4 args = 16 bytes) --- */
@@ -9596,7 +9558,7 @@ static void bridge_NtQueryEvent(void)
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQueryIoCompletion (ordinal 212, 5 args = 20 bytes) --- */
@@ -9607,7 +9569,7 @@ static void bridge_NtQueryIoCompletion(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQueryMutant (ordinal 213, 5 args = 20 bytes) --- */
@@ -9618,7 +9580,7 @@ static void bridge_NtQueryMutant(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQuerySemaphore (ordinal 214, 5 args = 20 bytes) --- */
@@ -9629,7 +9591,7 @@ static void bridge_NtQuerySemaphore(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQueryTimer (ordinal 216, 5 args = 20 bytes) --- */
@@ -9640,21 +9602,71 @@ static void bridge_NtQueryTimer(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
-/* --- NtReadFileScatter (ordinal 220, 8 args = 32 bytes) --- */
+/* --- NtReadFileScatter (ordinal 220), NtWriteFileGather (ordinal 237),
+ * 8 args = 32 bytes: NtReadFile and NtWriteFile with an array of page
+ * addresses in the buffer's place, one 4-byte element per 4 KB of Length. */
+static void bridge_file_segments(int write, const char *name)
+{
+    HANDLE   handle    = bridge_resolve_handle(STACK_ARG(0));
+    uint32_t iostatus  = STACK_ARG(4);
+    uint32_t segments  = STACK_ARG(5);
+    uint32_t left      = STACK_ARG(6);
+    uint32_t offset_va = STACK_ARG(7);
+    uint32_t done = 0;
+    int async = bridge_async_io_enabled() && bridge_handle_is_async(STACK_ARG(0));
+    LARGE_INTEGER off = {0};
+    XBOX_FILE_POSITION_INFORMATION pos;
+    XBOX_IO_STATUS_BLOCK pios;
+    NTSTATUS st = STATUS_SUCCESS;
+
+    if (offset_va) {
+        off.LowPart  = BRIDGE_MEM32(offset_va);
+        off.HighPart = (LONG)BRIDGE_MEM32(offset_va + 4);
+    }
+    if (async && xbox_NtQueryInformationFile(handle, &pios, &pos, sizeof pos,
+                     XboxFilePositionInformation) != STATUS_SUCCESS)
+        async = 0;
+    if (!bridge_buf_ok(segments, (left / 4096 + (left % 4096 != 0)) * 4, name))
+        st = (NTSTATUS)0xC0000005;          /* STATUS_ACCESS_VIOLATION */
+    while (left && st == STATUS_SUCCESS) {
+        XBOX_IO_STATUS_BLOCK ios = {0};
+        uint32_t page = BRIDGE_MEM32(segments), n = left < 4096 ? left : 4096;
+
+        if (!bridge_buf_ok(page, n, name)) {
+            st = (NTSTATUS)0xC0000005;
+            break;
+        }
+        st = (write ? xbox_NtWriteFile : xbox_NtReadFile)(
+                handle, NULL, NULL, NULL, &ios, XBOX_TO_NATIVE(page), n,
+                offset_va ? &off : NULL);
+        done += (uint32_t)ios.Information;
+        if (ios.Information < n)            /* the end of the file */
+            break;
+        off.QuadPart += n;
+        segments += 4;
+        left -= n;
+    }
+    if (async)                      /* its position stays, see NtReadFile */
+        xbox_NtSetInformationFile(handle, &pios, &pos, sizeof pos,
+                                  XboxFilePositionInformation);
+    /* Past the first page an end of file is a short read, as in NtReadFile. */
+    if (done && st == STATUS_END_OF_FILE)
+        st = STATUS_SUCCESS;
+    g_eax = (uint32_t)st;
+    if (st != STATUS_SUCCESS)               /* a refused request completes nothing */
+        return;
+    bridge_write_iostatus(iostatus, st, done);
+    bridge_complete_file_io(STACK_ARG(1), STACK_ARG(2), STACK_ARG(3), iostatus);
+    if (async)
+        g_eax = STATUS_PENDING;
+}
+
 static void bridge_NtReadFileScatter(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    (void)STACK_ARG(4);
-    (void)STACK_ARG(5);
-    (void)STACK_ARG(6);
-    (void)STACK_ARG(7);
-    g_eax = 0;
+    bridge_file_segments(0, "NtReadFileScatter");
 }
 
 /* --- NtRemoveIoCompletion (ordinal 223, 5 args = 20 bytes) --- */
@@ -9665,7 +9677,7 @@ static void bridge_NtRemoveIoCompletion(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtSetIoCompletion (ordinal 227, 5 args = 20 bytes) --- */
@@ -9676,7 +9688,7 @@ static void bridge_NtSetIoCompletion(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtSetTimerEx (ordinal 229, 8 args = 32 bytes) --- */
@@ -9719,29 +9731,36 @@ static void bridge_NtSetTimerEx(void)
     g_eax = SetWaitableTimer(h, &due, period, NULL, NULL, FALSE) ? 0 : 0xC000000Du;
 }
 
-/* --- NtSignalAndWaitForSingleObjectEx (ordinal 230, 5 args = 20 bytes) --- */
+/* --- NtSignalAndWaitForSingleObjectEx (ordinal 230, 5 args = 20 bytes)
+ * NTSTATUS NtSignalAndWaitForSingleObjectEx(HANDLE SignalHandle,
+ *     HANDLE WaitHandle, KPROCESSOR_MODE WaitMode, BOOLEAN Alertable,
+ *     PLARGE_INTEGER Timeout);
+ * XAPI's SignalObjectAndWait: sets the event, or releases the semaphore or the
+ * mutant once, then waits. Without the signal nothing starts the wait. */
 static void bridge_NtSignalAndWaitForSingleObjectEx(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    (void)STACK_ARG(4);
-    g_eax = 0;
+    HANDLE   signal      = bridge_resolve_handle(STACK_ARG(0));
+    HANDLE   handle      = bridge_resolve_handle(STACK_ARG(1));
+    uint32_t wait_mode   = STACK_ARG(2);
+    uint32_t alertable   = STACK_ARG(3);
+    uint32_t timeout_ptr = STACK_ARG(4);
+
+    /* The handle does not say what it is, but each call refuses the others. */
+    if (!SetEvent(signal) && !ReleaseSemaphore(signal, 1, NULL)) {
+        g_eax = (uint32_t)xbox_NtReleaseMutant(signal, NULL);
+        if (g_eax)
+            return;
+    }
+    if (bridge_run_io_apcs(alertable, wait_mode))
+        return;
+    g_eax = (uint32_t)xbox_NtWaitForSingleObjectEx(
+        handle, (KPROCESSOR_MODE)wait_mode, (BOOLEAN)alertable,
+        XBOX_TO_NATIVE(timeout_ptr));
 }
 
-/* --- NtWriteFileGather (ordinal 237, 8 args = 32 bytes) --- */
 static void bridge_NtWriteFileGather(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    (void)STACK_ARG(4);
-    (void)STACK_ARG(5);
-    (void)STACK_ARG(6);
-    (void)STACK_ARG(7);
-    g_eax = 0;
+    bridge_file_segments(1, "NtWriteFileGather");
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -9759,7 +9778,7 @@ static void bridge_ObCreateObject(void)
     (void)STACK_ARG(4);
     (void)STACK_ARG(5);
     (void)STACK_ARG(6);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- ObInsertObject (ordinal 241, 6 args = 24 bytes) --- */
@@ -9771,7 +9790,7 @@ static void bridge_ObInsertObject(void)
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
     (void)STACK_ARG(5);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- ObMakeTemporaryObject (ordinal 242, 1 arg = 4 bytes) --- */
@@ -9788,7 +9807,7 @@ static void bridge_ObOpenObjectByName(void)
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- ObOpenObjectByPointer (ordinal 244, 5 args = 20 bytes) --- */
@@ -9799,13 +9818,12 @@ static void bridge_ObOpenObjectByPointer(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
-/* --- ObReferenceObjectByPointer (ordinal 248, 1 arg = 4 bytes) --- */
+/* --- ObReferenceObjectByPointer (ordinal 248, 2 args = 8 bytes) --- */
 static void bridge_ObReferenceObjectByPointer(void)
 {
-    (void)STACK_ARG(0);
     g_eax = 0;
 }
 
@@ -9814,21 +9832,21 @@ static void bridge_ObReferenceObjectByPointer(void)
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-/* --- PsCreateSystemThread (ordinal 254, 7 args = 28 bytes)
- * NTSTATUS PsCreateSystemThread(PHANDLE ThreadHandle, ULONG KernelStackSize,
- *                               ULONG TlsDataSize, PULONG ThreadId,
- *                               PVOID StartContext1, PVOID StartContext2,
- *                               PXBOX_SYSTEM_ROUTINE StartRoutine);
- * Mirror of PsCreateSystemThreadEx (ordinal 255) with the ThreadExtraSize
- * argument dropped: same first-call-inline / worker-spawn behaviour.
+/* --- PsCreateSystemThread (ordinal 254, 5 args = 20 bytes)
+ * NTSTATUS PsCreateSystemThread(PHANDLE ThreadHandle, PHANDLE ThreadId,
+ *                               PKSTART_ROUTINE StartRoutine,
+ *                               PVOID StartContext, BOOLEAN DebuggerThread);
+ * Mirror of PsCreateSystemThreadEx (ordinal 255), with the start routine
+ * called directly on its one context: same first-call-inline / worker-spawn
+ * behaviour.
  * Requires bridge_spawn_thread/bridge_run_thread_inline/g_thread_mode from
  * Section A of kernel_bridge.c. */
 static void bridge_PsCreateSystemThread(void)
 {
     uint32_t xbox_handle_ptr = STACK_ARG(0);
-    uint32_t start_context1  = STACK_ARG(4);
-    uint32_t start_context2  = STACK_ARG(5);
-    uint32_t start_routine   = STACK_ARG(6);
+    uint32_t start_routine   = STACK_ARG(2);
+    uint32_t start_context1  = STACK_ARG(3);
+    uint32_t start_context2  = 0;   /* StartRoutine takes one argument */
     int is_first_call = (g_thread_mode == XBOX_THREAD_MODE_INLINE)
                         && (g_thread_call_count == 0);
 
@@ -9844,6 +9862,8 @@ static void bridge_PsCreateSystemThread(void)
             fn = recomp_lookup_manual(start_routine);
         if (fn) {
             if (is_first_call) {
+                uint32_t esp = g_esp;
+
                 xbox_DpcMarkGuestThread();
                 xbox_GuestThreadPin("guest-main");
                 g_esp -= 4; BRIDGE_MEM32(g_esp) = start_context2;
@@ -9854,7 +9874,7 @@ static void bridge_PsCreateSystemThread(void)
                     fn();
                     xbox_GuestCpuLeaveCallback(took);
                 }
-                g_esp += 12;
+                g_esp = esp;
             } else {
                 const char *inline_workers = getenv("RECOMP_WORKERS");
                 uint32_t stack_top;
@@ -9895,7 +9915,7 @@ static void bridge_PsSetCreateThreadNotifyRoutine(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -9952,32 +9972,34 @@ static void bridge_RtlExtendedLargeIntegerDivide(void)
     g_edx = (uint32_t)(quotient >> 32);
 }
 
-/* --- RtlExtendedMagicDivide (ordinal 283, 4 args = 16 bytes)
- * RtlExtendedMagicDivide(Dividend.Low, Dividend.High, Divisor, Remainder-ptr)
- * per the 16-byte stack layout. The precomputed magic multiplier is not
- * available, so a real division produces the identical quotient. */
+/* --- RtlExtendedMagicDivide (ordinal 283, 5 args = 20 bytes)
+ * LARGE_INTEGER RtlExtendedMagicDivide(LARGE_INTEGER Dividend,
+ *                                      LARGE_INTEGER MagicDivisor,
+ *                                      CCHAR ShiftCount);
+ * Division by a constant as a multiplication: MagicDivisor is the unsigned
+ * reciprocal, scaled so that the quotient is the high half of the 128-bit
+ * product, shifted right by ShiftCount. Only the dividend is signed. */
 static void bridge_RtlExtendedMagicDivide(void)
 {
-    uint64_t dividend = ((uint64_t)(uint32_t)STACK_ARG(1) << 32)
-                      | (uint32_t)STACK_ARG(0);
-    uint32_t divisor = STACK_ARG(2);
-    uint32_t rem_ptr = STACK_ARG(3);
-    uint32_t remainder;
-    uint64_t quotient;
+    uint64_t dividend = ((uint64_t)STACK_ARG(1) << 32) | STACK_ARG(0);
+    uint32_t m_lo = STACK_ARG(2), m_hi = STACK_ARG(3);
+    int negative = (int64_t)dividend < 0;
+    uint64_t mid, quotient;
+    uint32_t d_lo, d_hi;
 
-    if (divisor == 0) {
-        if (rem_ptr)
-            BRIDGE_MEM32(rem_ptr) = 0;
-        g_eax = 0;
-        g_edx = 0;
-        return;
-    }
+    if (negative)
+        dividend = 0 - dividend;
+    d_lo = (uint32_t)dividend;
+    d_hi = (uint32_t)(dividend >> 32);
 
-    quotient  = dividend / divisor;
-    remainder = (uint32_t)(dividend % divisor);
+    /* High 64 bits of dividend * magic; MSVC has no 128-bit integer. */
+    mid = (uint64_t)d_hi * m_lo + (((uint64_t)d_lo * m_lo) >> 32);
+    quotient = (uint64_t)d_lo * m_hi + (uint32_t)mid;
+    quotient = (uint64_t)d_hi * m_hi + (mid >> 32) + (quotient >> 32);
+    quotient >>= STACK_ARG(4) & 63;
+    if (negative)
+        quotient = 0 - quotient;
 
-    if (rem_ptr)
-        BRIDGE_MEM32(rem_ptr) = remainder;
     g_eax = (uint32_t)quotient;
     g_edx = (uint32_t)(quotient >> 32);
 }
@@ -10046,8 +10068,8 @@ static void bridge_RtlRaiseStatus(void)
  * read the wrong fixed arguments for the two non-counted variants: RtlSprintf's
  * "count" was the format pointer, and the vararg list started one slot early.
  * This walks the format itself and formats each conversion with the host CRT,
- * reading 32-bit argument slots from guest memory (64-bit args 8-aligned, as
- * on x86).
+ * reading 32-bit argument slots from guest memory (a 64-bit argument is two
+ * slots with no alignment, as x86 pushes them).
  */
 
 /* Guest cursor over the variadic argument slots. */
@@ -10060,23 +10082,20 @@ static uint32_t bridge_va_next32(uint32_t *pos)
 
 static uint64_t bridge_va_next64(uint32_t *pos)
 {
-    uint32_t p = (*pos + 7) & ~7u;
-    uint32_t lo = BRIDGE_MEM32(p);
-    uint32_t hi = BRIDGE_MEM32(p + 4);
-    *pos = p + 8;
+    uint32_t lo = bridge_va_next32(pos);
+    uint32_t hi = bridge_va_next32(pos);
     return (uint64_t)lo | ((uint64_t)hi << 32);
 }
 
 /* Format fmt, pulling varargs from guest memory at `pos`, into out (at most
- * cap-1 chars, NUL-terminated). Returns the number of characters written. */
-static int bridge_format_printf(char *out, size_t cap, const char *fmt,
-                                uint32_t pos)
+ * cap-1 chars, NUL-terminated; cap is not 0). Returns the number of characters
+ * written and sets *cut when the text did not fit. */
+static size_t bridge_format_printf(char *out, size_t cap, const char *fmt,
+                                   uint32_t pos, int *cut)
 {
     size_t used = 0;
     size_t i = 0;
-
-    if (!out || cap == 0)
-        return 0;
+    int n = 0;   /* length of the last conversion */
 
     while (fmt[i] && used + 1 < cap) {
         if (fmt[i] != '%') {
@@ -10093,14 +10112,12 @@ static int bridge_format_printf(char *out, size_t cap, const char *fmt,
         {
             char flags[8];
             int  nflags = 0;
-            char conv[32];
+            char conv[48];         /* longest: 36 with two 11 digit counts */
             char *cp = conv;
             int  width = 0, have_width = 0, width_star = 0;
             int  prec  = 0, have_prec  = 0, prec_star  = 0;
             char len = 0;          /* 0 none, 1 h, 2 hh, 3 l, 4 ll */
             char spec;
-            char tmp[512];
-            size_t tlen;
 
             while (fmt[i] && strchr("-+ 0#", fmt[i]) && nflags < 7)
                 flags[nflags++] = fmt[i++];
@@ -10168,11 +10185,11 @@ static int bridge_format_printf(char *out, size_t cap, const char *fmt,
                 if (len == 4) {
                     long long v = (long long)bridge_va_next64(&pos);
                     *cp++ = 'd'; *cp = 0;
-                    snprintf(tmp, sizeof tmp, conv, v);
+                    n = snprintf(out + used, cap - used, conv, v);
                 } else {
                     int v = (int)(int32_t)bridge_va_next32(&pos);
                     *cp++ = 'd'; *cp = 0;
-                    snprintf(tmp, sizeof tmp, conv, v);
+                    n = snprintf(out + used, cap - used, conv, v);
                 }
                 break;
             }
@@ -10180,11 +10197,11 @@ static int bridge_format_printf(char *out, size_t cap, const char *fmt,
                 if (len == 4) {
                     unsigned long long v = bridge_va_next64(&pos);
                     *cp++ = 'u'; *cp = 0;
-                    snprintf(tmp, sizeof tmp, conv, v);
+                    n = snprintf(out + used, cap - used, conv, v);
                 } else {
                     unsigned int v = bridge_va_next32(&pos);
                     *cp++ = 'u'; *cp = 0;
-                    snprintf(tmp, sizeof tmp, conv, v);
+                    n = snprintf(out + used, cap - used, conv, v);
                 }
                 break;
             }
@@ -10192,18 +10209,18 @@ static int bridge_format_printf(char *out, size_t cap, const char *fmt,
                 if (len == 4) {
                     unsigned long long v = bridge_va_next64(&pos);
                     *cp++ = spec; *cp = 0;
-                    snprintf(tmp, sizeof tmp, conv, v);
+                    n = snprintf(out + used, cap - used, conv, v);
                 } else {
                     unsigned int v = bridge_va_next32(&pos);
                     *cp++ = spec; *cp = 0;
-                    snprintf(tmp, sizeof tmp, conv, v);
+                    n = snprintf(out + used, cap - used, conv, v);
                 }
                 break;
             }
             case 'c': {
                 int v = (int)bridge_va_next32(&pos);
                 *cp++ = 'c'; *cp = 0;
-                snprintf(tmp, sizeof tmp, conv, v);
+                n = snprintf(out + used, cap - used, conv, v);
                 break;
             }
             case 's': {
@@ -10211,107 +10228,98 @@ static int bridge_format_printf(char *out, size_t cap, const char *fmt,
                 const char *gs = sva ? (const char *)XBOX_TO_NATIVE(sva)
                                      : "(null)";
                 *cp++ = 's'; *cp = 0;
-                snprintf(tmp, sizeof tmp, conv, gs);
+                n = snprintf(out + used, cap - used, conv, gs);
                 break;
             }
             case 'p': {
-                /* 32-bit pointer as padded lower-case hex, like the x86 CRT */
+                /* 32-bit pointer as eight upper-case digits, like the x86 CRT */
                 unsigned int v = bridge_va_next32(&pos);
-                const char *pfx = strchr(flags, '#') ? "%#08x" : "%08x";
-                snprintf(tmp, sizeof tmp, pfx, v);
+                const char *pfx = strchr(flags, '#') ? "0X%08X" : "%08X";
+                n = snprintf(out + used, cap - used, pfx, v);
                 break;
             }
             case 'n': {
                 uint32_t tva = bridge_va_next32(&pos);
                 if (tva)
                     BRIDGE_MEM32(tva) = (uint32_t)used;   /* int written */
-                tlen = 0;
+                n = 0;
                 break;
             }
             case 'f': case 'e': case 'g': case 'E': case 'G': {
-                double v = (double)bridge_va_next64(&pos);
+                uint64_t bits = bridge_va_next64(&pos);
+                double v;
+                memcpy(&v, &bits, sizeof v);
                 *cp++ = spec; *cp = 0;
-                snprintf(tmp, sizeof tmp, conv, v);
+                n = snprintf(out + used, cap - used, conv, v);
                 break;
             }
             default:
                 /* Unsupported conversion: keep '%' and the specifier */
-                out[used++] = '%';
-                out[used++] = spec;
-                continue;
+                n = snprintf(out + used, cap - used, "%%%c", spec);
+                break;
             }
 
-            tlen = (spec == 'n') ? 0 : strlen(tmp);
-            {
-                size_t k;
-                for (k = 0; k < tlen && used + 1 < cap; k++)
-                    out[used++] = tmp[k];
+            if (n < 0 || (size_t)n >= cap - used) {
+                *cut = 1;
+                if (n > 0)
+                    used = cap - 1;
+                break;
             }
+            used += (size_t)n;
         }
     }
 
-    if (used + 1 >= cap)
-        used = cap - 1;
+    if (fmt[i])
+        *cut = 1;
     out[used] = 0;
-    return (int)used;
+    return used;
 }
 
-/* --- RtlSnprintf (ordinal 361, __cdecl, caller cleans) --- */
+/* The four exports, all __cdecl: the caller cleans. The text is built in host
+ * memory first, because an argument may be the destination itself, as in
+ * sprintf(buf, "%s!", buf). A text that did not fit is cut, terminated and
+ * answered with -1, as _snprintf does. */
+static void bridge_printf(uint32_t dst_va, uint32_t count, uint32_t fmt_va,
+                          uint32_t args)
+{
+    /* sprintf has no count: a wide cap prevents a wild write. */
+    const size_t cap = count < 65536 ? count : 65536;
+    size_t used;
+    int cut = 0;
+    char *text;
+
+    g_eax = 0;
+    if (!dst_va || !fmt_va || !args)
+        return;
+    g_eax = (uint32_t)-1;
+    if (!cap || !(text = (char *)malloc(cap)))
+        return;
+    used = bridge_format_printf(text, cap, (const char *)XBOX_TO_NATIVE(fmt_va),
+                                args, &cut);
+    memcpy(XBOX_TO_NATIVE(dst_va), text, used + 1);
+    free(text);
+    if (!cut)
+        g_eax = (uint32_t)used;
+}
+
+/* 361 (buffer, count, format, ...), 362 (buffer, format, ...),
+ * 363 (buffer, count, format, va_list), 364 (buffer, format, va_list).
+ * An x86 va_list is a guest pointer to the arguments. */
 static void bridge_RtlSnprintf(void)
 {
-    char     *dst  = (char *)XBOX_TO_NATIVE(STACK_ARG(0));
-    uint32_t  count = STACK_ARG(1);
-    const char *fmt = (const char *)XBOX_TO_NATIVE(STACK_ARG(2));
-
-    if (!dst || !fmt) {
-        g_eax = 0;
-        return;
-    }
-    /* Varargs start after buffer/count/format on the guest stack. */
-    g_eax = bridge_format_printf(dst, count, fmt, g_esp + 12);
+    bridge_printf(STACK_ARG(0), STACK_ARG(1), STACK_ARG(2), g_esp + 12);
 }
-
-/* --- RtlSprintf (ordinal 362, __cdecl, caller cleans) --- */
 static void bridge_RtlSprintf(void)
 {
-    char     *dst  = (char *)XBOX_TO_NATIVE(STACK_ARG(0));
-    const char *fmt = (const char *)XBOX_TO_NATIVE(STACK_ARG(1));
-
-    if (!dst || !fmt) {
-        g_eax = 0;
-        return;
-    }
-    /* Unbounded like the CRT's vsprintf; a wide cap prevents a wild write. */
-    g_eax = bridge_format_printf(dst, 65536, fmt, g_esp + 8);
+    bridge_printf(STACK_ARG(0), UINT32_MAX, STACK_ARG(1), g_esp + 8);
 }
-
-/* --- RtlVsnprintf (ordinal 363, __cdecl, caller cleans) --- */
 static void bridge_RtlVsnprintf(void)
 {
-    char     *dst  = (char *)XBOX_TO_NATIVE(STACK_ARG(0));
-    uint32_t  count = STACK_ARG(1);
-    const char *fmt = (const char *)XBOX_TO_NATIVE(STACK_ARG(2));
-    uint32_t  list = STACK_ARG(3);   /* x86 va_list = guest pointer to args */
-
-    if (!dst || !fmt || !list) {
-        g_eax = 0;
-        return;
-    }
-    g_eax = bridge_format_printf(dst, count, fmt, list);
+    bridge_printf(STACK_ARG(0), STACK_ARG(1), STACK_ARG(2), STACK_ARG(3));
 }
-
-/* --- RtlVsprintf (ordinal 364, __cdecl, caller cleans) --- */
 static void bridge_RtlVsprintf(void)
 {
-    char     *dst  = (char *)XBOX_TO_NATIVE(STACK_ARG(0));
-    const char *fmt = (const char *)XBOX_TO_NATIVE(STACK_ARG(1));
-    uint32_t  list = STACK_ARG(2);   /* x86 va_list = guest pointer to args */
-
-    if (!dst || !fmt || !list) {
-        g_eax = 0;
-        return;
-    }
-    g_eax = bridge_format_printf(dst, 65536, fmt, list);
+    bridge_printf(STACK_ARG(0), UINT32_MAX, STACK_ARG(1), STACK_ARG(2));
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -10388,15 +10396,15 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case  29: return 16;  /* ExSaveNonVolatileSetting (4) */
     case  35: return  0;  /* FscGetCacheSize (void) */
     case  37: return  4;  /* FscSetCacheSize (1) */
-    case  38: return  4;  /* HalClearSoftwareInterrupt (1) */
-    case  39: return  8;  /* HalDisableSystemInterrupt (2) */
+    case  38: return  0;  /* HalClearSoftwareInterrupt (fastcall: arg in cl) */
+    case  39: return  4;  /* HalDisableSystemInterrupt (1) */
     case  42: return  0;  /* HalDiskSerialNumber - data export */
     case  44: return  8;  /* HalGetInterruptVector (2) */
     case  47: return  8;  /* HalRegisterShutdownNotification (2) */
     case  46: return 24;  /* HalReadWritePCISpace (6) */
     case  45: return 16;  /* HalReadSMBusValue (4) */
     case  50: return 16;  /* HalWriteSMBusValue (4) */
-    case  48: return  4;  /* HalRequestSoftwareInterrupt (1) */
+    case  48: return  0;  /* HalRequestSoftwareInterrupt (fastcall: arg in cl) */
     case  49: return  4;  /* HalReturnToFirmware (1) */
     case  61: return 36;  /* IoBuildDeviceIoControlRequest (9) */
     case  62: return 28;  /* IoBuildSynchronousFsdRequest (7) */
@@ -10408,9 +10416,9 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case  73: return 12;  /* IoInitializeIrp (3) */
     case  74: return  8;  /* IoInvalidDeviceRequest (2) */
     case  79: return 20;  /* IoSetIoCompletion (5) */
-    case  81: return  8;  /* IoStartNextPacket (2) */
-    case  82: return 12;  /* IoStartNextPacketByKey (3) */
-    case  83: return 16;  /* IoStartPacket (4) */
+    case  81: return  4;  /* IoStartNextPacket (1) */
+    case  82: return  8;  /* IoStartNextPacketByKey (2) */
+    case  83: return 12;  /* IoStartPacket (3) */
     case  84: return 32;  /* IoSynchronousDeviceIoControlRequest (8) */
     case  85: return 20;  /* IoSynchronousFsdRequest (5) */
     case  86: return  0;  /* IofCallDriver (fastcall: args in ecx/edx) */
@@ -10537,9 +10545,9 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case 261: return  8;  /* RtlAppendStringToString (2) */
     case 262: return  8;  /* RtlAppendUnicodeStringToString (2) */
     case 263: return  8;  /* RtlAppendUnicodeToString (2) */
-    case 264: return 12;  /* RtlAssert (3) */
+    case 264: return 16;  /* RtlAssert (4) */
     case 265: return  4;  /* RtlCaptureContext (1) */
-    case 266: return 20;  /* RtlCaptureStackBackTrace (5) */
+    case 266: return 16;  /* RtlCaptureStackBackTrace (4) */
     case 267: return 12;  /* RtlCharToInteger (3) */
     case 271: return 12;  /* RtlCompareUnicodeString (3) */
     case 272: return  8;  /* RtlCopyString (2) */
@@ -10561,7 +10569,7 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case 299: return 20;  /* RtlMultiByteToUnicodeN (5) */
     case 300: return 12;  /* RtlMultiByteToUnicodeSize (3) */
     case 306: return  4;  /* RtlTryEnterCriticalSection (1) */
-    case 307: return  4;  /* RtlUlongByteSwap (1) */
+    case 307: return  0;  /* RtlUlongByteSwap (fastcall: arg in ecx) */
     case 309: return 12;  /* RtlUnicodeStringToInteger (3) */
     case 310: return 20;  /* RtlUnicodeToMultiByteN (5) */
     case 311: return 12;  /* RtlUnicodeToMultiByteSize (3) */
@@ -10570,7 +10578,7 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case 315: return 20;  /* RtlUpcaseUnicodeToMultiByteN (5) */
     case 316: return  4;  /* RtlUpperChar (1) */
     case 317: return  8;  /* RtlUpperString (2) */
-    case 318: return  4;  /* RtlUshortByteSwap (1) */
+    case 318: return  0;  /* RtlUshortByteSwap (fastcall: arg in cx) */
     case 319: return 12;  /* RtlWalkFrameChain (3) */
     case 320: return  8;  /* RtlZeroMemory (2) */
     case 321: return  0;  /* XboxEEPROMKey (void) */
@@ -10668,25 +10676,25 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     /* Dbg */
     case   6: return  4;  /* DbgBreakPointWithStatus (1) */
     case   7: return 12;  /* DbgLoadImageSymbols (3) */
-    case  10: return  8;  /* DbgPrompt (2) */
+    case  10: return 12;  /* DbgPrompt (3) */
     case  11: return 12;  /* DbgUnLoadImageSymbols (3) */
 
     /* Ex */
     case  12: return  4;  /* ExAcquireReadWriteLockExclusive (1) */
     case  13: return  4;  /* ExAcquireReadWriteLockShared (1) */
     case  18: return  4;  /* ExInitializeReadWriteLock (1) */
-    case  19: return 12;  /* ExInterlockedAddLargeInteger (3) */
-    case  20: return  8;  /* ExInterlockedAddLargeStatistic (2) */
-    case  21: return 16;  /* ExInterlockedCompareExchange64 (4) */
+    case  19: return 16;  /* ExInterlockedAddLargeInteger (4) */
+    case  20: return  0;  /* ExInterlockedAddLargeStatistic (fastcall: args in ecx/edx) */
+    case  21: return  4;  /* ExInterlockedCompareExchange64 (fastcall, 3rd arg on the stack) */
     case  25: return 12;  /* ExReadWriteRefurbInfo (3) */
     case  26: return  4;  /* ExRaiseException (1) */
     case  27: return  4;  /* ExRaiseStatus (1) */
     case  28: return  4;  /* ExReleaseReadWriteLock (1) */
 
     /* ExfInterlocked */
-    case  32: return  8;  /* ExfInterlockedInsertHeadList (2) */
-    case  33: return  8;  /* ExfInterlockedInsertTailList (2) */
-    case  34: return  4;  /* ExfInterlockedRemoveHeadList (1) */
+    case  32: return  0;  /* ExfInterlockedInsertHeadList (fastcall: args in ecx/edx) */
+    case  33: return  0;  /* ExfInterlockedInsertTailList (fastcall: args in ecx/edx) */
+    case  34: return  0;  /* ExfInterlockedRemoveHeadList (fastcall: arg in ecx) */
 
     /* Fsc */
     case  36: return  0;  /* FscInvalidateIdleBlocks (void) */
@@ -10696,8 +10704,8 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case 365: return  0;  /* HalEnableSecureTrayEject (void) */
     case 366: return  4;  /* HalWriteSMCScratchRegister (1) */
 
-    /* Interlocked (fastcall, args in ecx/edx) */
-    case  51: return  0;  /* InterlockedCompareExchange (fastcall) */
+    /* Interlocked (fastcall, first two args in ecx/edx) */
+    case  51: return  4;  /* InterlockedCompareExchange (fastcall, 3rd arg on the stack) */
     case  52: return  0;  /* InterlockedDecrement (fastcall) */
     case  53: return  0;  /* InterlockedIncrement (fastcall) */
     case  54: return  0;  /* InterlockedExchange (fastcall) */
@@ -10707,15 +10715,15 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case  58: return  0;  /* InterlockedPushEntrySList (fastcall) */
 
     /* Io */
-    case  59: return  8;  /* IoAllocateIrp (2) */
-    case  60: return 28;  /* IoBuildAsynchronousFsdRequest (7) */
+    case  59: return  4;  /* IoAllocateIrp (1) */
+    case  60: return 24;  /* IoBuildAsynchronousFsdRequest (6) */
     case  63: return 20;  /* IoCheckShareAccess (5) */
     case  72: return  4;  /* IoFreeIrp (1) */
     case  75: return 20;  /* IoQueryFileInformation (5) */
     case  76: return 20;  /* IoQueryVolumeInformation (5) */
     case  77: return  4;  /* IoQueueThreadIrp (1) */
     case  78: return  8;  /* IoRemoveShareAccess (2) */
-    case  80: return 20;  /* IoSetShareAccess (5) */
+    case  80: return 16;  /* IoSetShareAccess (4) */
 
     /* Kd */
     case  88: return  0;  /* KdDebuggerEnabled (void) */
@@ -10727,7 +10735,7 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case 101: return  0;  /* KeEnterCriticalRegion (void) */
     case 103: return  0;  /* KeGetCurrentIrql (void) */
     case 104: return  0;  /* KeGetCurrentThread (void) */
-    case 105: return 24;  /* KeInitializeApc (6) */
+    case 105: return 28;  /* KeInitializeApc (7) */
     case 106: return  4;  /* KeInitializeDeviceQueue (1) */
     case 108: return 12;  /* KeInitializeEvent (3) */
     case 110: return  8;  /* KeInitializeMutant (2) */
@@ -10747,7 +10755,7 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case 133: return  8;  /* KeRemoveByKeyDeviceQueue (2) */
     case 134: return  4;  /* KeRemoveDeviceQueue (1) */
     case 135: return  8;  /* KeRemoveEntryDeviceQueue (2) */
-    case 136: return  4;  /* KeRemoveQueue (1) */
+    case 136: return 12;  /* KeRemoveQueue (3) */
     case 138: return  4;  /* KeResetEvent (1) */
     case 140: return  4;  /* KeResumeThread (1) */
     case 141: return  4;  /* KeRundownQueue (1) */
@@ -10757,7 +10765,7 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case 152: return  4;  /* KeSuspendThread (1) */
     case 155: return  4;  /* KeTestAlertThread (1) */
     case 162: return  0;  /* KiBugCheckData (void/data) */
-    case 163: return  4;  /* KiUnlockDispatcherDatabase (1) */
+    case 163: return  0;  /* KiUnlockDispatcherDatabase (fastcall: arg in cl) */
 
     /* Mm */
     case 174: return  4;  /* MmIsAddressValid (1) */
@@ -10768,30 +10776,30 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
     case 378: return  8;  /* MmDbgWriteCheck (2) */
 
     /* Nt */
-    case 201: return 12;  /* NtOpenDirectoryObject (3) */
-    case 208: return 28;  /* NtQueryDirectoryObject (7) */
-    case 209: return 16;  /* NtQueryEvent (4) */
-    case 212: return 20;  /* NtQueryIoCompletion (5) */
-    case 213: return 20;  /* NtQueryMutant (5) */
-    case 214: return 20;  /* NtQuerySemaphore (5) */
-    case 216: return 20;  /* NtQueryTimer (5) */
+    case 201: return  8;  /* NtOpenDirectoryObject (2) */
+    case 208: return 24;  /* NtQueryDirectoryObject (6) */
+    case 209: return  8;  /* NtQueryEvent (2) */
+    case 212: return  8;  /* NtQueryIoCompletion (2) */
+    case 213: return  8;  /* NtQueryMutant (2) */
+    case 214: return  8;  /* NtQuerySemaphore (2) */
+    case 216: return  8;  /* NtQueryTimer (2) */
 
     /* Ob */
-    case 239: return 28;  /* ObCreateObject (7) */
-    case 241: return 24;  /* ObInsertObject (6) */
+    case 239: return 16;  /* ObCreateObject (4) */
+    case 241: return 16;  /* ObInsertObject (4) */
     case 242: return  4;  /* ObMakeTemporaryObject (1) */
-    case 244: return 20;  /* ObOpenObjectByPointer (5) */
-    case 248: return  4;  /* ObReferenceObjectByPointer (1) */
+    case 244: return 12;  /* ObOpenObjectByPointer (3) */
+    case 248: return  8;  /* ObReferenceObjectByPointer (2) */
 
     /* Ps */
-    case 254: return 28;  /* PsCreateSystemThread (7) */
+    case 254: return 20;  /* PsCreateSystemThread (5) */
     case 256: return  4;  /* PsQueryStatistics (1) */
-    case 257: return  8;  /* PsSetCreateThreadNotifyRoutine (2) */
+    case 257: return  4;  /* PsSetCreateThreadNotifyRoutine (1) */
 
     /* Rtl */
     case 281: return 12;  /* RtlExtendedIntegerMultiply (3) */
     case 282: return 16;  /* RtlExtendedLargeIntegerDivide (4) */
-    case 283: return 16;  /* RtlExtendedMagicDivide (4) */
+    case 283: return 20;  /* RtlExtendedMagicDivide (5) */
     case 303: return  4;  /* RtlRaiseStatus (1) */
     case 361: return  0;  /* RtlSnprintf - __cdecl, caller cleans */
     case 362: return  0;  /* RtlSprintf - __cdecl, caller cleans */
@@ -10985,7 +10993,6 @@ static bridge_func_t bridge_for_ordinal(ULONG ordinal)
     case 318: return bridge_RtlUshortByteSwap;
     case 319: return bridge_RtlWalkFrameChain;
     case 320: return bridge_RtlZeroMemory;
-    case 321: return bridge_XboxEEPROMKey;
 
 
     /* Routed. The XcRC4 pair was turned OFF mid-bisect and never turned back
@@ -11178,14 +11185,6 @@ static bridge_func_t bridge_for_ordinal(ULONG ordinal)
     case 308: return bridge_RtlUnicodeStringToAnsiString;
     case 197: return bridge_NtDuplicateObject;
 
-    /* Data exports */
-    case 102: return bridge_MmGlobalData;
-    case 120: return bridge_KeInterruptTime;
-    case 154: return bridge_KeSystemTime;
-    case 240: return bridge_ObDirectoryObjectType;
-    case 245: return bridge_ObpObjectHandleTable;
-    case 249: return bridge_ObSymbolicLinkObjectType;
-
     /* Dbg */
     case   6: return bridge_DbgBreakPointWithStatus;
     case   7: return bridge_DbgLoadImageSymbols;
@@ -11241,10 +11240,6 @@ static bridge_func_t bridge_for_ordinal(ULONG ordinal)
     case  90: return bridge_IoDismountVolume;
     case  91: return bridge_IoDismountVolumeByName;
 
-    /* Kd */
-    case  88: return bridge_KdDebuggerEnabled;
-    case  89: return bridge_KdDebuggerNotPresent;
-
     /* Ke (new) */
     case  92: return bridge_KeAlertResumeThread;
     case  94: return bridge_KeBoostPriorityThread;
@@ -11281,7 +11276,6 @@ static bridge_func_t bridge_for_ordinal(ULONG ordinal)
     case 148: return bridge_KeSetPriorityThread;
     case 152: return bridge_KeSuspendThread;
     case 155: return bridge_KeTestAlertThread;
-    case 162: return bridge_KiBugCheckData;
     case 163: return bridge_KiUnlockDispatcherDatabase;
 
     /* Mm */
@@ -11528,7 +11522,7 @@ static void kernel_thunk_dispatch_body(void)
          * that was already wrong before the first call sampled it. Printing
          * every sample under RECOMP_KERNEL_WATCH_ALL shows when it changed
          * even if no single bridge did it. */
-        if (getenv("RECOMP_KERNEL_WATCH_ALL")) {
+        if (xbox_EnvOn("RECOMP_KERNEL_WATCH_ALL")) {
             static uint32_t seen = 0xDEADBEEFu;
             if (_watch_before != seen) {
                 seen = _watch_before;
@@ -11615,17 +11609,13 @@ recomp_func_t recomp_lookup_kernel(uint32_t xbox_va)
 /* ── Initialization ─────────────────────────────────────── */
 
 /*
- * Where this title's kernel thunk table lives. Defaults to the compile-time
- * constant, but every XBE puts it somewhere different (it comes from the
- * header's KernelImageThunkAddress), so xbox_MemoryLayoutInit() parses the
- * real address out of the binary and overrides it here.
- *
- * Halo build 2276 puts it at 0x00253090 against the default's 0x0036B7C0 --
- * without the override the bridge patches ordinals into whatever happens to
- * live at the wrong address and every kernel call goes somewhere arbitrary.
+ * Where this title's kernel thunk table lives; 0 until it is known. Every XBE
+ * puts it somewhere different (it comes from the header's
+ * KernelImageThunkAddress), so xbox_MemoryLayoutInit() parses the address out
+ * of the binary and sets it here.
  */
-static uint32_t g_thunk_table_base  = XBOX_KERNEL_THUNK_TABLE_BASE;
-static uint32_t g_thunk_table_count = XBOX_KERNEL_THUNK_TABLE_SIZE;
+static uint32_t g_thunk_table_base  = 0;
+static uint32_t g_thunk_table_count = 0;
 
 /**
  * Return the kernel thunk table address and entry count currently in effect.
@@ -11691,6 +11681,11 @@ void xbox_kernel_bridge_init(void)
      * other thread. */
     xbox_DpcMarkGuestThread();
     guest_cpu_join();
+    if (!g_thunk_table_base) {
+        fprintf(stderr, "  Kernel thunk bridge: no thunk table address was read"
+                        " from the XBE, so no kernel call is connected\n");
+        return;
+    }
     fprintf(stderr, "  Kernel thunk bridge: resolving %d entries at 0x%08X\n",
             g_thunk_table_count, g_thunk_table_base);
 

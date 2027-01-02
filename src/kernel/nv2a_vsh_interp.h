@@ -36,6 +36,7 @@ typedef struct {
     float fog[4];
     float pts;              /* oPts.x: a point's size */
     float tex[4][4];
+    float b0[4], b1[4];     /* the back side's colours, for two-sided lighting */
 } Nv2aVshOutput;
 
 void nv2a_vsh_set_load_slot(uint32_t slot);           /* _PROGRAM_LOAD      */
@@ -53,6 +54,18 @@ uint32_t nv2a_vsh_cxt_write(void);
  * FINAL flag within program memory), which the caller treats as "cannot
  * transform this batch" rather than drawing garbage. */
 int  nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out);
+
+/* The same for up to NV2A_VSH_GROUP vertices at once (RECOMP_VSH_BATCH), with
+ * the same results. nv2a_vsh_group_begin() makes the program and the constants
+ * ready as they are now; bit i of *inputs says that it reads v[i]. It returns
+ * 0 when the n vertices to come have to go through nv2a_vsh_run: no program,
+ * one that writes c[], or too few of them to be worth it. Then, for each group,
+ * fill nv2a_vsh_group_input(i)[channel][vertex] for all NV2A_VSH_GROUP places
+ * and call nv2a_vsh_group_run(): the first n results go to *out[0], ... */
+#define NV2A_VSH_GROUP 8
+int  nv2a_vsh_group_begin(uint32_t n, uint32_t *inputs);
+float (*nv2a_vsh_group_input(uint32_t input))[NV2A_VSH_GROUP];
+void nv2a_vsh_group_run(uint32_t n, Nv2aVshOutput *const *out);
 
 /* The RCC instruction's result for x: 1/x, its size clamped to the range
  * the NV2A gives. The fixed-function transform divides by w with it. */

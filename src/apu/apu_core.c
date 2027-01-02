@@ -26,6 +26,7 @@
 #include "apu_wav.h"
 #include "fpconv.h"
 #include "../kernel/xbox_memory_layout.h"   /* XBOX_WORKER_STACK_TOP */
+#include "../platform/env_switch.h"
 #if defined(__APPLE__)
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -176,12 +177,10 @@ const char *mcpx_apu_phys_class(uint64_t addr)
     return "ram";
 }
 
-/* A diagnostic switch is on when set to anything but empty or a leading
- * '0', as RECOMP_HEADLESS is read: =0 turns it off rather than on. */
+/* The toolkit's one reading of an on/off switch, under the APU's own name. */
 int apu_env_on(const char *name)
 {
-    const char *e = getenv(name);
-    return e && *e && *e != '0';
+    return xbox_EnvOn(name);
 }
 
 /* RECOMP_APU_TRACE register lines, read once: every MMIO access tests it. */
@@ -1383,6 +1382,7 @@ static void *mcpx_apu_frame_thread(void *arg)
          * forever to post its next command: Burnout 3 stalls in
          * sub_002F805E polling the same doorbell it was acked on at init. */
         mcpx_apu_dsp_ack_poll(d);
+        mcpx_apu_dsp_boot_poll(d);
 
         int kind = mcpx_apu_frame_kind(d, qemu_clock_get_us(QEMU_CLOCK_REALTIME));
         bool fe_trapped = kind == APU_FRAME_TRAPPED;

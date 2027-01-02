@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import glob
+import os
 import re
 
 import pytest
@@ -23,6 +25,21 @@ def test_every_documented_switch_gets_a_line():
     assert first - env_table.NOT_IN_FILE <= lines
     assert not lines & env_table.NOT_IN_FILE
     assert len(lines) >= 120
+
+
+def test_every_switch_the_runtime_reads_is_documented():
+    """A switch in the C sources and not on the page is one nobody can find."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(env_table.__file__)))
+    read = {"RECOMP_STUB_LOG"}          # in the stubs file tools.recomp writes
+    for folder in ("src", "templates"):
+        for path in glob.glob(os.path.join(root, folder, "**", "*.[ch]*"), recursive=True):
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                # as getenv() gets it: a C macro has no quotes
+                read |= set(re.findall(r'"(RECOMP_[A-Z0-9_]*[A-Z0-9])"', fh.read()))
+    with open(env_table.DOC, encoding="utf-8") as fh:
+        documented = {n for _s, names, _d, _w in env_table.parse_doc(fh.read()) for n, _e in names}
+    assert read <= documented, "not on the page: %s" % sorted(read - documented)
+    assert documented <= read, "on the page, read by nothing: %s" % sorted(documented - read)
 
 
 def test_only_the_window_is_on():

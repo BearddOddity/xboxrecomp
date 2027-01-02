@@ -50,19 +50,9 @@ if(WIN32)
     # include path that "platform/xbox_winnt.h" resolves against.
     target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
 else()
-    # Linux and macOS: platform layer (POSIX host primitives) + OpenSSL for crypto.
-    # Homebrew leaves openssl@3 out of the folders CMake searches.
-    # tools/setup_check.py has the same list.
-    if(APPLE AND NOT OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR})
-        foreach(brew "$ENV{HOMEBREW_PREFIX}" /opt/homebrew /usr/local)
-            if(brew AND IS_DIRECTORY "${brew}/opt/openssl@3/include/openssl")
-                set(OPENSSL_ROOT_DIR "${brew}/opt/openssl@3")
-                break()
-            endif()
-        endforeach()
-    endif()
-    find_package(OpenSSL REQUIRED)
-    target_link_libraries(xbox_kernel PUBLIC platform OpenSSL::Crypto)
+    # Linux and macOS: the platform layer (POSIX host primitives). The crypto
+    # exports are plain C in kernel_crypto.c.
+    target_link_libraries(xbox_kernel PUBLIC platform)
 endif()
 
 if(MSVC)
@@ -70,6 +60,9 @@ if(MSVC)
     target_compile_definitions(xbox_kernel PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
     target_compile_options(xbox_kernel PRIVATE -Wall -Wextra -Wno-unused-parameter -O2)
+    # A pixel must round the same with RECOMP_RASTER_SPANS as without, on arm64
+    # too: no multiply and add in one step.
+    set_source_files_properties(nv2a_pb_exec.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 endif()
 
 # The trapped-MMIO dispatch (xbox_VehMmioFault, xbox_PosixMmioFault) routes
@@ -80,3 +73,9 @@ target_link_libraries(xbox_kernel PRIVATE xbox_apu xbox_usb)
 target_link_libraries(xbox_kernel PRIVATE xbox_osd)
 
 target_compile_definitions(xbox_kernel PRIVATE $<$<CONFIG:Debug>:_DEBUG>)
+
+# A vertex must round the same with RECOMP_VSH_BATCH as without, on arm64 too:
+# no multiply and add in one step.
+if(NOT MSVC)
+    set_source_files_properties(nv2a_vsh_interp.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()

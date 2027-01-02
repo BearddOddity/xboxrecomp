@@ -414,6 +414,7 @@ int   WideCharToMultiByte(UINT cp, DWORD flags, LPCWSTR wide, int wideCount,
 #define ERROR_DIR_NOT_EMPTY           145u
 #define ERROR_MORE_DATA               234u
 #define ERROR_NOT_OWNER               288u
+#define ERROR_TOO_MANY_POSTS          298u
 #define ERROR_MR_MID_NOT_FOUND        317u
 #define ERROR_INVALID_ADDRESS         487u
 #define ERROR_IO_PENDING              997u
@@ -534,6 +535,9 @@ LPVOID MapViewOfFile(HANDLE mapping, DWORD access,
 LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access,
                        DWORD offHigh, DWORD offLow, SIZE_T count, LPVOID baseAddr);
 BOOL   UnmapViewOfFile(LPCVOID baseAddr);
+/* Hold address space. VirtualAlloc and MapViewOfFileEx at a fixed address in it
+ * take their part of it, and releasing that part gives it back; see the .c. */
+LPVOID w32_reserve(SIZE_T size);
 #define CreateFileMapping CreateFileMappingA
 
 /* ---- Aligned allocation ---------------------------------------------- */

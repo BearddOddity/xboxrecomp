@@ -42,6 +42,7 @@
 #include "gpu_present.h"
 #include "gpu_d3d11.h"
 #include "recomp_exit_hook.h"   /* src/platform */
+#include "../platform/env_switch.h"
 #include <stdbool.h>
 #include "pvideo_scanout.h"
 #include "../nv2a/nv2a_mmio_hook.h"
@@ -340,6 +341,9 @@ static void fb_toggle_fullscreen(HWND h)
     }
 }
 
+/* The client size gdi_blit last drew at; 0 wide: draw all of it again. */
+static LONG s_drawn_w, s_drawn_h;
+
 static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     /* First press only (bit 30: the key was already down), and with Alt held
@@ -363,7 +367,7 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
          * would otherwise be skipped. RECOMP_CLOSE_KEEPS_RUNNING=1 only
          * closes the window, as before. */
         InterlockedExchange(&s_fb_running, 0);
-        if (!getenv("RECOMP_CLOSE_KEEPS_RUNNING")) {
+        if (!xbox_EnvOn("RECOMP_CLOSE_KEEPS_RUNNING")) {
             fprintf(stderr, "  [FBWIN] window closed: exiting\n");
             recomp_exit_hook_run("window");
             fflush(stdout);
@@ -390,7 +394,7 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
          * one time in ten. That ambiguity is expensive when the only way
          * to test is to ask someone to press a key and describe what
          * happened. This answers "did it arrive" on its own. */
-        if (getenv("RECOMP_KEY_TRACE")) {
+        if (xbox_EnvOn("RECOMP_KEY_TRACE")) {
             static unsigned n;
             if (n++ < 40) {
                 fprintf(stderr, "  [KEY] down vk=0x%02X\n", (unsigned)w);
@@ -435,6 +439,11 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
                 ReleaseCapture();
         }
         return m == WM_XBUTTONDOWN || m == WM_XBUTTONUP ? TRUE : 0;
+
+    /* Uncovered or restored: draw it again, borders too. */
+    case WM_PAINT:
+        s_drawn_w = 0;
+        break;
 
     /* Alt-tabbing away with a key held would leave it held for ever. */
     case WM_KILLFOCUS:
@@ -526,20 +535,27 @@ int xbox_FramebufferDumpBmp(const char *path)
 }
 
 /* GDI: the frame letterboxed into the client area, like the D3D11
- * presenter; the borders are cleared when the size changes. */
+ * presenter; the borders are cleared when the size changes. Stretching one
+ * takes milliseconds of CPU, comparing two far less, so a picture that is on
+ * screen already is not drawn again. */
 static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
 {
-    static LONG lw, lh;
+    static uint32_t *drawn;             /* the frame on screen */
+    const size_t bytes = (size_t)s_fb_width * s_fb_height * 4;
     RECT c;
     LONG cw, ch, w, h;
     GetClientRect(hwnd, &c);
     cw = c.right - c.left; ch = c.bottom - c.top;
     if (cw <= 0 || ch <= 0)
         return;
-    if (cw != lw || ch != lh) {
+    if (cw != s_drawn_w || ch != s_drawn_h) {
         FillRect(hdc, &c, (HBRUSH)GetStockObject(BLACK_BRUSH));
-        lw = cw; lh = ch;
+        s_drawn_w = cw; s_drawn_h = ch;
+    } else if (drawn && !memcmp(drawn, s_rgb, bytes)) {
+        return;
     }
+    if (drawn || (drawn = (uint32_t *)malloc(bytes)) != NULL)
+        memcpy(drawn, s_rgb, bytes);
     if ((long long)cw * s_fb_height <= (long long)ch * s_fb_width) {
         w = cw; h = (LONG)((long long)cw * s_fb_height / s_fb_width);
     } else {
@@ -729,7 +745,7 @@ void xbox_FramebufferWindowStart(void)
      * first call that knows the title is about to draw (its display mode or
      * its first clear), and it is idempotent. */
     gpu_d3d11_backend_start();
-    if (!getenv("RECOMP_FB_WINDOW"))
+    if (!xbox_EnvOn("RECOMP_FB_WINDOW"))
         return;
     if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
         return;

@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import subprocess
 import sys
 
 from tools import env_probe
@@ -950,3 +951,37 @@ def test_no_speed_pass_without_the_switches(tmp_path, monkeypatch, capsys):
                            "--only", SPEED_ONLY, "game.exe"]) == 0
     assert not [r for r in runs if r.startswith("speed_")]
     assert "Speed," not in capsys.readouterr().out
+
+
+def test_a_recomp_env_saved_with_a_bom_is_read(tmp_path):
+    # Notepad's "UTF-8 with BOM": the first switch must still count as on
+    env = tmp_path / "recomp.env"
+    env.write_bytes(b"\xef\xbb\xbfRECOMP_PB_EXEC=1\n# RECOMP_VBLANK=1\n")
+    assert env_probe.active_switches(str(env)) == {"RECOMP_PB_EXEC": "1"}
+
+
+def test_a_switch_named_twice_has_its_first_value(tmp_path):
+    env = tmp_path / "recomp.env"
+    env.write_text("RECOMP_VBLANK=paced\nRECOMP_VBLANK=1\n", encoding="utf-8")
+    assert env_probe.active_switches(str(env)) == {"RECOMP_VBLANK": "paced"}
+
+
+def test_lock_changes_a_switch_that_is_already_on(tmp_path):
+    """The runtime takes a switch's first line, so a bundle that sets one of
+    the file's switches to another value has to change that line."""
+    env = tmp_path / "recomp.env"
+    env.write_text("RECOMP_VBLANK=paced\nRECOMP_PB_EXEC=1\n#RECOMP_USB=1\n", encoding="utf-8")
+    pick = "RECOMP_PB_EXEC=1+RECOMP_VBLANK=1+RECOMP_USB=1"
+    env_probe.lock(str(env), [pick], {pick: "flips +3"})
+    lines = [x for x in env.read_text(encoding="utf-8").splitlines() if not x.startswith("#")]
+    assert lines == ["RECOMP_VBLANK=1", "RECOMP_PB_EXEC=1", "RECOMP_USB=1"]
+    assert env_probe.active_switches(str(env)) == {
+        "RECOMP_VBLANK": "1", "RECOMP_PB_EXEC": "1", "RECOMP_USB": "1"}
+
+
+def test_runs_as_a_file_from_the_game_folder(tmp_path):
+    """The documented command: "tools" is not importable from there."""
+    probe = os.path.abspath(env_probe.__file__)
+    out = subprocess.run([sys.executable, "-I", probe, "--help"], cwd=tmp_path,
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr

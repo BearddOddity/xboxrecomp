@@ -158,7 +158,19 @@ int recomp_env_load(const char *path)
         char *eq, *key, *val;
         size_t vlen;
         lineno++;
-        key = trim(line);
+        key = line;
+        if (lineno == 1) {
+            const unsigned char *u = (const unsigned char *)line;
+
+            if ((u[0] == 0xFF && u[1] == 0xFE) || (u[0] == 0xFE && u[1] == 0xFF)) {
+                fprintf(stderr, "[ENV] the file is UTF-16: save it as UTF-8."
+                                " No switch applied\n");
+                break;
+            }
+            if (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF)
+                key += 3;               /* the mark some editors save first */
+        }
+        key = trim(key);
         if (!*key || *key == '#')
             continue;
         eq = strchr(key, '=');

@@ -36,8 +36,7 @@ int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; re
 void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
-uint32_t xbox_D3dSemaphoreVa(void) { return 0; }
-int xbox_D3dCaughtUpFillEnabled(void) { return 0; }
+void xbox_Nv2aProgressNotify(void) {}
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
@@ -349,6 +348,12 @@ int main(void)
     EACH(0u);
     draw(TEX2D, DOT, DOT, DOT_ZW, 0, 3);
     check("DOT_ZW after two rows", want);
+    draw(TEX2D, DOT, DOT, DOT, 0, 3);
+    check("DOT_PRODUCT after two rows", want);
+    draw(TEX2D, DOT, DOT, STR_CUBE, 2u << 16, 3);
+    check("DOT_STR_CUBE, its second row on itself", want);
+    draw(TEX2D, DOT, TEX2D, RFLCT_SPEC, 0, 3);
+    check("DOT_RFLCT_SPEC without its second row", want);
     stage(3, FLAT_AT, 0);
     draw(TEX2D, DOT, DOT_ST, DOT_ST, 0, 3);
     check("DOT_ST after DOT_ST", want);

@@ -45,8 +45,20 @@ ring by writing `DMA_PUT` and `DMA_GET` together) the walker resyncs, and it
 starts at the title's first GET, so device state sent before the first
 kickoff — the depth function, for one — is not lost.
 
+A title can also make a second device, with a ring of its own. D3D starts any
+ring by leaving a `JUMP` to it at physical 0 and kicking `DMA_PUT` to its first
+word. With `RECOMP_DEVICE_RESTART=1` the executor recognises that kick, for this
+walk and for the segment scan, and starts over from 0. Without it the executor
+goes on from the old `DMA_PUT` and can run the first device's commands again. If
+those hold a flip that `RECOMP_PGRAPH_TRAP=1` delivers, D3D counts it against the
+new device, and its next `Present` waits forever. The log says when a title makes
+another device: `[PB] the title made another graphics device`.
+
 `tests/nv2a_pb_walk` checks the walk with a stubbed executor: `CALL` and
-`RETURN`, `JUMP`, non-increasing methods, a resync, and a bad target.
+`RETURN`, `JUMP`, non-increasing methods, a resync, a second ring, and a bad
+target.
+`tests/device_restart` starts second rings against the real poll thread, with the
+switch on and off.
 
 ## Answering the Title While It Runs
 
@@ -59,6 +71,20 @@ the thread that would otherwise answer.
   whole rendered frame, so a level load — thousands of kickoffs — looked
   frozen. The walker now clears them every 256 words
   (`xbox_Nv2aAckBusyBits`).
+- **No work.** Between passes the thread polls without a pause: a register is
+  plain memory, so a store to it wakes nobody. That takes a whole host core, in
+  a menu or a loading screen as much as in a game. `RECOMP_GPU_REST=1` lets the
+  thread sleep. After 0.2 ms without GPU work it makes the register pages it
+  answers read-only; the next store to one of them faults, wakes the thread,
+  waits until it polls again and then runs, so the title sees no other
+  difference (`nv2a_gpu_rest.h`). A kickoff does not wait: the fault handler
+  makes its two stores itself, and wakes the thread only if there is work in
+  it. Titles kick off over and over while they wait for a flip, and those
+  kickoffs carry none. An idle runtime went from 100 % of a core to 1 % on
+  Linux. The first kickoff after a sleep took the title 15 to 50 µs instead of
+  less than one, and one without work 2 to 6 µs. With every core of the host
+  busy it is the other way round: a kickoff often waits milliseconds for the
+  polling thread's turn, and the sleeping one is mostly up within 0.6 ms.
 - **Fence mirrors.** A project that registers `xbox_Nv2aMirrorFence` has the
   poll thread copy the title's "submitted" fence into its "consumed" one. The
   walk now follows every CALL and JUMP, so a pass can be long, and a mirror
@@ -89,6 +115,22 @@ the thread that would otherwise answer.
   publishes its position before every command, and finishes on PUT. A GET that
   is not the value it last wrote means the title moved it (the ring reset), and
   the walk follows it rather than overwriting it.
+
+## The 2D Engine's Copy
+
+D3D's `CopyRects` is not a draw. It goes to the 2D engine: the two surfaces as
+`NV_CONTEXT_SURFACES_2D` on subchannel 3 and the rectangle as `NV_IMAGE_BLIT`
+on subchannel 2, where writing `SIZE` makes the copy. With `RECOMP_IMAGE_BLIT=1`
+the executor makes it in guest memory. Without the copy a title that draws a
+glow from its finished scene paints an empty picture over the screen: the 3D
+world is black and only the HUD, drawn after, is there. The switch is off by
+default, because it changes what a title that uses the copy shows.
+
+Only `SRCCOPY` is done. Another operation or colour format, and a rectangle
+that is not guest memory, is counted as unhandled. A source that was drawn as
+a depth buffer is copied as guest memory has it, and so is one that only a
+registered back end drew, unless it is the surface its `present_sync` writes
+back: that is called before each copy, on the executor's thread. `tests/nv2a_image_blit` has the cases.
 
 ## Switches Read Once
 
@@ -149,23 +191,25 @@ transformed vertices, which is how the order was found.
 
 Texture coordinates are taken from the attribute streams, through the stage's
 texture matrix where `SET_TEXTURE_MATRIX_ENABLE` says so (laid out as the
-composite matrix). Before that, `SET_TEXGEN_S`, `T` and `R` may replace one by the
-eye-space normal, the view direction reflected about it, or a sphere map's
-coordinate, as OpenGL defines them, always from a local viewer; the normal goes
-through the inverse model-view matrix. Reflection is checked by eye on a game's
-windows, the other two by the test alone.
+composite matrix). Before that, `SET_TEXGEN_S`, `T`, `R` and `Q` may replace one
+by what OpenGL's modes make of the vertex:
 
-What the fixed-function path leaves out:
+- the eye-space normal, the view direction reflected about it, or a sphere map's
+  coordinate (S, T and R; R has no sphere map). The normal goes through the
+  inverse model-view matrix. The view direction runs from the eye to the vertex,
+  or along z everywhere with `SET_TEXGEN_VIEW_MODEL` (`0x09CC`) at 1. A batch
+  without normals keeps the stream's coordinates;
+- the linear modes, a plane against the position in eye space (`0x2400`) or the
+  vertex's own (`0x2401`). The planes are at `0x0840`, `0x40` a stage and `0x10` a
+  coordinate, four floats each.
 
-- **Texture generation:** the linear modes, and the infinite viewer.
+The linear modes, Q and the infinite viewer need `RECOMP_FFP_TEXGEN=1`. They are off by
+default, because they change how a title that uses them looks.
 
-- **Fog:** no distance is generated.
+Reflection is checked by eye on a game's windows, the others by
+`tests/nv2a_ffp_backend` and `tests/nv2a_ffp_texgen` alone.
 
-- **Lighting:** highlights, spot cones and the back side's colours.
-
-- **Vertex blending** (skinning).
-
-- **Point sprites:** nothing, see [below](#points).
+Fog, the rest of the lighting and skinning have switches of their own, below.
 
 ### Lighting
 
@@ -183,8 +227,66 @@ colour = scene_ambient + Σ atten_i · (ambient_i + diffuse_i · max(0, N·L_i))
 in eye space, alpha from `SET_MATERIAL_ALPHA`. The registers are read from a
 mirror of the last value written to every 3D-class method (`s_reg`), because
 lights and material colours are the kind of state the executor does not model
-one field at a time. Normals go through the model-view matrix itself rather than
-the inverse transpose (exact for rotations and uniform scale).
+one field at a time.
+
+The points below need `RECOMP_FFP_LIGHTING=1`. Without it a vertex gets the sum above
+alone, with its normal through the model-view matrix: no highlights, no spot
+cone and no back colours. It is off by default, because it changes how a lit
+title looks.
+
+- **Normals** go through the inverse model-view matrix (`0x0580`; the
+  model-view matrix itself for a title that never sent one) and are made unit
+  vectors only with `SET_NORMALIZATION_ENABLE` (`0x03A4`). A title that scales a
+  mesh and leaves that off gets the brighter or darker light it gets on the
+  console.
+- **Colour sources:** `SET_COLOR_MATERIAL` (`0x0298`) has two bits each for
+  emission, ambient, diffuse and specular, and the same again from bit 8 for the
+  back: 0 the light's colour as it is, 1 multiplied by the vertex's diffuse
+  colour, 2 by its specular one. With emission and ambient both from the vertex
+  the scene's ambient register is not used.
+- **Highlights** need `SET_SPECULAR_ENABLE` (`0x03B8`), without which the
+  specular colour is (0, 0, 0, 1). Each lit light adds its specular colour times
+  `(x + L) / (M x + N)`, where x is N·H and L, M, N are `SET_SPECULAR_PARAMS`
+  (`0x09E0`): a rational fit to the power the title asked for, held to 0..10000.
+  H is the light's own half vector (`0x1028`) or, with bit 16 of
+  `SET_LIGHT_CONTROL` (`0x0294`), taken to `SET_EYE_POSITION` (`0x0A50`). Bit 0
+  keeps the sum in the specular colour; without it the sum joins the diffuse
+  colour and the specular one is the vertex's own. Bit 17 keeps the vertex's
+  specular alpha, which is otherwise 1.
+- **Spot lights** scale all three terms by their cone: `s = D · L + w` with
+  `SET_LIGHT_SPOT_DIRECTION` (`0x104C`, four floats) is outside at 0 and below,
+  inside at 1 and above, and goes through the same curve with
+  `SET_LIGHT_SPOT_FALLOFF` (`0x1040`) in between.
+- **Two-sided lighting** (`SET_TWO_SIDE_LIGHT_EN`, `0x17C4`) lights each vertex a
+  second time with the normal turned round, the back light colours (`0x0C00`,
+  `0x40` a light), scene ambient (`0x17A0`), alpha (`0x17AC`), emission
+  (`0x17B0`) and specular curve (`0x1E28`). Unlit, a two-sided back is black. A
+  vertex program gives its own in `oB0` and `oB1`. `raster_xf_emit()` picks a pair
+  for each triangle from its projected area and `SET_FRONT_FACE`, before any
+  clipping, so a back end sees only the pair that shows.
+
+`tests/nv2a_ffp_lighting` checks each term on the vertex and the two sides on
+drawn pixels.
+
+### Fog
+
+`RECOMP_FFP_FOG=1` gives a fixed-function vertex the distance
+`SET_FOG_GEN_MODE` (`0x02A0`) asks for:
+
+| Value | Distance |
+|---|---|
+| 0 | the specular colour's alpha (attribute 4) |
+| 1 | radial: the length of the eye-space position |
+| 2, 3 | the eye-space position against `SET_FOG_PLANE` (`0x09D0`); 3 takes its absolute value |
+| 6 | the fog coordinate, attribute 5's x |
+
+An attribute with no array is read from its current value. The distance goes
+where a vertex program's `oFog` goes, so `SET_FOG_MODE` and `SET_FOG_PARAMS` turn
+it into the factor the combiners read in the same way.
+
+Without the switch every fixed-function vertex is at distance 0, as before. That
+is no fog with the parameters most titles set. It is a switch because it
+changes how a title with such fog looks. `tests/nv2a_ffp_fog` checks the modes.
 
 ### Normals facing away
 
@@ -195,14 +297,48 @@ triangle. The model-view matrix mirrors (determinant −1) and culling is off, s
 with `max(0, N·L)` those surfaces got only the ambient term.
 
 What makes such a mesh look right on hardware is not established:
-*X-Men Legends* writes `0x17C4` (two-sided lighting) as 0, and xemu uses front
-colours only. So by default `lit_color` lights the normal as stored.
+the title writes `0x17C4` (two-sided lighting) as 0, so the front colours are
+used. By default the executor lights the normal as stored.
 `RECOMP_FFP_FLIP_NORMALS` flips an eye-space normal that points away from the
 eye instead — two-sided lighting with the back material equal to the front, per
 vertex and not per face. It is a compatibility option, not hardware behaviour:
 a game project sets it for a mesh it has seen need it, so it cannot change how
 another title is lit. Check against xemu or hardware if a surface ever looks
 lit from the wrong side.
+
+### Vertex Blending
+
+`RECOMP_FFP_SKINNING=1` turns this on. It is off by default, because it changes how a title
+that uses it looks; without it the executor draws as before.
+
+`SET_SKIN_MODE` (`0x0328`) makes the unit blend up to four model-view matrices
+for each vertex, with the weights in attribute 1:
+
+| Mode | Matrices | Weights |
+|---|---|---|
+| 0 | | off |
+| 1 | 2 | `x`, `1 - x` |
+| 2 | 2 | `x`, `y` |
+| 3 | 3 | `x`, `y`, `1 - x - y` |
+| 4 | 3 | `x`, `y`, `z` |
+| 5 | 4 | `x`, `y`, `z`, `1 - x - y - z` |
+| 6 | 4 | `x`, `y`, `z`, `w` |
+
+The matrices are the four from `0x0480`, and the four from `0x0580`, their
+inverses, for the normals. The composite matrix then holds the projection alone,
+and applies to the blended eye-space position. A character's limbs drawn this
+way were read as object space through a projection before, and landed far off the
+surface.
+
+`ffp_skinned_vertex()` puts the weighted sums where the model-view matrix and
+its inverse are read from and runs `ffp_vertex()` as for any other vertex, so
+lighting and texture generation see the blended ones and need no skinning of
+their own. The weights may come in any vertex format; with no attribute 1 array
+its current value is every vertex's. An array that cannot be read, or mode 7,
+leaves the first matrix the whole vertex: what the hardware does there is not
+established. Weights need not sum to 1; the sum ends up in the position's w and
+is divided out with it. `tests/nv2a_ffp_skinning` checks each mode by
+hand-worked positions.
 
 ## Shadow Maps
 
@@ -218,9 +354,24 @@ had no format to read and sampled white, so every light lit everything.
 A title may also copy its map, reading the depth buffer as a linear 32-bit
 colour texture (`LIN_A8R8G8B8`, `LIN_X8R8G8B8`) and sampling the copy as a
 depth texture later. Read so, a host `D24S8` buffer gives the hardware's word,
-depth in the top 24 bits and 0 for the stencil, which is not kept. Float depths (`F24S8`, `F16`) are not read, and the host buffer holds z, so a
-map drawn into a w-buffer (`SET_CONTROL0`'s `Z_PERSPECTIVE_ENABLE`) holds
-other numbers than the hardware's. `tests/nv2a_shadow_map` checks it.
+depth in the top 24 bits and the stencil below. Float depths (`F24S8`, `F16`)
+are not read, and the host buffer holds z, so a map drawn into a w-buffer
+(`SET_CONTROL0`'s `Z_PERSPECTIVE_ENABLE`) holds other numbers than the hardware's. `tests/nv2a_shadow_map` checks it.
+
+## Stencil on the CPU
+
+`RECOMP_STENCIL=1` turns this on. It is off by default, because it changes how a title
+that uses it looks; without it the executor draws as before.
+
+The CPU rasteriser keeps a byte of stencil beside each `Z24S8` depth buffer and
+runs the test before the depth test, with the operation for a failed stencil,
+a failed depth or a pass (`SET_STENCIL_OP_FAIL`, `_ZFAIL`, `_ZPASS`) applied
+through `SET_STENCIL_MASK`. The alpha test and a clip-plane stage come first: a
+pixel they cut leaves the stencil alone. While the test is on, a pixel on an edge
+two triangles share is drawn by one of them only (the top-left rule), so that a
+count stays right. `CLEAR_SURFACE` clears the stencil inside the clear's
+rectangle, and the depth of the whole buffer. A `Z16` surface has no stencil.
+`tests/nv2a_stencil` checks all of it.
 
 ## Points
 
@@ -245,6 +396,8 @@ back end as two triangles with whole-pixel corners, also one that runs vertex
 programs itself. Lines, and triangles drawn as
 points by `SET_FRONT_POLYGON_MODE`, are not done. `tests/nv2a_points` has the
 measured sizes.
+
+`RECOMP_POINTS=0` leaves points out.
 
 ## Bump Environment Maps
 
@@ -371,6 +524,7 @@ dot product of the stage before it over its own, in steps of the depth buffer an
 rounded down, which is what a console prints in `nxdk_pgraph_tests`' "DotZW
 gradient"; without the switch it reads zero. Not done: `BRDF` reads zero, because
 what a console computes there is not known.
+`RECOMP_DOT_STAGES=0` leaves these stages out of the CPU rasteriser.
 `tests/nv2a_dot_stages` checks each mode. The D3D11 back end does the same in
 its pixel shader, and `tests/gpu_d3d11_dot_stages` compares its pictures with the
 CPU rasteriser's.
@@ -391,12 +545,15 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 
 - the colour surface, its anti-aliasing factor and its `SET_SURFACE_FORMAT`
   word (swizzled or not, Z16 or Z24S8), the clip rectangle (origin and size)
-  and the rectangle a clear fills, as the CPU rasteriser fills it;
+  and the rectangle a clear fills, as the CPU rasteriser fills it. A pass that draws a
+  shadow map has no colour surface: `color_va` is 0 and `pitch` is the depth
+  surface's. `tests/nv2a_backend_depth_only` checks it;
 - triangle lists in surface pixels, **already clipped at the near plane** by the
   executor, with per-vertex colour, `1/w`, and texel-space UVs — whichever path
   produced them (program, fixed-function or pre-transformed);
 - the texture the batch samples (`nv2a_backend_decode_texture` decodes every
-  format the executor can sample), with its mip level count and filter word;
+  format the executor can sample), with its mip level count and filter word
+  (`nv2a_backend_texture_level` gives each level as a texture of its own);
 - blend, alpha, depth, colour-mask, cull and stencil state in the NV2A's own
   enum values, and polygon offset in depth steps.
 
@@ -610,12 +767,16 @@ Not done: polygon stipple, smooth lines and polygons, edge flags, mip levels.
 | `RECOMP_PB_SCAN` | read-only survey of the pushbuffer; ranks what is not implemented |
 | `RECOMP_PB_EXEC` | execute it |
 | `RECOMP_PB_WALK=dma` | walk the pushbuffer like the DMA engine (JUMPs, wraps, GET per command, the `0x0310` latch) instead of scanning each submitted segment; see [The DMA Walk Is Opt-In](#the-dma-walk-is-opt-in) |
+| `RECOMP_DEVICE_RESTART=1` | start the pushbuffer over when the title makes another graphics device, instead of going on from the last one's commands |
 | `RECOMP_PB_EXEC_VERBOSE` | per-batch trace |
 | `RECOMP_FFP_TRACE` | composite matrix and sample vertices of the first fixed-function batches |
+| `RECOMP_RASTER_SPANS` | the CPU rasteriser gathers a triangle's visible pixels, up to 64 of them, and takes them through each step together (interpolation, textures, combiners, tests, blending), instead of one pixel at a time through all of it. The combiner words are turned into a short list of operations once per change. The same picture to the last bit, several times faster. A batch it does not know is drawn the usual way: stencil test, bump-mapping stages, no combiners, a texture that is the surface being drawn to. Off by default |
 | `RECOMP_TEX_BILINEAR` | the CPU rasteriser blends the four nearest texels of every textured pixel instead of taking the nearest one, whatever `SET_TEXTURE_FILTER` asked for. All three sampling paths: pixel-position batches, the perspective path and the register-combiner stages. Off by default: nearest texel. No mip levels, so a minified texture is not blurred by level. A GPU back end has its own filtering and is not affected |
 | `RECOMP_TEX_ANISO` | `8` or `16`: anisotropic filtering on the CPU rasteriser, implies `RECOMP_TEX_BILINEAR`. Up to that many bilinear taps along the longer of a pixel's two texel gradients, so a floor or wall seen at a slant averages along its stretched axis instead of aliasing. Any other value leaves it off. Gradients are exact per triangle for pixel-position batches and taken one pixel over on the perspective path, which costs two more texture-coordinate evaluations per pixel, so it is slower. No mip levels. Off by default |
 | `RECOMP_FFP_FLIP_NORMALS` | light the side of a fixed-function mesh that faces the viewer, even when the title left two-sided lighting off. Not hardware behaviour: a compatibility option for a game project to turn on, off by default |
+| `RECOMP_FFP_FOG` | fog for fixed-function batches, from the distance `SET_FOG_GEN_MODE` asks for; see [Fog](#fog). Off by default |
 | `RECOMP_STRIP_ALT_WINDING` | emit every odd triangle of a triangle strip with its first two vertices swapped, so all of a strip's triangles wind the same way, as a strip does on hardware. Off by default: the executor emits `(i, i+1, i+2)` for every `i`. A back end that culls, or lights two-sided, from the winding drops or back-lights every second strip triangle without it |
+| `RECOMP_VSH_BATCH=1` | run a batch's vertex program for 8 vertices at a time instead of one. The program is turned into a list of operations on single channels, each done for all 8 before the next, so swizzles, masks and `MOV`s cost nothing and what no output needs is left out. An index that occurs again takes the vertex the first one made. The vertices are the same to the bit; a program that may write `c[]` still runs one vertex at a time. Off by default |
 
 ## W-Buffers
 
@@ -658,7 +819,7 @@ interrupt, or to bring up a title the segment scan draws wrongly.
 ## Frame Times in the Report
 
 The periodic `[GPU]` report (`RECOMP_PB_REPORT_MS`) gives frames per second
-as an average, which hides single long frames: a race at 30 fps that stops
+as an average, which hides single long frames: a title at 30 fps that stops
 for a quarter of a second every few seconds still reads close to 30. So the
 same line also gives the longest host time between two flips since the last
 report, and how many frames went past 50, 100 and 250 ms:
@@ -668,5 +829,5 @@ report, and how many frames went past 50, 100 and 250 ms:
 ```
 
 A frame still open when the report prints counts towards the longest, so a
-stall shows in the report it happens in. `tests/nv2a_frame_time` checks the
-counts against a test clock.
+stall shows in the report it happens in. Every number on the line is host
+time. `tests/nv2a_frame_time` checks them against a test clock.

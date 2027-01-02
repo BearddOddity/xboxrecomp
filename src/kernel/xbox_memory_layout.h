@@ -245,10 +245,6 @@ uint32_t xbox_ContiguousInUseBytes(void);
 int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
                          uint32_t put_off, uint32_t get_ptr_off);
 
-/* Where the mirrored fence word is (0 if none is registered or it does not
- * resolve into the contiguous window). For the pushbuffer executor. */
-uint32_t xbox_Nv2aFenceWordVa(void);
-
 /* The GPU semaphore D3D reads progress from, through RECOMP_D3D_DEVICE's
  * device pointer (+0x30, or the offset it names); 0 when unset, not built yet, or in caught-up mode.
  * For the pushbuffer executor's semaphore releases. */
@@ -260,11 +256,15 @@ int xbox_D3dCaughtUpFillEnabled(void);
 
 /* Fill *sem with write_seq only when the executor has consumed everything
  * submitted (GET == PUT), the register pair and write sequence stay unchanged
- * across the confirmation reads, and sem trails write_seq. Returns 1 if it
+ * across the confirmation reads, and sem differs from write_seq. Returns 1 if it
  * wrote the word. For the pushbuffer executor's caught-up fill and its test. */
 int xbox_D3dCaughtUpFill(volatile uint32_t *sem, uint32_t put, uint32_t get,
                          uint32_t write_seq, uint32_t put_after,
                          uint32_t get_after, uint32_t write_seq_after);
+
+/* Where the mirrored fence word is (0 if none is registered or it does not
+ * resolve into the contiguous window). For the pushbuffer executor. */
+uint32_t xbox_Nv2aFenceWordVa(void);
 
 void xbox_MemoryLayoutShutdown(void);
 
@@ -285,6 +285,12 @@ void *xbox_GetMemoryBase(void);
  * Returns 0 if memory is mapped at original Xbox addresses (ideal case).
  */
 ptrdiff_t xbox_GetMemoryOffset(void);
+
+/**
+ * Host address of the MCPX window (guest 0xFE800000: APU, AC'97, USB, NIC).
+ * NULL when it is not mapped.
+ */
+void *xbox_GetMcpxBase(void);
 /* Bytes of guest address space mapped, for bounds-checking a guest pointer
  * that came out of guest memory rather than from this side. */
 size_t xbox_GetMappedSize(void);
@@ -373,6 +379,20 @@ void xbox_WatchInit(void);
  * it to work out the running image's path. The struct was declared without
  * anything to point at, so Buffer held whatever was in that page. */
 #define KDATA_XE_IMAGE_BUF      0x4B0  /* image path text (up to 64 bytes) */
+/* 0x500..0x6FF is KDATA_IDEX_CHANNEL. */
+#define KDATA_KD_ENABLED        0x700  /* KdDebuggerEnabled (BOOLEAN) */
+#define KDATA_KD_NOT_PRESENT    0x704  /* KdDebuggerNotPresent (BOOLEAN) */
+#define KDATA_INTERRUPT_TIME    0x710  /* KeInterruptTime (KSYSTEM_TIME, 12 bytes) */
+#define KDATA_SYSTEM_TIME       0x720  /* KeSystemTime (KSYSTEM_TIME, 12 bytes) */
+#define KDATA_BUGCHECK_DATA     0x730  /* KiBugCheckData (5 ULONGs) */
+#define KDATA_MM_GLOBAL_DATA    0x750  /* MmGlobalData (8 pointers) */
+#define KDATA_DIRECTORY_OBJ_TYPE 0x770 /* ObDirectoryObjectType (4 bytes) */
+#define KDATA_SYMLINK_OBJ_TYPE  0x780  /* ObSymbolicLinkObjectType (4 bytes) */
+#define KDATA_OBJ_HANDLE_TABLE  0x790  /* ObpObjectHandleTable (48 bytes) */
+#define KDATA_EEPROM_KEY        0x7C0  /* XboxEEPROMKey (16 bytes) */
+
+/** Bring KeInterruptTime and KeSystemTime up to date. */
+void xbox_KernelClocksTick(void);
 
 /** Size of the simulated Xbox stack (8 MB).
  *  Increased from 1 MB because failed RECOMP_ICALL indirect calls

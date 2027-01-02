@@ -102,10 +102,10 @@ import subprocess
 import sys
 import time
 
-try:
-    from tools.logtext import read_log
-except ImportError:   # run as `py -3 tools/env_probe.py`
-    from logtext import read_log
+# Also found when this file is run by its path from a game's folder.
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tools.logtext import read_log  # noqa: E402
 
 # Documented boot fixers (docs/runtime/environment-variables.md), GPU first:
 # PGRAPH_TRAP and VBLANK usually only matter once the pushbuffer executes.
@@ -495,25 +495,31 @@ def run_once(cmd, extra_env, secs, log_path, cwd=None):
 
 
 def active_switches(env_path):
-    """{KEY: VALUE} already on in recomp.env."""
+    """{KEY: VALUE} already on in recomp.env; a key's first line counts, as in
+    the runtime."""
     out = {}
     if env_path and os.path.exists(env_path):
         for line in read_log(env_path).splitlines():
             m = _ACTIVE.match(line)
             if m and not line.lstrip().startswith("#"):
-                out[m.group(1)] = m.group(2)
+                out.setdefault(m.group(1), m.group(2))
     return out
 
 
 def lock(env_path, kept, notes):
-    """Turn kept switches on in recomp.env: uncomment its line, or append."""
+    """Turn kept switches on in recomp.env: uncomment its line, or append. One
+    already on with another value is changed where it stands: the runtime takes
+    a switch's first line, so an appended one would not count."""
+    on = active_switches(env_path)
     text = read_log(env_path) if os.path.exists(env_path) else ""
     lines = text.splitlines()
     stamp = datetime.date.today().isoformat()
     for key, value in switches(kept).items():
+        if on.get(key) == value:
+            continue
         item = next(i for i in kept if (key, value) in pairs(i))
         note = "# env_probe %s: %s" % (stamp, notes[item])
-        pat = re.compile(r"^\s*#\s*%s\s*=" % re.escape(key))
+        pat = re.compile(r"^\s*%s%s\s*=" % ("" if key in on else r"#\s*", re.escape(key)))
         for i, line in enumerate(lines):
             if pat.match(line):
                 lines[i:i + 1] = [note, "%s=%s" % (key, value)]
