@@ -14,6 +14,7 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <timeapi.h>
 #define sleep_ms(n) Sleep(n)
 #else
 #include <unistd.h>
@@ -146,7 +147,7 @@ static void quad(const float p[4][3], const uint32_t argb[4], float u, float v)
             k[i] == 1 || k[i] == 2 ? u : 0, k[i] >= 2 ? v : 0);
 }
 
-static void send(void)
+static void submit(void)
 {
     uint32_t first;
 
@@ -234,14 +235,14 @@ static void frame(uint32_t i)
     m(0x1D8C, 0xFFFFFF00u); m(0x1D90, 0xFF000000u); m(0x1D94, 0xF3);
 
     pixels(); plain();
-    quad(back, sky, 0, 0); send();
+    quad(back, sky, 0, 0); submit();
 
     perspective();
     texture(BOARD_AT, 7, 0);
-    quad(floor_, ground, 15, 12); send();
+    quad(floor_, ground, 15, 12); submit();
     texture(LABEL_AT, 7, 1);
     cube(0, 0.1f, 6.5f, 1.25f, t * 0.9f, 0.45f + 0.3f * sinf(t * 0.7f), 0);
-    send();
+    submit();
     plain();
     for (k = 0; k < 8; k++) {
         static const uint32_t rgb[4] = { 0xFF5050, 0x50E070, 0x5090FF, 0xFFC040 };
@@ -249,7 +250,7 @@ static void frame(uint32_t i)
         cube(3.1f * cosf(a), -0.2f + 0.5f * sinf(2 * a + t), 6.5f + 2.6f * sinf(a), 0.26f,
              t * 2 + (float)k, t * 1.5f, rgb[k & 3]);
     }
-    send();
+    submit();
 
     /* Light that adds to what is behind it: reads the depth, does not write it. */
     m(0x0304, 1); m(0x0344, 0x302); m(0x0348, 1); m(0x0350, 0x8006); m(0x035C, 0);
@@ -264,12 +265,12 @@ static void frame(uint32_t i)
             put(x + r * cosf(c), y + r * sinf(c), z, 0x0060B0FFu, 0, 0);
         }
     }
-    send();
+    submit();
 
     pixels();
     m(0x0344, 0x302); m(0x0348, 0x303);
     texture(BANNER_AT, 8, 1);
-    quad(top, white, 1, 1); send();
+    quad(top, white, 1, 1); submit();
     m(0x0304, 0);
     m(0x0130, 0);                                  /* FLIP_STALL: show it */
 }
@@ -321,6 +322,9 @@ static int scene(void)
     for (i = 0; name[i]; i++)
         title[i] = (uint8_t)name[i];
     xbox_FramebufferWindowSetTitle(title, 47);
+#ifdef _WIN32
+    timeBeginPeriod(1);                            /* or a sleep of 15 ms takes two ticks, 31 */
+#endif
     textures();
     state();
     for (i = 0; !s_frames || i < (uint32_t)s_frames; i++) {

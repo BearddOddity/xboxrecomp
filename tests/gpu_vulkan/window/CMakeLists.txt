@@ -10,6 +10,9 @@ target_include_directories(vulkan-window PRIVATE ../../../src/kernel ../../../sr
 target_link_libraries(vulkan-window PRIVATE xboxrecomp)
 target_compile_definitions(vulkan-window PRIVATE
     TEST_XBE="${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/conformance/test.xbe")
+if(WIN32)
+    target_link_libraries(vulkan-window PRIVATE winmm)
+endif()
 if(MSVC)
     target_compile_definitions(vulkan-window PRIVATE _CRT_SECURE_NO_WARNINGS)
 elseif(NOT WIN32)
