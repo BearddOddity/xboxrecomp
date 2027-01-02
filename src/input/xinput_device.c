@@ -165,8 +165,6 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (dwPort == 0 && raw_input_gamepad_auto())
         return auto_port0(result, &xi_state, pState);
     if (result != ERROR_SUCCESS) {
-        if (dwPort == 0 && raw_input_gamepad_auto())
-            return auto_port0(result, pState);
         g_controller_connected[dwPort] = FALSE;
         if (dwPort == 0) {
             /* RECOMP_HID controller profiles (off unless named): pads
@@ -193,8 +191,6 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     g_last_packet[dwPort] = xi_state.dwPacketNumber;
     xinput_to_xbox(&xi_state, pState);
 
-    if (dwPort == 0 && raw_input_gamepad_auto())
-        return auto_port0(result, pState);
     if (dwPort == 0)
         keyboard_merge(pState);
 
