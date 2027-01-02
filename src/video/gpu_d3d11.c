@@ -798,6 +798,7 @@ static void zeta_follow(Zeta *z)
     Zeta *last = z;
     int i;
 
+    if (z) return;              /* temporary: the test has to fail */
     for (i = 0; i < MAX_ZETA; i++) {
         Zeta *o = &s_zeta[i];
         if (o->tex && o->va == z->va && o->w == z->w && o->bits == z->bits
