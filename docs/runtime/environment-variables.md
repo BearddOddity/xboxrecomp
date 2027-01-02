@@ -143,6 +143,8 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_VSH_TRACE=N` | 0 | Prints N vertex-program batches. | `nv2a_pb_exec.c` |
 | `RECOMP_VSH_BATCH=1` | off | Runs a batch's vertex program for 8 vertices at a time instead of one, and once for a vertex that is used again. The same vertices, about 4 times faster. For titles drawn without a GPU back end. | `nv2a_pb_exec.c`, `nv2a_vsh_interp.c` |
 | `RECOMP_VSH_DUMP` | off | Vertex-program constant traffic. | `nv2a_vsh_interp.c` |
+| `RECOMP_VSH_DECODED=0` | on | `0` runs vertex programs through the field-by-field interpreter instead of the decoded form. | `nv2a_vsh_interp.c` |
+| `RECOMP_VSH_CHECK=1` | off | Runs both vertex-program paths on every vertex and reports output that differs. `RECOMP_VSH_DUMP` also forces the field path. | `nv2a_vsh_interp.c` |
 | `RECOMP_FRAME_TRACE` | off | Traces one frame in detail. | `nv2a_pb_exec.c` |
 | `RECOMP_FRAME_TRACE_METHODS` | off | With the above: every method of the traced frame, less the bulk uploads. | `nv2a_pb_exec.c` |
 | `RECOMP_VOLUME_TEXTURES=1` | off | Samples textures of three dimensions by all three coordinates. Off, such a texture is read as if it had two. | `nv2a_pb_exec.c` |
