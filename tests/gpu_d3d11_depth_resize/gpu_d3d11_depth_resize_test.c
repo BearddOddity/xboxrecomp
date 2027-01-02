@@ -94,6 +94,10 @@ static void clear(uint32_t what)
     m(0x1D94, what);
 }
 
+/* The flip reads back the biggest surface drawn since the last one: with one
+ * before it, the next surface is the picture whatever its size. */
+static void flip(void) { m(0x0130, 0); }
+
 /* A wall at depth 1000 left of x = 8, and one at 3000 below row y. */
 static void walls(float y)
 {
@@ -118,7 +122,7 @@ static void taller(void)
 
 static void lower(void)
 {
-    surface(OTHER_AT, H); clear(0xF3); walls(4);
+    surface(OTHER_AT, H); clear(0xF3); walls(4); flip();
     surface(COLOR_AT, H / 2); clear(0xF0);
     between();
 }
@@ -147,7 +151,7 @@ static void cleared(void)
 {
     surface(OTHER_AT, H); clear(0xF3); walls(0);
     surface(COLOR_AT, H); clear(0xF0);
-    surface(OTHER_AT, H / 2); clear(0x01);
+    surface(OTHER_AT, H / 2); clear(0x01); flip();
     surface(COLOR_AT, H / 2);
     rect(0, 0, W, H, 2000.0f, 0xFFFF0000u);
 }
@@ -190,9 +194,13 @@ static void run(int check)
         i = n % SCENES;
         s_z16 = n >= SCENES;
         memset(s_mem, 0x80, POS_AT);
+        /* The rasteriser's clear fills its whole depth buffer, the back end's the
+         * rows of the surface: start with nothing left over from the last scene. */
+        surface(OTHER_AT, H);
+        clear(0xF3);
+        flip();
         k_scenes[i].draw();
-        s_shown = 0;
-        m(0x0130, 0);                              /* FLIP_STALL: into guest memory */
+        flip();                                    /* into guest memory */
         for (p = reds = 0; p < W * H; p++) {
             uint32_t v;
             memcpy(&v, s_mem + COLOR_AT + 4u * p, 4);
