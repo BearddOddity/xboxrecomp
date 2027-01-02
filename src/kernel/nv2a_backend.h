@@ -199,6 +199,16 @@ typedef struct {
     const Nv2aCombiner *comb;
 } Nv2aVpBatch;
 
+/* A copy by the 2D engine (NV_IMAGE_BLIT, what D3D's CopyRects sends): w x h
+ * pixels of bytes_per_pixel from src_va to dst_va, the guest addresses of each
+ * rectangle's first pixel. The rectangles may overlap. */
+typedef struct {
+    uint32_t src_va, src_pitch;
+    uint32_t dst_va, dst_pitch;
+    uint32_t w, h;
+    uint32_t bytes_per_pixel;   /* 1, 2 or 4 */
+} Nv2aBlit;
+
 typedef struct {
     /* flags: CLEAR_SURFACE bits (Z 0x1, stencil 0x2, colour 0xF0).
      * zstencil: SET_ZSTENCIL_CLEAR_VALUE (depth in the top 24 bits for Z24S8). */
@@ -212,6 +222,13 @@ typedef struct {
     /* Only with NV2A_BACKEND_GPU_VERTEX_PROGRAMS: vertex-program batches go
      * here instead of to draw(), untransformed. Leave NULL otherwise. */
     void (*draw_vp)(const Nv2aSurface *s, const Nv2aVpBatch *b);
+    /* A copy by the 2D engine. 1: the back end has made it. 0: the executor
+     * makes it in guest memory when this returns, so what the back end holds
+     * of both rectangles has to be there by then, and what it keeps of the
+     * destination is out of date. NULL (a back end built against the older
+     * struct): the executor calls present_sync, when there is one, and copies
+     * in guest memory. Appended last. */
+    int (*blit)(const Nv2aBlit *b);
 } Nv2aBackend;
 
 /* Nv2aBackend.flags bits (0: the historical behaviour). */
