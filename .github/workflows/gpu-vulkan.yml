@@ -47,7 +47,8 @@ jobs:
       - name: Get Vulkan
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq libvulkan-dev glslang-tools mesa-vulkan-drivers vulkan-validationlayers
+          sudo apt-get install -yq libvulkan-dev glslang-tools mesa-vulkan-drivers vulkan-validationlayers \
+            libsdl2-dev libepoxy-dev libssl-dev
 
       - name: Build
         run: |
@@ -58,6 +59,11 @@ jobs:
         run: |
           ctest --test-dir build/gpu-vulkan --output-on-failure --parallel 4
           VK_LOADER_DEBUG=layer build/gpu-vulkan/gpu-vulkan-points-test 2>&1 | grep "$WATCHED"
+
+      - name: Build it into the SDK
+        run: |
+          cmake -S . -B build/sdk -DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_VULKAN=ON
+          cmake --build build/sdk --target xbox_video --parallel
 
   windows:
     name: on windows-2022
@@ -107,3 +113,10 @@ jobs:
           export PATH="$PATH:/c/msys64/ucrt64/bin"
           ctest --test-dir build/gpu-vulkan -C Release --output-on-failure --parallel 4
           VK_LOADER_DEBUG=layer build/gpu-vulkan/Release/gpu-vulkan-points-test 2>&1 | grep "$WATCHED"
+
+      - name: Build it into the SDK
+        run: |
+          cmake -S . -B build/sdk -A x64 -DXBOXRECOMP_VULKAN=ON \
+            -DVulkan_INCLUDE_DIR="$(cygpath -m "$PWD/vulkan/include")" \
+            -DGLSLANG_VALIDATOR=C:/msys64/ucrt64/bin/glslangValidator.exe
+          cmake --build build/sdk --config Release --target xbox_video --parallel
