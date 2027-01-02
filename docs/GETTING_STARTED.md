@@ -128,11 +128,6 @@ write the file anywhere else and name it in Step 3:
 `py -3 -m tools.xbe_parser <xbe> --json my_analysis.json`, then
 `py -3 -m tools.disasm <xbe> --analysis-json my_analysis.json -v`.
 
-To keep a folder you don't want written to (a master copy of the game) untouched,
-write the file anywhere else and name it in Step 3:
-`py -3 -m tools.xbe_parser <xbe> --json my_analysis.json`, then
-`py -3 -m tools.disasm <xbe> --analysis-json my_analysis.json -v`.
-
 This outputs:
 - **Entry point** — where execution starts (e.g., `0x001D2807`)
 - **Section layout** — VA, size, and raw offset for .text, .rdata, .data, and XDK lib sections
@@ -364,13 +359,6 @@ for a hand copy run `py -3 -m tools.env_table ../my_xbox_game/recomp.env` from
 the toolkit root. The exe applies it at start and prints `[ENV]` lines. See
 [recomp.env](runtime/environment-variables.md#set-them-once-per-game-recompenv).
 
-**4. Runtime switches** — `recomp.env` in your game folder holds the `RECOMP_*`
-switches this game needs, one `KEY=VALUE` per line. `tools.new_game` writes it
-when it copies the template, with every switch off except the window;
-for a hand copy run `py -3 -m tools.env_table ../my_xbox_game/recomp.env` from
-the toolkit root. The exe applies it at start and prints `[ENV]` lines. See
-[recomp.env](runtime/environment-variables.md#set-them-once-per-game-recompenv).
-
 ## Step 7: Build and Crash
 
 From `my_xbox_game/` — **not** from the toolkit clone:
@@ -388,18 +376,6 @@ stalled while a 4.6 MB one built in 5 minutes). `tools.build_watch` runs the
 build for you. A chunk still compiling after 10 minutes, or a compiler holding
 more than 6 GB, goes into `slow_chunks.txt` (built at `/Od`, or `-O0` with GCC
 and Clang, see the template's `CMakeLists.txt`); then it configures and builds again:
-
-```bash
-py -3 -m tools.build_watch path/to/my_xbox_game   # run from the xboxrecomp clone
-```
-
-In most titles one generated chunk still holds the optimiser for an hour or
-more (or takes tens of GB of memory), and its size does not give it away (4
-titles in a row: 0.6-1.4 MB chunks stalled while a 4.6 MB one built in 5
-minutes). `tools.build_watch` runs the build for you. A chunk still compiling
-after 10 minutes, or a compiler holding more than 6 GB, goes into
-`slow_chunks.txt` (built at `/Od`, see the template's `CMakeLists.txt`); then
-it configures and builds again:
 
 ```bash
 py -3 -m tools.build_watch path/to/my_xbox_game   # run from the xboxrecomp clone

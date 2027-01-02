@@ -3,22 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import os
 import subprocess
 import sys
 
-import pytest
-
 from tools import env_probe
-
-
-@pytest.fixture(autouse=True)
-def four_late_switches(monkeypatch):
-    """One more LATE switch than the tool has, so that the long pass can meet
-    a title that needs two together while two others break it."""
-    monkeypatch.setattr(env_probe, "LATE", ["RECOMP_HEAP_RECLAIM=1"] + env_probe.LATE)
-
 
 FAKE_GAME = r'''
 import os, sys
@@ -138,11 +129,38 @@ def test_a_bundle_finds_switches_that_only_help_together(tmp_path, monkeypatch):
     assert text.count("# env_probe") == 2
 
 
+def test_d3d_device_is_tried_first_when_the_xbe_has_it(tmp_path, monkeypatch):
+    if importlib.util.find_spec("tools.d3d_wait") is None:
+        # an SDK without tools.d3d_wait: the probe goes on without that candidate
+        xbe = tmp_path / "default.xbe"
+        xbe.write_bytes(b"XBEH")
+        assert env_probe.d3d_candidates(str(xbe)) == []
+        return
+    import tools.d3d_wait
+    xbe = tmp_path / "default.xbe"
+    xbe.write_bytes(b"XBEH")
+    monkeypatch.setattr(tools.d3d_wait, "find_offsets_in_xbe",
+                        lambda p: ([(0x00123450, 3)], (0x2C, 0x30)))
+    assert env_probe.d3d_candidates(str(xbe)) == [
+        "RECOMP_D3D_DEVICE=0x00123450",
+        "RECOMP_PB_EXEC=1+RECOMP_D3D_DEVICE=0x00123450",
+        "RECOMP_PB_EXEC=1+RECOMP_D3D_DEVICE=0x00123450+RECOMP_AC97_READY=1",
+        "RECOMP_PB_EXEC=1+RECOMP_D3D_DEVICE=0x00123450+RECOMP_D3D_CAUGHT_UP=1"]
+    # A D3D build with its fields four bytes later gets the offset form.
+    monkeypatch.setattr(tools.d3d_wait, "find_offsets_in_xbe",
+                        lambda p: ([(0x00123460, 1)], (0x30, 0x34)))
+    assert env_probe.d3d_candidates(str(xbe))[0] == \
+        "RECOMP_D3D_DEVICE=0x00123460:0x30:0x34"
+    monkeypatch.setattr(tools.d3d_wait, "find_offsets_in_xbe", lambda p: ([], None))
+    assert env_probe.d3d_candidates(str(xbe)) == []
+    assert env_probe.d3d_candidates(str(tmp_path / "missing.xbe")) == []
+
+
 BRANCH_GAME = r'''
 import os, sys
 e = os.environ.get
 files = 3
-if e("RECOMP_PB_EXEC"):
+if e("RECOMP_D3D_DEVICE"):
     files = 6
     if not e("RECOMP_AC97_READY"):
         for i in range(files):
@@ -161,17 +179,17 @@ def test_a_crash_further_on_is_tried_with_the_others(tmp_path, monkeypatch):
     env = tmp_path / "recomp.env"
     env.write_text("# switches\n")
     monkeypatch.chdir(tmp_path)
-    for k in ("RECOMP_PB_EXEC", "RECOMP_AC97_READY", "RECOMP_MUTE"):
+    for k in ("RECOMP_D3D_DEVICE", "RECOMP_AC97_READY", "RECOMP_MUTE"):
         monkeypatch.delenv(k, raising=False)
     code = env_probe.main([
         "--secs", "20", "--env", str(env), "--logs", str(tmp_path / "logs"),
-        "--only", "RECOMP_PB_EXEC=1,RECOMP_MUTE=1,RECOMP_AC97_READY=1",
+        "--only", "RECOMP_D3D_DEVICE=0x1000,RECOMP_MUTE=1,RECOMP_AC97_READY=1",
         "--lock", sys.executable, str(game)])
     assert code == 0
     text = env.read_text()
-    # alone, PB_EXEC crashes (after more files) and AC97 does nothing: only the
+    # alone, D3D crashes (after more files) and AC97 does nothing: only the
     # pair gets the title drawing, so both are kept
-    assert "\nRECOMP_PB_EXEC=1\n" in text
+    assert "\nRECOMP_D3D_DEVICE=0x1000\n" in text
     assert "\nRECOMP_AC97_READY=1\n" in text
     assert "RECOMP_MUTE" not in text
 
@@ -186,7 +204,7 @@ def test_one_or_two_extra_flips_are_noise():
 GATED_GAME = r'''
 import os, sys
 e = os.environ.get
-if not e("RECOMP_ETH_LINK"):
+if not e("RECOMP_DVD_STRUCTURE"):
     print("[EXIT] HalReturnToFirmware routine=2")
     sys.exit(0)
 for i in range(8 if e("RECOMP_PB_EXEC") else 4):
@@ -200,17 +218,17 @@ def test_switches_tried_before_a_gate_opens_get_a_second_pass(tmp_path, monkeypa
     env = tmp_path / "recomp.env"
     env.write_text("# switches\n")
     monkeypatch.chdir(tmp_path)
-    for k in ("RECOMP_ETH_LINK", "RECOMP_PB_EXEC", "RECOMP_MUTE"):
+    for k in ("RECOMP_DVD_STRUCTURE", "RECOMP_PB_EXEC", "RECOMP_MUTE"):
         monkeypatch.delenv(k, raising=False)
     code = env_probe.main([
         "--secs", "20", "--env", str(env), "--logs", str(tmp_path / "logs"),
-        "--only", "RECOMP_PB_EXEC=1,RECOMP_MUTE=1,RECOMP_ETH_LINK=0",
+        "--only", "RECOMP_PB_EXEC=1,RECOMP_MUTE=1,RECOMP_DVD_STRUCTURE=1",
         "--lock", sys.executable, str(game)])
     assert code == 0
     text = env.read_text()
-    # the title quits at once until the cable is unplugged; PB_EXEC only
-    # shows on the second pass, on top of ETH_LINK
-    assert "\nRECOMP_ETH_LINK=0\n" in text
+    # the title quits at once until the media check passes; PB_EXEC only
+    # shows on the second pass, on top of DVD_STRUCTURE
+    assert "\nRECOMP_DVD_STRUCTURE=1\n" in text
     assert "\nRECOMP_PB_EXEC=1\n" in text
     assert "RECOMP_MUTE" not in text
 
@@ -254,10 +272,10 @@ def test_lit_reads_a_bmp_and_ranks_after_files(tmp_path):
 def test_switches_the_exe_does_not_read_are_skipped(tmp_path):
     exe = tmp_path / "game.exe"
     exe.write_bytes(b"MZ\0RECOMP_PB_EXEC\0RECOMP_VBLANK\0")
-    tries = ["RECOMP_PB_EXEC=1", "RECOMP_USB=1",
-             "RECOMP_PB_EXEC=1+RECOMP_VBLANK=1", "RECOMP_PB_EXEC=1+RECOMP_HEAP_RECLAIM=1"]
+    tries = ["RECOMP_PB_EXEC=1", "RECOMP_SKIP_MOVIES=1",
+             "RECOMP_PB_EXEC=1+RECOMP_VBLANK=1", "RECOMP_PB_EXEC=1+RECOMP_PVIDEO=1"]
     assert env_probe.not_in_exe(str(exe), tries) == [
-        "RECOMP_USB=1", "RECOMP_PB_EXEC=1+RECOMP_HEAP_RECLAIM=1"]
+        "RECOMP_SKIP_MOVIES=1", "RECOMP_PB_EXEC=1+RECOMP_PVIDEO=1"]
     # a launcher or script with no switch names at all is not judged
     launcher = tmp_path / "run.py"
     launcher.write_text("print('hi')\n")
@@ -323,16 +341,16 @@ def test_late_flips_count_the_last_three_reports():
 
 
 def test_late_stall_switches_are_candidates():
-    for c in ("RECOMP_VBLANK=paced", "RECOMP_GUEST_CPUS=one",
-              "RECOMP_GUEST_LOCK=1+RECOMP_GUEST_CPUS=one"):
+    for c in ("RECOMP_VBLANK=paced", "RECOMP_GUEST_CPUS=one", "RECOMP_PVIDEO=1",
+              "RECOMP_D3D_CAUGHT_UP_FILL=1", "RECOMP_GUEST_LOCK=1+RECOMP_GUEST_CPUS=one"):
         assert c in env_probe.CANDIDATES
     # the late pass only retries what the probe may try at all: a switch on
     # in recomp.env, or one the exe does not read, is skipped there too
     assert set(env_probe.LATE) <= set(env_probe.CANDIDATES)
 
 
-LATE_ONLY = ("RECOMP_PB_EXEC=1,RECOMP_HEAP_RECLAIM=1,RECOMP_GUEST_LOCK=1,"
-             "RECOMP_GUEST_CPUS=one,RECOMP_VBLANK=paced")
+LATE_ONLY = ("RECOMP_PB_EXEC=1,RECOMP_D3D_CAUGHT_UP_FILL=1,RECOMP_GUEST_LOCK=1,"
+             "RECOMP_GUEST_CPUS=one,RECOMP_PVIDEO=1,RECOMP_VBLANK=paced")
 
 
 def late_title(runs, needs, crash_with=(), more_files=(), freeze_at=95, fast=1,
@@ -388,66 +406,71 @@ def _probe(tmp_path, monkeypatch, fake, *more):
 def test_a_late_stall_is_tried_in_long_runs(tmp_path, monkeypatch):
     runs = []
     text = _probe(tmp_path, monkeypatch, late_title(
-        runs, [("RECOMP_HEAP_RECLAIM", "1"), ("RECOMP_GUEST_LOCK", "1")],
-        more_files=[("RECOMP_VBLANK", "paced")]))
+        runs, [("RECOMP_D3D_CAUGHT_UP_FILL", "1"), ("RECOMP_GUEST_LOCK", "1")],
+        more_files=[("RECOMP_PVIDEO", "1")]))
     # 30 s runs end before the freeze: only PB_EXEC shows there. The final
-    # run (150 s) froze, all four together got past it, and leaving each out
+    # run (150 s) froze, all five together got past it, and leaving each out
     # once keeps the two the title needs together, plus the one it gets
     # clearly further with once past.
     assert "\nRECOMP_PB_EXEC=1\n" in text
-    assert "\nRECOMP_HEAP_RECLAIM=1\n" in text
+    assert "\nRECOMP_D3D_CAUGHT_UP_FILL=1\n" in text
     assert "\nRECOMP_GUEST_LOCK=1\n" in text
-    assert "\nRECOMP_VBLANK=paced\n" in text
-    assert "RECOMP_GUEST_CPUS" not in text
+    assert "\nRECOMP_PVIDEO=1\n" in text
+    for gone in ("RECOMP_GUEST_CPUS", "RECOMP_VBLANK"):
+        assert gone not in text
     assert text.count("# env_probe") == 4
     assert [r for r in runs if r.startswith(("final", "late"))] == [
         "final.log", "late_together.log",
-        "late_without_RECOMP_HEAP_RECLAIM_1.log",
+        "late_without_RECOMP_D3D_CAUGHT_UP_FILL_1.log",
         "late_without_RECOMP_GUEST_LOCK_1.log",
         "late_without_RECOMP_GUEST_CPUS_one.log",
+        "late_without_RECOMP_PVIDEO_1.log",
         "late_without_RECOMP_VBLANK_paced.log"]
 
 
 def test_a_broken_all_together_run_tries_all_but_one(tmp_path, monkeypatch):
     runs = []
     text = _probe(tmp_path, monkeypatch, late_title(
-        runs, [("RECOMP_HEAP_RECLAIM", "1"), ("RECOMP_GUEST_LOCK", "1")],
+        runs, [("RECOMP_D3D_CAUGHT_UP_FILL", "1"), ("RECOMP_GUEST_LOCK", "1")],
         crash_with=[("RECOMP_GUEST_CPUS", "one"), ("RECOMP_VBLANK", "paced")]))
     # all together crash; the title needs two of them together, so one at a
     # time never gets past. All but one: leaving out a crasher works, and
     # the rest are pruned from there.
-    assert "\nRECOMP_HEAP_RECLAIM=1\n" in text
+    assert "\nRECOMP_D3D_CAUGHT_UP_FILL=1\n" in text
     assert "\nRECOMP_GUEST_LOCK=1\n" in text
     assert "RECOMP_GUEST_CPUS" not in text and "RECOMP_VBLANK" not in text
+    assert "RECOMP_PVIDEO" not in text
     assert [r for r in runs if r.startswith("late")] == [
         "late_together.log",
-        "late_all_but_RECOMP_HEAP_RECLAIM_1.log",
+        "late_all_but_RECOMP_D3D_CAUGHT_UP_FILL_1.log",
         "late_all_but_RECOMP_GUEST_LOCK_1.log",
         "late_all_but_RECOMP_GUEST_CPUS_one.log",
-        "late_without_RECOMP_HEAP_RECLAIM_1.log",
+        "late_without_RECOMP_D3D_CAUGHT_UP_FILL_1.log",
         "late_without_RECOMP_GUEST_LOCK_1.log",
+        "late_without_RECOMP_PVIDEO_1.log",
         "late_without_RECOMP_VBLANK_paced.log"]
 
 
 def test_a_black_screen_that_flips_on_is_not_past_the_stall(tmp_path, monkeypatch):
     runs = []
     text = _probe(tmp_path, monkeypatch, late_title(
-        runs, [("RECOMP_HEAP_RECLAIM", "1")], black_with=[("RECOMP_GUEST_LOCK", "1")],
+        runs, [("RECOMP_D3D_CAUGHT_UP_FILL", "1")], black_with=[("RECOMP_GUEST_LOCK", "1")],
         froze_exits=True))
     # The frozen final run ends on its own at 103 s. All together (with the
     # switch that breaks the load) flip a black screen to the end of the run,
     # with as many files: that is not past the stall, however long it lived
     # and however fast it flipped. All but that one is, and the pruning keeps
-    # only the one it needs.
-    assert "\nRECOMP_HEAP_RECLAIM=1\n" in text
-    for gone in ("RECOMP_GUEST_LOCK", "RECOMP_GUEST_CPUS", "RECOMP_VBLANK"):
+    # only the fill.
+    assert "\nRECOMP_D3D_CAUGHT_UP_FILL=1\n" in text
+    for gone in ("RECOMP_GUEST_LOCK", "RECOMP_GUEST_CPUS", "RECOMP_PVIDEO", "RECOMP_VBLANK"):
         assert gone not in text
     assert [r for r in runs if r.startswith("late")] == [
         "late_together.log",
-        "late_all_but_RECOMP_HEAP_RECLAIM_1.log",
+        "late_all_but_RECOMP_D3D_CAUGHT_UP_FILL_1.log",
         "late_all_but_RECOMP_GUEST_LOCK_1.log",
-        "late_without_RECOMP_HEAP_RECLAIM_1.log",
+        "late_without_RECOMP_D3D_CAUGHT_UP_FILL_1.log",
         "late_without_RECOMP_GUEST_CPUS_one.log",
+        "late_without_RECOMP_PVIDEO_1.log",
         "late_without_RECOMP_VBLANK_paced.log"]
 
 
@@ -497,12 +520,12 @@ def test_late_test_input_finds_the_switches_that_need_it(tmp_path, monkeypatch, 
     for on in ("RECOMP_PB_EXEC=1", "RECOMP_USB=1", "RECOMP_GUEST_LOCK=1",
                "RECOMP_GUEST_CPUS=one"):
         assert "\n%s\n" % on in text
-    for gone in ("RECOMP_HEAP_RECLAIM", "RECOMP_VBLANK"):
+    for gone in ("RECOMP_D3D_CAUGHT_UP_FILL", "RECOMP_PVIDEO", "RECOMP_VBLANK"):
         assert gone not in text
     assert "further with late test input" in text
     assert "The kept set's own run: late_without_RECOMP_VBLANK_paced.log" in out
     late = [r for r in runs if r.startswith("late")]
-    assert late[0] == "late_together.log" and len(late) == 6
+    assert late[0] == "late_together.log" and len(late) == 7
     # without the test input the same title gets no long pass
     runs.clear()
     monkeypatch.delenv("RECOMP_PAD_SCRIPT")
@@ -549,36 +572,36 @@ def test_got_further_wants_clearly_more_files_and_a_picture():
 
 def test_a_late_stall_falls_back_to_one_switch_at_a_time(tmp_path, monkeypatch):
     runs = []
-    fake = late_title(runs, [("RECOMP_HEAP_RECLAIM", "1")],
+    fake = late_title(runs, [("RECOMP_D3D_CAUGHT_UP_FILL", "1")],
                       crash_with=[("RECOMP_GUEST_LOCK", "1"), ("RECOMP_GUEST_CPUS", "one")])
     monkeypatch.setattr(env_probe, "run_once", fake)
     final = fake(["game.exe"], {"RECOMP_PB_EXEC": "1"}, 150, "final.log")
     assert final["stalled"]
     # two left: all but one is one at a time, so that step is skipped
-    two = ["RECOMP_HEAP_RECLAIM=1", "RECOMP_GUEST_LOCK=1+RECOMP_GUEST_CPUS=one"]
+    two = ["RECOMP_D3D_CAUGHT_UP_FILL=1", "RECOMP_GUEST_LOCK=1+RECOMP_GUEST_CPUS=one"]
     monkeypatch.setattr(env_probe, "LATE", two)
     picks, m = env_probe.late_pass(["game.exe"], ["RECOMP_PB_EXEC=1"], final, {}, two,
                                    150, str(tmp_path))
-    assert picks == ["RECOMP_HEAP_RECLAIM=1"] and not m["stalled"]
-    assert runs[1:] == ["late_together.log", "late_RECOMP_HEAP_RECLAIM_1.log"]
+    assert picks == ["RECOMP_D3D_CAUGHT_UP_FILL=1"] and not m["stalled"]
+    assert runs[1:] == ["late_together.log", "late_RECOMP_D3D_CAUGHT_UP_FILL_1.log"]
 
 
 def test_a_late_stall_that_flipped_fast_before_it_froze(tmp_path, monkeypatch):
     runs = []
     text = _probe(tmp_path, monkeypatch, late_title(
-        runs, [("RECOMP_HEAP_RECLAIM", "1")], fast=7))
+        runs, [("RECOMP_D3D_CAUGHT_UP_FILL", "1")], fast=7))
     # the frozen run flipped 7 times as fast before it stopped, so it has
-    # more frames in all than one that draws on to the end: the switch
-    # it needs is still what got it past
-    assert "\nRECOMP_HEAP_RECLAIM=1\n" in text
+    # more frames in all than one that draws on to the end: the fill is
+    # still what got it past
+    assert "\nRECOMP_D3D_CAUGHT_UP_FILL=1\n" in text
     assert text.count("# env_probe") == 2
 
 
 def test_the_late_pass_runs_when_nothing_new_was_kept(tmp_path, monkeypatch, capsys):
-    # a later run: PB_EXEC is on in recomp.env already, so the
+    # a later first_boot round: PB_EXEC is on in recomp.env already, so the
     # short runs keep nothing new, and the late pass still gets its turn
     runs = []
-    title = late_title(runs, [("RECOMP_HEAP_RECLAIM", "1")])
+    title = late_title(runs, [("RECOMP_D3D_CAUGHT_UP_FILL", "1")])
 
     def fake(cmd, extra, secs, log_path, cwd=None):
         return title(cmd, dict(extra, RECOMP_PB_EXEC="1"), secs, log_path, cwd)
@@ -590,9 +613,9 @@ def test_the_late_pass_runs_when_nothing_new_was_kept(tmp_path, monkeypatch, cap
                            "--only", LATE_ONLY, "--lock", "game.exe"]) == 0
     out = capsys.readouterr().out
     assert "No new switch got the game further in 30s runs." in out
-    assert "Helped past the stall: RECOMP_HEAP_RECLAIM=1\n" in out
+    assert "Helped past the stall: RECOMP_D3D_CAUGHT_UP_FILL=1\n" in out
     text = env.read_text()
-    assert text.startswith("RECOMP_PB_EXEC=1\n") and "\nRECOMP_HEAP_RECLAIM=1\n" in text
+    assert text.startswith("RECOMP_PB_EXEC=1\n") and "\nRECOMP_D3D_CAUGHT_UP_FILL=1\n" in text
 
 
 def test_no_late_pass_while_the_frames_go_on(tmp_path, monkeypatch):
@@ -602,9 +625,9 @@ def test_no_late_pass_while_the_frames_go_on(tmp_path, monkeypatch):
     assert "final.log" in runs and not [r for r in runs if r.startswith("late")]
     # nor with --final-secs 0, which turns the long runs off
     runs.clear()
-    text = _probe(tmp_path, monkeypatch, late_title(runs, [("RECOMP_GUEST_LOCK", "1")]),
+    text = _probe(tmp_path, monkeypatch, late_title(runs, [("RECOMP_PVIDEO", "1")]),
                   "--final-secs", "0")
-    assert "RECOMP_GUEST_LOCK" not in text
+    assert "RECOMP_PVIDEO" not in text
     assert not [r for r in runs if r.startswith(("final", "late"))]
 
 
@@ -673,7 +696,7 @@ def test_a_late_pick_replaces_an_earlier_value_of_its_switch(tmp_path, monkeypat
 
 
 def test_the_final_run_comes_also_when_nothing_new_helps(tmp_path, monkeypatch):
-    # a later run: the picks are on in recomp.env already, so
+    # a later first_boot round: the picks are on in recomp.env already, so
     # nothing new is kept, and the long run still shows how far they get
     game = tmp_path / "fake_game.py"
     game.write_text(FAKE_GAME)
@@ -937,6 +960,12 @@ def test_a_recomp_env_saved_with_a_bom_is_read(tmp_path):
     assert env_probe.active_switches(str(env)) == {"RECOMP_PB_EXEC": "1"}
 
 
+def test_a_switch_named_twice_has_its_first_value(tmp_path):
+    env = tmp_path / "recomp.env"
+    env.write_text("RECOMP_VBLANK=paced\nRECOMP_VBLANK=1\n", encoding="utf-8")
+    assert env_probe.active_switches(str(env)) == {"RECOMP_VBLANK": "paced"}
+
+
 def test_lock_changes_a_switch_that_is_already_on(tmp_path):
     """The runtime takes a switch's first line, so a bundle that sets one of
     the file's switches to another value has to change that line."""
@@ -948,12 +977,6 @@ def test_lock_changes_a_switch_that_is_already_on(tmp_path):
     assert lines == ["RECOMP_VBLANK=1", "RECOMP_PB_EXEC=1", "RECOMP_USB=1"]
     assert env_probe.active_switches(str(env)) == {
         "RECOMP_VBLANK": "1", "RECOMP_PB_EXEC": "1", "RECOMP_USB": "1"}
-
-
-def test_a_switch_named_twice_has_its_first_value(tmp_path):
-    env = tmp_path / "recomp.env"
-    env.write_text("RECOMP_VBLANK=paced\nRECOMP_VBLANK=1\n", encoding="utf-8")
-    assert env_probe.active_switches(str(env)) == {"RECOMP_VBLANK": "paced"}
 
 
 def test_runs_as_a_file_from_the_game_folder(tmp_path):
