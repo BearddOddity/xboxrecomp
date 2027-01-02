@@ -41,10 +41,13 @@ def test_ninja_object_names(tmp_path, monkeypatch):
         def poll(self):
             return None
 
+        def wait(self, timeout=None):
+            pass
+
     monkeypatch.setattr(build_watch.subprocess, "Popen", lambda *a, **k: Proc())
     monkeypatch.setattr(build_watch.time, "sleep", lambda s: None)
     monkeypatch.setattr(build_watch, "kill_tree", lambda proc: None)
-    monkeypatch.setattr(build_watch, "stalled", lambda *a: ["recomp_0053.c"])
+    monkeypatch.setattr(build_watch, "slow_now", lambda *a: ["recomp_0053.c"])
     assert build_watch.build_once(str(tmp_path), "build", "Release", 600, None) == \
         (None, ["recomp_0053.c"])
     assert not obj.exists()             # the empty object would count as built

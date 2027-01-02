@@ -97,20 +97,6 @@ static int bridge_va_mapped(uint32_t va, uint32_t bytes)
 
     if (va < 0x1000)            /* page zero is deliberately unmapped */
         return 0;
-    /* RECOMP_EXT_VMA: memory a title committed above the RAM mirrors is as
-     * readable as RAM. Without this check a file name or buffer the title kept
-     * there was refused, and every open came back "path not found". */
-    if (end > mapped && end <= GUEST_VMEM_TOP && guest_vmem_active()) {
-        uint32_t pg = va & ~0xFFFu;
-        while ((uint64_t)pg < end) {     /* one query per region, not per page */
-            uint32_t info[7];
-            if (!guest_vmem_query(pg, info) || info[4] != 0x1000u /* MEM_COMMIT */
-                || !info[3])
-                return 0;
-            pg = info[0] + info[3];
-        }
-        return 1;
-    }
     if (end <= mapped)
         return 1;
     if (va >= XBOX_CONTIG_BASE

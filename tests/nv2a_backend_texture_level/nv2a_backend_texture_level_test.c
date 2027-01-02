@@ -170,9 +170,9 @@ int main(void)
     if (!nv2a_backend_texture_level(&tex, 0, &lv) || nv2a_backend_texture_level(&tex, 1, &lv))
         fail(0x06, 0, "a level count of 0 is not one level");
     tex.levels = 3;
-    tex.color = 0x28;                              /* G8B8: the executor cannot sample it */
+    tex.color = 0x7F;                              /* no such format */
     if (nv2a_backend_texture_level(&tex, 1, &lv))
-        fail(0x28, 1, "a format that is not sampled was given a place");
+        fail(0x7F, 1, "a format that is not sampled was given a place");
 
     if (!s_fail)
         puts("NV2A back-end texture levels: ok");

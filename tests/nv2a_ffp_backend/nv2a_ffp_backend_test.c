@@ -41,12 +41,7 @@ static uint32_t d3d_sem_va(void) { return s_d3d_sem_va; }
 void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 static uint32_t s_fence_va;                           /* the mirrored fence word, if any */
-static uint32_t s_d3d_sem_va;
-static int s_d3d_fill;
-static int s_dma_walk = 1;
 uint32_t xbox_Nv2aFenceWordVa(void) { return s_fence_va; }
-uint32_t xbox_D3dSemaphoreVa(void) { return s_d3d_sem_va; }
-int xbox_D3dCaughtUpFillEnabled(void) { return s_d3d_fill; }
 int nv2a_pb_dma_walk(void) { return s_dma_walk; }    /* RECOMP_PB_WALK=dma: 0x0310 is latched */
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
