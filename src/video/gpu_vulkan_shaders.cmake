@@ -9,7 +9,7 @@
 set(_gpu_vulkan_dir ${CMAKE_CURRENT_LIST_DIR})
 
 function(gpu_vulkan_sources target)
-    find_package(Vulkan)
+    find_package(Vulkan QUIET)
     find_program(GLSLANG_VALIDATOR NAMES glslangValidator glslang
                  HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
     if(NOT Vulkan_INCLUDE_DIR OR NOT GLSLANG_VALIDATOR)

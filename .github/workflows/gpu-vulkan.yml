@@ -28,6 +28,9 @@ concurrency:
 
 env:
   VK_LOADER_LAYERS_ENABLE: "*validation"
+  # What the loader says once it has put the layer in: without it, a test passes
+  # with nobody watching.
+  WATCHED: 'Insert instance layer "VK_LAYER_KHRONOS_validation"'
 
 jobs:
   linux:
@@ -52,7 +55,9 @@ jobs:
           cmake --build build/gpu-vulkan --parallel
 
       - name: Draw and compare
-        run: ctest --test-dir build/gpu-vulkan --output-on-failure --parallel 4
+        run: |
+          ctest --test-dir build/gpu-vulkan --output-on-failure --parallel 4
+          VK_LOADER_DEBUG=layer build/gpu-vulkan/gpu-vulkan-points-test 2>&1 | grep "$WATCHED"
 
   windows:
     name: on windows-2022
@@ -73,7 +78,21 @@ jobs:
           mkdir -p vulkan/include
           cp -r /c/msys64/ucrt64/include/vulkan /c/msys64/ucrt64/include/vk_video vulkan/include/
           ls /c/msys64/ucrt64/bin | grep -i vulkan
-          find /c/msys64/ucrt64 -name '*lvp*' -o -name '*validation*.json'
+
+      # Jobs run as administrator, and for an administrator the loader does not
+      # look at VK_DRIVER_FILES or VK_LAYER_PATH, only at the registry.
+      - name: Tell Windows of the driver and the layer
+        shell: pwsh
+        run: |
+          foreach ($f in @(
+              @("Drivers", "share\vulkan\icd.d\lvp_icd.x86_64.json"),
+              @("ExplicitLayers", "bin\VkLayer_khronos_validation.json"))) {
+            $file = (Resolve-Path "C:\msys64\ucrt64\$($f[1])").Path
+            $key = "HKLM:\SOFTWARE\Khronos\Vulkan\$($f[0])"
+            New-Item $key -Force | Out-Null
+            New-ItemProperty $key -Name $file -PropertyType DWord -Value 0 -Force | Out-Null
+            Get-Content $file
+          }
 
       - name: Build
         run: |
@@ -86,6 +105,5 @@ jobs:
         run: |
           cp "$(ls /c/msys64/ucrt64/bin/*vulkan-1.dll | head -1)" build/gpu-vulkan/Release/vulkan-1.dll
           export PATH="$PATH:/c/msys64/ucrt64/bin"
-          export VK_DRIVER_FILES="$(cygpath -w "$(find /c/msys64/ucrt64/share/vulkan/icd.d -name 'lvp*.json' | head -1)")"
-          export VK_ADD_LAYER_PATH='C:\msys64\ucrt64\bin;C:\msys64\ucrt64\share\vulkan\explicit_layer.d'
           ctest --test-dir build/gpu-vulkan -C Release --output-on-failure --parallel 4
+          VK_LOADER_DEBUG=layer build/gpu-vulkan/Release/gpu-vulkan-points-test 2>&1 | grep "$WATCHED"

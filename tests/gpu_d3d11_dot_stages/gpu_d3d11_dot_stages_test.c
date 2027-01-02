@@ -27,6 +27,13 @@
 #define MEM_BYTES 0x50000u
 static uint8_t s_mem[MEM_BYTES];
 
+/* How many steps a colour may be off, and how many pixels of a picture may be
+ * further off than that. tests/gpu_vulkan allows more: see its as_vulkan.h. */
+#ifndef STEPS
+#define STEPS 2
+#define FURTHER 0
+#endif
+
 /* ---- what the executor expects the runtime to provide ------------------ */
 ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
 uint32_t g_xbox_image_lo, g_xbox_image_hi;
@@ -300,7 +307,7 @@ static void run(int check)
         for (chain = 0; chain < CHAINS; chain++)
             for (map = 0; map < MAPS; map++)
                 for (kind = 0; kind < KINDS; kind++) {
-                    uint32_t bad = 0, same = 0;
+                    uint32_t bad = 0, same = 0, first = 0;
                     if (skipped(chain, map, kind))
                         continue;
                     memset(s_mem + COLOR_AT, 0x77, 4u * W * H);
@@ -317,15 +324,20 @@ static void run(int check)
                         }
                         for (c = 0; c < 32; c += 8) {
                             int d = (int)((v >> c) & 0xFF) - (int)((s_shot[n][p] >> c) & 0xFF);
-                            far |= d > 2 || d < -2;
+                            far |= d > STEPS || d < -STEPS;
                         }
                         if (far && !bad++)
-                            printf("FAIL vp %u chain %u map %03X kind %d: (%u,%u) is %08X, the "
-                                   "rasteriser's %08X\n", vp, chain, k_maps[map], kind, p % W, p / W,
-                                   v, s_shot[n][p]);
+                            first = p;
                     }
                     off += bad;
-                    s_fail += bad != 0;
+                    if (bad > FURTHER) {
+                        uint32_t v;
+                        memcpy(&v, s_mem + COLOR_AT + 4u * first, 4);
+                        printf("FAIL vp %u chain %u map %03X kind %d: (%u,%u) is %08X, the "
+                               "rasteriser's %08X\n", vp, chain, k_maps[map], kind, first % W,
+                               first / W, v, s_shot[n][first]);
+                        s_fail++;
+                    }
                     if (!check && chain < FULL && map < 4 && same == W * H) {
                         printf("FAIL vp %u chain %u map %03X kind %d: all %08X\n", vp, chain,
                                k_maps[map], kind, s_shot[n][0]);

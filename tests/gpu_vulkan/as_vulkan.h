@@ -22,3 +22,12 @@ static inline int as_vulkan_putenv(const char *s)
 
 static inline int as_vulkan_start(void) { return gpu_vulkan_backend_start() == GPU_VULKAN_ON; }
 #define gpu_d3d11_backend_start as_vulkan_start
+
+/* For the dot stages' pictures, which the D3D11 test draws on one software
+ * device and this one on whatever Vulkan driver is there. Drivers round a
+ * filtered colour differently, and a stage that reads a texture at such a colour
+ * multiplies that by about 2: five steps are two of the filter's. A coordinate
+ * that falls between two texels takes either one, and it is the same along a
+ * whole diagonal of these pictures: 16 pixels. */
+#define STEPS 5
+#define FURTHER 16
