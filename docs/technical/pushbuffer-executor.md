@@ -296,7 +296,8 @@ The same goes for the opt-in parts, on the CPU rasteriser and in this back end:
 - flat shading: vladislavdonchev (#196, 79fa062c, 7 October 2026), the last vertex's
   colour;
 - colour keys handed to a back end: vladislavdonchev (#196, 79fa062c);
-- window clip: LeandroSSB (#222, f764d387, 16 October 2026). Here the far side of a
+- window clip: vladislavdonchev in D3D11 (#196, 79fa062c, 7 October 2026), then
+  LeandroSSB (#222, f764d387, 16 October). Here the far side of a
   rectangle belongs to it, as console pictures show.
 
 What a console does was read off the pictures and numbers abaire publishes with
