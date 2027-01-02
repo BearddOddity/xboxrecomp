@@ -35,6 +35,7 @@ endif()
 foreach(mode IN LISTS modes)
     add_test(NAME new_game_template_${mode}
              COMMAND ${CMAKE_COMMAND} -DMODE=${mode} -DWINDOWS_GAME=${WIN32} -DMINGW_GAME=${MINGW}
+                     -DPROCESSOR=${CMAKE_SYSTEM_PROCESSOR}
                      -DGAME=$<TARGET_FILE:your_game_recomp>
                      "-DRUNNER=${CMAKE_CROSSCOMPILING_EMULATOR}"
                      -DDISC=${CMAKE_CURRENT_BINARY_DIR}/disc
