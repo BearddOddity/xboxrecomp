@@ -268,7 +268,7 @@ the rasteriser's part are moff3tt's (upstream #403).
 ### Who had these first
 
 Visibility tests, polygon offset, border colour and mip limits were written for
-this back end without code from elsewhere, but others had them in their own
+this back end without code from elsewhere, as were W-buffers, but others had them in their own
 renderers before (upstream pull request, date of the commit):
 
 - visibility tests with D3D11 occlusion queries: Nico-D (#287, e4c81d6c,
@@ -284,7 +284,8 @@ renderers before (upstream pull request, date of the commit):
 - polygon offset, and the mip level's bias, limits and anisotropy:
   vladislavdonchev (#196, 79fa062c, 7 October 2026). apexJCL had polygon offset
   on Metal and D3D11 (#184, 4e4e0b37, 6 November), and rtaranu put it on the CPU
-  rasteriser (#375, 27 November).
+  rasteriser (#375, 27 November);
+- W-buffers: apexJCL, on Metal and D3D11 (#184, 4e4e0b37, 6 November 2026).
 
 The same goes for the CPU rasteriser's opt-in parts:
 
@@ -511,6 +512,14 @@ the CPU rasteriser draws as before.
   equally high, so there is a depth surface for each height, and the depths last
   written go along when the title changes from one to another. The stencil goes
   along to a higher surface only. `tests/gpu_d3d11_depth_resize` checks it.
+- **[W-buffers](#w-buffers)** (only with `RECOMP_WBUFFER=1`): D3D interpolates a
+  depth linearly over the screen and w is not linear there, so the pixel shader
+  `ps_comb_w` writes it, and a geometry shader works out the one slope the whole
+  triangle has. The graphics card cannot skip hidden pixels early in such a
+  batch. A triangle that reaches behind the eye can get another slope than on the
+  CPU route, which cuts it in two first, and `SET_ZMIN_MAX_CONTROL`'s clamping is
+  not done: w outside the limits is cut. `tests/gpu_d3d11_w_buffer` checks both
+  routes against what each pixel has to show.
 - **Matches the CPU route:** drawing cut at the clip rectangle, clears over
   the same rectangle, window z compared as it is, depth written whenever the
   depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING` is on, alpha

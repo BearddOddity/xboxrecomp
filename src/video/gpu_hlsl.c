@@ -315,14 +315,15 @@ static void src_str(char *out, size_t cap, const GpuVpSrc *s, const char *cb)
  * clip-space position from a surface position, and the pixel pipeline. */
 static const char k_pipeline[] =
 "cbuffer Draw : register(b0) {\n"
-"  float4 scr;    /* surface width, height (real pixels), 1/16777215 */\n"
-"  float4 zclip;  /* SET_CLIP_MIN, SET_CLIP_MAX (window z), near w, on */\n"
+"  float4 scr;    /* surface width, height (real pixels), 1/16777215; polygon offset's scale */\n"
+"  float4 zclip;  /* SET_CLIP_MIN, SET_CLIP_MAX, near w, on; 2 more: a w-buffer */\n"
 "  float4 aa;     /* anti-aliasing scale x, y; specular on; fog on */\n"
 "  float4 fogp;   /* fog mode, p0, p1; polygon offset's bias */\n"
 "  float4 ts01;   /* texture scale: stage 0 s t, stage 1 s t */\n"
 "  float4 ts23;\n"
 "  uint4  cull;   /* 0 none, 1 drop front, 2 drop back, 3 all; front is CCW */\n"
 "  uint4  atest;  /* on, function, reference */\n"
+"  float4 area;   /* what is drawn: left, top, right, bottom */\n"
 "};\n"
 "cbuffer Comb : register(b1) {\n"
 "  uint4  cw[8];  /* colour ICW, colour OCW, alpha ICW, alpha OCW */\n"
@@ -348,6 +349,7 @@ static const char k_pipeline[] =
 "  float4 t3 : TEXCOORD3;\n"
 "  float4 fog : TEXCOORD4;\n"
 "  float4 sp : TEXCOORD5;\n"
+"  nointerpolation float4 wr : TEXCOORD6;\n"
 "  float4 clip : SV_ClipDistance0;\n"
 "};\n"
 /* The executor's fog_factor(): fog off reads 1; an infinite distance is no
@@ -368,14 +370,24 @@ static const char k_pipeline[] =
  * term is the clip-space value times something linear in it, so D3D's
  * clipper and interpolation see the title's own projection: the near plane
  * cuts at w = near, and SET_CLIP_MIN/MAX clip window z when set. Polygon offset
- * moves the depth alone, after that clip; its slope part is the rasteriser's. */
+ * moves the depth alone, after that clip; its slope part is the rasteriser's.
+ *
+ * With a w-buffer (zclip.w 2, or 3 with SET_CLIP_MIN/MAX) the depth is w, which
+ * is not linear over the screen as D3D wants a vertex's depth to be: it goes to
+ * ps_comb_w in sp.z, and the clip is by w. What the whole triangle shares, wr,
+ * comes from gs_cull. */
 "VOut vout(float sx, float sy, float z, float w, float4 d0, float4 d1, float fog,\n"
 "          float4 t0, float4 t1, float4 t2, float4 t3) {\n"
 "  VOut o;\n"
 "  o.pos = float4((sx / scr.x * 2 - 1) * w, (1 - sy / scr.y * 2) * w, (z + fogp.w) * scr.z * w, w);\n"
 "  o.clip = float4(zclip.w != 0 ? (z - zclip.x) * w : 1,\n"
 "                  zclip.w != 0 ? (zclip.y - z) * w : 1, w - zclip.z, 1);\n"
-"  o.sp = float4(sx, sy, 0, 0);\n"
+"  if (zclip.w >= 2) {\n"
+"    o.pos.z = 0;\n"
+"    o.clip.xy = zclip.w == 3 ? float2(w - zclip.x, zclip.y - w) : float2(1, 1);\n"
+"  }\n"
+"  o.sp = float4(sx, sy, w, 0);\n"
+"  o.wr = 0;\n"
 "  o.d0 = d0; o.d1 = d1;\n"
 "  o.fog = float4(fog, 0, 0, 0);\n"
 "  o.t0 = t0; o.t1 = t1; o.t2 = t2; o.t3 = t3;\n"
@@ -384,7 +396,8 @@ static const char k_pipeline[] =
 "#ifndef GPU_VP\n"
 /* Batches the executor transformed (fixed function, pre-transformed, or a
  * vertex program run on the CPU): surface pixels, window z and 1/w. A 1/w of
- * 0 (a pre-transformed quad that gives none) draws at w = 1. */
+ * 0 (a pre-transformed quad that gives none) draws at w = 1. A w-buffer rounds
+ * down to whole steps: a whole w must not come back from 1/w a little smaller. */
 "struct SIn {\n"
 "  float4 pos : POSITION;\n"
 "  float4 d0 : COLOR0;\n"
@@ -398,17 +411,46 @@ static const char k_pipeline[] =
 "VOut vs_screen(SIn i) {\n"
 "  float rhw = i.pos.w;\n"
 "  float w = (rhw != 0 && !isinf(rhw) && rhw == rhw) ? 1.0 / rhw : 1.0;\n"
+"  if (zclip.w >= 2 && abs(w - round(w)) < w * 2e-7) w = round(w);\n"
 "  return vout(i.pos.x, i.pos.y, i.pos.z, w, i.d0, i.d1, i.fog.x, i.t0, i.t1, i.t2, i.t3);\n"
+"}\n"
+/* nv2a_wbuffer_slope(), which says where its rule is from: one slope of w for
+ * the triangle, at the 2x2 block where its topmost corner is. A corner behind
+ * the eye (w below 0) still gives the right plane; the triangle then goes on to
+ * where 1/w has no end, and the block is the topmost of the others. */
+"float w_slope(VOut v[3], float area2) {\n"
+"  float3 w = float3(v[0].sp.z, v[1].sp.z, v[2].sp.z), iw = 1 / w;\n"
+"  float2 a = v[1].sp.xy - v[0].sp.xy, b = v[2].sp.xy - v[0].sp.xy;\n"
+"  float2 d = iw.yz - iw.x, top = float2(1e30, 1e30);\n"
+"  float2 g = float2(d.x * b.y - d.y * a.y, d.y * a.x - d.x * b.x) / area2;\n"
+"  float lo = 1e30, hi = 0;\n"
+"  [unroll] for (int k = 0; k < 3; k++) {\n"
+"    float2 c = v[k].sp.xy;\n"
+"    if (w[k] > 0) {\n"
+"      lo = min(lo, iw[k]);\n"
+"      if (c.y < top.y || (c.y == top.y && c.x < top.x)) top = c;\n"
+"    }\n"
+"    hi = max(hi, w[k] > 0 ? iw[k] : 1e6);\n"
+"  }\n"
+"  if (lo > hi) return 0;\n"
+"  top = 2 * floor(clamp(floor(top), area.xy, area.zw - 1) / 2) + 1;\n"
+"  float at = clamp(iw.x + dot(g, top - v[0].sp.xy), lo, hi);\n"
+"  return max(abs(g.x), abs(g.y)) / (at * at);\n"
 "}\n"
 /* Culling from the projected positions, as the NV2A decides it (the
  * surface's y points down: a positive area is clockwise). */
 "[maxvertexcount(3)]\n"
 "void gs_cull(triangle VOut v[3], inout TriangleStream<VOut> s) {\n"
-"  float area = (v[1].sp.x - v[0].sp.x) * (v[2].sp.y - v[0].sp.y)\n"
-"             - (v[2].sp.x - v[0].sp.x) * (v[1].sp.y - v[0].sp.y);\n"
-"  bool front = (cull.y != 0) ? (area < 0) : (area > 0);\n"
-"  if (cull.x == 3 || area == 0 || area != area) return;\n"
+"  float area2 = (v[1].sp.x - v[0].sp.x) * (v[2].sp.y - v[0].sp.y)\n"
+"              - (v[2].sp.x - v[0].sp.x) * (v[1].sp.y - v[0].sp.y);\n"
+"  bool front = (cull.y != 0) ? (area2 < 0) : (area2 > 0);\n"
+"  if (cull.x == 3 || area2 == 0 || area2 != area2) return;\n"
 "  if ((cull.x == 1 && front) || (cull.x == 2 && !front)) return;\n"
+"  if (zclip.w >= 2) {\n"
+"    float3 w = float3(v[0].sp.z, v[1].sp.z, v[2].sp.z);\n"
+"    float off = scr.w != 0 ? scr.w * w_slope(v, area2) : 0;\n"
+"    v[0].wr = v[1].wr = v[2].wr = float4(min(w.x, min(w.y, w.z)), max(w.x, max(w.y, w.z)), off + fogp.w, 0);\n"
+"  }\n"
 "  s.Append(v[0]); s.Append(v[1]); s.Append(v[2]);\n"
 "  s.RestartStrip();\n"
 "}\n"
@@ -716,6 +758,13 @@ static const char k_pipeline[] =
 "  c = saturate(c);\n"
 "  alpha_test(c.a);\n"
 "  return c;\n"
+"}\n"
+/* ps_comb with a w-buffer: w over the triangle as any coordinate is, kept
+ * within the corners' own so that a surface at one w has one depth; then polygon
+ * offset, and down to a whole depth step. */
+"float4 ps_comb_w(VOut i, out float depth : SV_Depth) : SV_Target {\n"
+"  depth = saturate(floor(clamp(i.sp.z, i.wr.x, i.wr.y) + i.wr.z) * scr.z);\n"
+"  return ps_comb(i);\n"
 "}\n"
 /* A clear the views' own clears cannot do (part of a surface, or some
  * colour channels): a triangle over the viewport, which is the clear's
