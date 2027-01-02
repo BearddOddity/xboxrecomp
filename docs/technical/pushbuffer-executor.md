@@ -421,6 +421,7 @@ dot product of the stage before it over its own, in steps of the depth buffer an
 rounded down, which is what a console prints in `nxdk_pgraph_tests`' "DotZW
 gradient"; without the switch it reads zero. Not done: `BRDF` reads zero, because
 what a console computes there is not known.
+`RECOMP_DOT_STAGES=0` leaves these stages out of the CPU rasteriser.
 `tests/nv2a_dot_stages` checks each mode. The D3D11 back end does the same in
 its pixel shader, and `tests/gpu_d3d11_dot_stages` compares its pictures with the
 CPU rasteriser's.

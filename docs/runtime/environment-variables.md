@@ -162,6 +162,7 @@ Much time waiting, with frames short of the title's rate, means the title's own 
 | `RECOMP_TEX_STATE` | off | Texture state per report. | `nv2a_pb_exec.c` |
 | `RECOMP_TEXEL_KILL=1` | off | Obeys alpha kill and colour keys (`D3DTSS_ALPHAKILL`, `D3DTSS_COLORKEYOP`), which cut pixels out by their texel. Off, they are ignored. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_DUMP=<prefix>` | off | Writes each distinct texture as a BMP, first use only. | `nv2a_pb_exec.c` |
+| `RECOMP_DOT_STAGES=0` | on | The CPU rasteriser leaves the dot-product and dependent texture stages out. On, it draws them, as before the switch. The D3D11 back end always draws them. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_DUMP_EVERY=N` | 0 | Dumps every Nth texture bind instead. | `nv2a_pb_exec.c` |
 | `RECOMP_FB_DUMP=<prefix>` | off | Writes the draw surface as a BMP at each report. | `nv2a_pb_exec.c`, `fb_present.c` |
 | `RECOMP_DEPTH_CLEAR_RECT=1` | off | Clears depth only where the title asks (`SET_CLEAR_RECT`), as two players on one screen need. Off, every depth clear fills the whole buffer. | `nv2a_pb_exec.c` |
