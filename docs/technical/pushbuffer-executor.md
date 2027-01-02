@@ -268,7 +268,7 @@ the rasteriser's part are moff3tt's (upstream #403).
 ### Who had these first
 
 Visibility tests, polygon offset, border colour and mip limits were written for
-this back end without code from elsewhere, but others had them in their own
+this back end without code from elsewhere, as were volume textures, but others had them in their own
 renderers before (upstream pull request, date of the commit):
 
 - visibility tests with D3D11 occlusion queries: Nico-D (#287, e4c81d6c,
@@ -281,7 +281,10 @@ renderers before (upstream pull request, date of the commit):
 - polygon offset, and the mip level's bias, limits and anisotropy:
   vladislavdonchev (#196, 79fa062c, 7 October 2026). apexJCL had polygon offset
   on Metal and D3D11 (#184, 4e4e0b37, 6 November), and rtaranu put it on the CPU
-  rasteriser (#375, 27 November).
+  rasteriser (#375, 27 November);
+- volume textures in D3D11: Nico-D (#287, efdf84e1, 1 October 2026), then
+  Ondrej Vanka (in #196, 832c5de2, 4 October), vladislavdonchev (#196, 874f36b4,
+  7 October) and apexJCL (#184, af5f4a84, 10 October).
 
 ## Anti-Aliased Surfaces
 
@@ -479,6 +482,12 @@ the CPU rasteriser draws as before.
   equally high, so there is a depth surface for each height, and the depths last
   written go along when the title changes from one to another. The stencil goes
   along to a higher surface only. `tests/gpu_d3d11_depth_resize` checks it.
+- **Volume textures** (only with `RECOMP_VOLUME_TEXTURES=1`): uploaded with
+  every mip level, each decoded by `nv2a_backend_decode_texture`, and sampled by
+  s, t and r over q with the third axis's own wrap mode. A render target read as
+  a volume is read back first. The CPU route reads level 0 only.
+  `tests/gpu_d3d11_volume` checks both routes against what each pixel has to
+  show.
 - **Matches the CPU route:** drawing cut at the clip rectangle, clears over
   the same rectangle, window z compared as it is, depth written whenever the
   depth mask is on, no culling unless `RECOMP_STRIP_ALT_WINDING` is on, alpha

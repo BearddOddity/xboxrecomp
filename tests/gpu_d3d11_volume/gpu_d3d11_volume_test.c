@@ -304,9 +304,11 @@ int main(void)
 {
 #ifdef _WIN32
     _putenv("RECOMP_RASTER_THREADS=1");
+    _putenv("RECOMP_VOLUME_TEXTURES=1");
     _putenv("RECOMP_GPU_BACKEND=d3d11");
 #else
     setenv("RECOMP_RASTER_THREADS", "1", 1);
+    setenv("RECOMP_VOLUME_TEXTURES", "1", 1);
 #endif
     state();
     run("rasteriser");
