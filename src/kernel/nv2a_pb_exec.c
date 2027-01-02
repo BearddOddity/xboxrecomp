@@ -3086,7 +3086,7 @@ static int backend_stage_texture(int i, Nv2aTexture *o)
     o->cube = t->cube ? 1u : 0u;
     o->face_stride = t->cube ? tex_face_stride(t) : 0u;
     o->depth = o->addr_w = 0;
-    if (mode == 2 && t->depth && volume_textures_on()
+    if ((mode == 2 || mode == 0x0D) && t->depth && volume_textures_on()
         && (s_backend->flags & NV2A_BACKEND_VOLUME_TEXTURES)) {
         o->depth = t->depth;
         o->addr_w = t->addr_w;
@@ -3904,6 +3904,18 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
     }
 }
 
+/* Stage st's alpha kill (4) and colour key mode (1 to 3), 0 when it is off or
+ * the stage reads no texel: none, or a mode that reads zero here. */
+static uint32_t stage_cuts(int st)
+{
+    uint32_t mode = rc_stage_mode(st);
+
+    if (!texel_kill_on() || !s_gpu.texs[st].valid || !mode || mode == 4 || mode == 5
+        || mode == 8 || mode == 0x0A || mode == 0x11 || ((mode == 6 || mode == 7) && !bump_env_on()))
+        return 0;
+    return s_reg[(0x1B0C + 0x40 * st) / 4] & 7;
+}
+
 /* What a stage's texel can do to its pixel besides colour it: SET_TEXTURE_CONTROL0
  * bit 2, alpha kill, drops the pixel where the texture's alpha is 0; bits 0-1
  * say what a texel in the stage's SET_COLOR_KEY_COLOR becomes: 1 loses its
@@ -3919,11 +3931,11 @@ static int texel_cut(int st, const float c[4], float out[4])
     {
         const Texture *t = &s_gpu.texs[st];
         uint32_t mode = (s_gpu.rc.stage_program >> (st * 5)) & 0x1F;
-        uint32_t ctl = s_reg[(0x1B0C + 0x40 * st) / 4], texel, care = 0xFFFFFFFFu;
+        uint32_t ctl = stage_cuts(st), texel, care = 0xFFFFFFFFu;
         float q = c[3] != 0.0f ? c[3] : 1.0f, u = c[0] / q, v = c[1] / q;
 
-        if (!texel_kill_on() || !t->valid || !mode || mode == 4 || mode == 5)
-            return 1;                             /* no texture in this stage */
+        if (!ctl)
+            return 1;
         if (mode == 2 && t->depth && volume_textures_on())
             return !(ctl & 4) || out[3] != 0.0f;  /* ponytail: no colour key in a volume */
         if ((ctl & 4) && out[3] == 0.0f)
@@ -4013,6 +4025,7 @@ typedef struct {
     float zmax;                      /* largest depth the zeta format holds */
     int wbuf, wclip;                 /* depth is w; see depth_of_w */
     int zstage;                      /* the stage that replaces depth, or 0 */
+    int cuts;                        /* a texel may drop the pixel: see texel_cut */
     float wmin, wmax;                /* SET_CLIP_MIN/MAX */
     float *zb;
     int minx, maxx, miny, maxy, use_rc, textured;
@@ -4326,7 +4339,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
             }
             {
                 float *zp = T->zb ? &T->zb[(size_t)y * NV_ZBUF_W + x] : NULL;
-                int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test || T->zstage;
+                int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test || T->zstage || T->cuts;
                 /* Depth test, then shade, then alpha test, and only then the
                  * depth write: an alpha-tested texel that is cut away must
                  * not leave its depth behind (foliage, fences). */
@@ -4362,6 +4375,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                             if (rc_is_dot_mode(rc_stage_mode(st))) {
                                 const float l[3] = { l0, l1, l2 };
                                 rc_dot_stage(T, st, l, pw, t, &dots);
+                                keep = !(stage_cuts(st) & 4) || t[st][3] != 0.0f;
                                 continue;
                             }
                             for (j = 0; j < 4; j++)
@@ -4787,6 +4801,7 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     T.bpp = surface_bpp();
     T.textured = s_gpu.texs[0].valid && !s_xf_no_tex;
     T.use_rc = s_gpu.rc_seen && !no_rc;
+    T.cuts = T.use_rc && (stage_cuts(0) | stage_cuts(1) | stage_cuts(2) | stage_cuts(3));
     T.zmax = ((s_gpu.format >> 4) & 0xF) == 1 ? 65535.0f : 16777215.0f;
     T.va = va; T.vb = vb; T.vc = vc;
 
