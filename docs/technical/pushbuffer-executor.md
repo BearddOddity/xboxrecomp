@@ -542,9 +542,16 @@ the CPU rasteriser draws as before.
   without a switch of their own. `tests/gpu_d3d11_state` compares them, the
   borders, polygon offset and visibility tests with the CPU rasteriser on D3D's
   software device.
-- **Not done yet:** `BRDF` stages, as on the CPU route, and what the
-  [opt-in parts](#opt-in-parts-of-the-pixel-stage) hand over in
-  `Nv2aRenderState` and `Nv2aTexture`. A vertex program that writes constants
+- **The [opt-in parts](#opt-in-parts-of-the-pixel-stage)** of the pixel stage, each
+  only with its switch: the pixel shader drops pixels for the window clip, alpha
+  kill and colour keys, and `ps_comb_z` writes a replaced depth. D3D has logic ops
+  for integer targets alone, so the shader works them out from a copy of the
+  target made on the graphics card before the batch: where triangles of one batch
+  lie over each other, the later one does not see the earlier. Each such batch
+  costs a copy. `tests/gpu_d3d11_pixel_opt_in` compares 210 pictures with the CPU
+  rasteriser's.
+- **Not done yet:** `BRDF` stages, as on the CPU route. A vertex program that
+  writes constants
   sees only its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
