@@ -435,26 +435,6 @@ triangles, but a triangle with clipped near corners far off the surface took
 its colour from the far corner alone: light beams coloured at the window and
 black at their far end came out black. `tests/nv2a_persp_color` checks it.
 
-## Shared Vertices
-
-An indexed mesh names most vertices more than once: a grid vertex sits in six
-triangles, a strip repeats each one two or three times. Within one batch every
-use of an index gives the same result (the batch is transformed at `END`, with
-one program, one set of constants and matrices, and the same vertex memory), so
-`transform_vertex()` runs the program or the fixed-function transform once per
-index and copies that output for the later uses: the same bytes, without the
-work. The exception is a program that writes `c[]`
-(`_PROGRAM_CXT_WRITE_EN`, `0x1E98`), where each vertex sees what the ones
-before it wrote; such a batch runs every index, as before. The periodic report
-shows the split:
-
-```
-[GPU] vertices: 81 transformed, 303 copied from an earlier use in the same batch
-```
-
-`tests/nv2a_vertex_reuse` draws indexed grids against expanded copies of the
-same triangles and requires identical pixels.
-
 ## Render Back Ends
 
 `nv2a_backend.h` is the interface. A game project registers `clear`, `draw` and
@@ -675,30 +655,6 @@ of `nxdk_pgraph_tests`. A back end finds them in `Nv2aRenderState` and
 
 Not done: polygon stipple, smooth lines and polygons, edge flags, mip levels.
 
-## Lines
-
-With `RECOMP_LINES=1` the software rasteriser draws `LINES`, `LINE_LOOP` and
-`LINE_STRIP`, and outlines triangles, quads and polygons whose
-`SET_FRONT_POLYGON_MODE` or `SET_BACK_POLYGON_MODE` is "line". Without the
-switch lines draw nothing and outlines are filled. The rules are a console's,
-read off the pictures published with `nxdk_pgraph_tests` ("Line width"):
-
-- **Shape.** A rectangle around the segment, square at both ends, with the ends
-  cut to sixteenths of a pixel. A pixel is drawn when its middle is inside.
-- **Width.** `SET_LINE_WIDTH` eighths of a pixel, but the hardware takes
-  `max(|dx|, |dy|) + min(|dx|, |dy|) / 2` for the length of the segment, so a
-  slanted line is a little wider. Width 0 draws nothing. A value over nine bits
-  changes nothing.
-- **On a side.** A middle exactly on a side counts on the right, or on top of a
-  level line.
-- **Outlines.** A quad and a polygon have no inner lines. The triangles of a
-  strip or fan each have all three.
-
-Colours and coordinates run along a line and do not change across it. Lines have
-their own polygon offset switch and are never culled; an outlined polygon is.
-A back end gets a line as two triangles, culling off. Smooth lines and edge flags
-are not done. `tests/nv2a_lines` checks it against the console's pictures.
-
 ## Switches
 
 | Variable | Does |
@@ -716,25 +672,6 @@ are not done. `tests/nv2a_lines` checks it against the console's pictures.
 | `RECOMP_FFP_FOG` | fog for fixed-function batches, from the distance `SET_FOG_GEN_MODE` asks for; see [Fog](#fog). Off by default |
 | `RECOMP_STRIP_ALT_WINDING` | emit every odd triangle of a triangle strip with its first two vertices swapped, so all of a strip's triangles wind the same way, as a strip does on hardware. Off by default: the executor emits `(i, i+1, i+2)` for every `i`. A back end that culls, or lights two-sided, from the winding drops or back-lights every second strip triangle without it |
 | `RECOMP_VSH_BATCH=1` | run a batch's vertex program for 8 vertices at a time instead of one. The program is turned into a list of operations on single channels, each done for all 8 before the next, so swizzles, masks and `MOV`s cost nothing and what no output needs is left out. An index that occurs again takes the vertex the first one made. The vertices are the same to the bit; a program that may write `c[]` still runs one vertex at a time. Off by default |
-
-## W-Buffers
-
-With `SET_CONTROL0` bit 16 (`Z_PERSPECTIVE_ENABLE`, Direct3D's `D3DZB_USEW`) the
-depth buffer holds the clip w. `RECOMP_WBUFFER=1` obeys it; without the switch,
-depth is the window z for every title. The rules, read off the console pictures
-of [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) (suite
-"W buffering") and kept in `nv2a_wbuffer.h`:
-
-- 1/w is linear on the screen; the depth is 1 over it, rounded down.
-- `SET_CLIP_MIN`/`MAX` are limits on w. z is not looked at, so it does not clip
-  at the near plane either.
-- Polygon offset adds its bias in depth steps. Its slope is one number per
-  triangle, w's slope where the console starts to draw it, although w's slope
-  changes from pixel to pixel. Thin slivers start elsewhere on the console in a
-  way that is not known, so their offset can differ.
-
-A back end is told through `Nv2aRenderState.w_buffer`. Not covered: float depth
-formats, and batches drawn without a transform, which keep z.
 
 ## W-Buffers
 
