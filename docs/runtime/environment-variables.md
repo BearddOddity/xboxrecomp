@@ -142,6 +142,7 @@ Much time waiting, with frames short of the title's rate, means the title's own 
 | `RECOMP_NO_COMBINERS` | off | Skips the register combiners. | `nv2a_pb_exec.c` |
 | `RECOMP_NO_VSH` | off | Skips vertex programs. | `nv2a_pb_exec.c` |
 | `RECOMP_RASTER_THREADS=N` | auto | Worker threads for the software rasteriser, on Windows and POSIX. | `nv2a_pb_exec.c` |
+| `RECOMP_FFP_LIGHTING=1` | off | The rest of the fixed function's lighting: highlights, spot cones, all colour sources, the normals' own matrix, and back colours for two-sided lighting. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_BILINEAR=1` | off | CPU rasteriser blends the four nearest texels instead of taking the nearest. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_ANISO=8\|16` | off | Anisotropic filtering on the CPU rasteriser; implies `RECOMP_TEX_BILINEAR`. Slower. | `nv2a_pb_exec.c` |
 | `RECOMP_FFP_SKINNING=1` | off | Vertex blending for fixed-function batches (`SET_SKIN_MODE`): up to four model-view matrices a vertex. | `nv2a_pb_exec.c` |

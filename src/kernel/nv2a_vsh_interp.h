@@ -36,6 +36,7 @@ typedef struct {
     float fog[4];
     float pts;              /* oPts.x: a point's size */
     float tex[4][4];
+    float b0[4], b1[4];     /* the back side's colours, for two-sided lighting */
 } Nv2aVshOutput;
 
 void nv2a_vsh_set_load_slot(uint32_t slot);           /* _PROGRAM_LOAD      */
