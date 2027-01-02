@@ -3831,6 +3831,59 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
     }
 }
 
+/* What a stage's texel can do to its pixel besides colour it: SET_TEXTURE_CONTROL0
+ * bit 2, alpha kill, drops the pixel where the texture's alpha is 0; bits 0-1
+ * say what a texel in the stage's SET_COLOR_KEY_COLOR becomes: 1 loses its
+ * alpha, 2 its alpha and colour, 3 drops the pixel. A dropped pixel leaves no
+ * depth either, whether or not the combiners use the stage. Returns 0 for it.
+ * RECOMP_TEXEL_KILL=1 turns both on; off, the default, they are ignored.
+ *
+ * c: the stage's coordinates; out: what the stage read.
+ * ponytail: with a filter the nearest texel is the one held against the key.
+ * Keys are compared as A8R8G8B8, which is certain for 32-bit textures only. */
+static int texel_cut(int st, const float c[4], float out[4])
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_TEXEL_KILL");
+        on = e && *e && *e != '0';
+    }
+    {
+        const Texture *t = &s_gpu.texs[st];
+        uint32_t mode = (s_gpu.rc.stage_program >> (st * 5)) & 0x1F;
+        uint32_t ctl = s_reg[(0x1B0C + 0x40 * st) / 4], texel, care = 0xFFFFFFFFu;
+        float q = c[3] != 0.0f ? c[3] : 1.0f, u = c[0] / q, v = c[1] / q;
+
+        if (!on || !t->valid || !mode || mode == 4 || mode == 5)
+            return 1;                             /* no texture in this stage */
+        if ((ctl & 4) && out[3] == 0.0f)
+            return 0;
+        if (!(ctl & 3) || mode > 2)
+            return 1;
+        if (tex_size_from_format(t->color)) {
+            u *= (float)t->width;
+            v *= (float)t->height;
+        }
+        if (!sample_tex(t, 0, (uint32_t)(int32_t)floorf(u),
+                        (uint32_t)(int32_t)floorf(v), &texel))
+            return 1;
+        switch (t->color) {                       /* no alpha: X1R5G5B5, R5G6B5, X8R8G8B8 */
+        case 0x03: case 0x05: case 0x07: case 0x11: case 0x1C: case 0x1E:
+            care = 0x00FFFFFFu;
+            break;
+        }
+        if ((texel ^ s_reg[(0x0AE0 + 4 * st) / 4]) & care)
+            return 1;
+        if ((ctl & 3) == 3)
+            return 0;
+        if ((ctl & 3) == 2)
+            out[0] = out[1] = out[2] = 0.0f;
+        out[3] = 0.0f;
+        return 1;
+    }
+}
+
 /* The fixed-function fog unit, per vertex, from the program's oFog.x
  * (xemu vsh.c). Fog disabled reads as factor 1: no fog. */
 static float fog_factor(float d)
@@ -4223,6 +4276,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                             } else {
                                 keep = rc_stage_fetch(st, tc, NULL, NULL, rc_input_stage(st) >= 0 ? t[rc_input_stage(st)] : NULL, t[st]);
                             }
+                            keep = keep && texel_cut(st, tc, t[st]);
                         }
                         if (!keep)
                             continue;
