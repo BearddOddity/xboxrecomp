@@ -514,7 +514,7 @@ the CPU rasteriser draws as before.
 - **Bump environment maps** are drawn as [above](#bump-environment-maps),
   without a switch of their own. `tests/gpu_d3d11_state` compares them, the
   borders, polygon offset and visibility tests with the CPU rasteriser on D3D's
-  software device.
+  software device, and `tests/gpu_vulkan` does so for the Vulkan back end.
 - **Not done yet:** `BRDF` and depth replacement stages, volume textures, lines
   and w-buffers, as on the CPU route. A vertex program that writes constants
   sees only its own vertex's writes.
@@ -529,8 +529,8 @@ the CPU rasteriser draws as before.
 `src/video/gpu_vulkan.c` is for testing and off twice over: it is built only with
 `-DXBOXRECOMP_VULKAN=ON`, and draws only when the switch asks for it. Without the
 option the build is what it was before. It keeps the D3D11 back end's rules for
-surfaces, shadow maps, textures and state, so what that section says of them holds
-here too.
+surfaces, shadow maps, textures, bump maps, visibility tests and state, so what
+that section says of them holds here too.
 
 - **To build it:** the Vulkan SDK on Windows, or `libvulkan-dev` and
   `glslang-tools` on Linux. A player needs only a graphics driver. The program
@@ -539,7 +539,10 @@ here too.
 - **Any graphics card** with Vulkan 1.1, a graphics queue and clip distances. With
   several, a separate card comes before the one built into the processor, and
   software comes last. What only some cards have is used where it is there:
-  D24S8 depth (else D32S8), DXT textures (else decoded here) and depth clamping.
+  D24S8 depth (else D32S8), DXT textures (else decoded here), depth clamping,
+  anisotropy, a border of any colour (`VK_EXT_custom_border_color`; else the
+  nearest of transparent, black and white) and exact pixel counts in visibility
+  tests (else they say only whether anything was seen).
 - **Shaders** are `gpu_hlsl.c`'s text, compiled to SPIR-V by `glslangValidator`
   during the build, so the two back ends run the same pixel pipeline.
 - **Different from D3D11:** vertex programs run on the CPU in the executor, and

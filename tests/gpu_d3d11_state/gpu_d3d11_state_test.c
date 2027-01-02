@@ -17,6 +17,19 @@
 #include "nv2a_backend.h"
 #include "gpu_d3d11.h"
 
+/* tests/gpu_vulkan draws the same pictures on the Vulkan back end, whose header
+ * says what its device may do differently. */
+#if defined(_WIN32) && !defined(TEST_BACK_END)
+#define TEST_BACK_END
+#endif
+#ifndef FILTER_STEPS
+#define FILTER_STEPS 0          /* colour steps a filtered picture may be off by, more */
+#endif
+#ifndef ANY_BORDER
+#define ANY_BORDER 1            /* a border takes any colour */
+#define ANISOTROPY 1
+#endif
+
 #define W 32
 #define H 32
 #define COLOR_AT  0x10000u
@@ -344,11 +357,11 @@ static void borders(void)
         m(0x1B04, (lin ? 0x1200u : 0x600u | 4u << 20 | 4u << 24) | 1u << 16 | 2u << 4 | (i & 4 ? 8u : 0));
         if (i & 8)
             m(0x1B08, 4u | 3u << 8);               /* one axis clamps */
-        m(0x1B24, 0x80FF2060u);
+        m(0x1B24, ANY_BORDER ? 0x80FF2060u : 0xFFFFFFFFu);
         clear(0xFF101010u);
         m(0x1E70, 1); m(0x0288, 8u);
         rect(0, 0, W, H, 0, 0, lin ? -7.9f : -0.49375f, lin ? 24.1f : 1.50625f, ~0u);
-        picture("border", i, (i & 2) ? 2 : 0);
+        picture("border", i, (i & 2) ? 2 + FILTER_STEPS : 0);
     }
     m(0x1E70, 0); m(0x0288, 4u);
 }
@@ -385,7 +398,7 @@ static void bumps(void)
                         }
                     }
                     rect(0, 0, W, H, 0, 0, 0, map[i].lin ? 16.0f : 1.0f, ~0u);
-                    picture("bump", 1000 * vp + 100 * i + 10 * lin + mode, 3);
+                    picture("bump", 1000 * vp + 100 * i + 10 * lin + mode, 3 + FILTER_STEPS);
                 }
     m(0x1E94, 0); m(0x1E70, 0); m(0x0288, 4u); m(0x1748, TC_AT);
 }
@@ -436,7 +449,7 @@ static void levels(void)
         m(0x1744, TC_AT);
         flip();
         memcpy(&v, s_mem + COLOR_AT + 4u * (W * 9 + 9), 4);
-        if ((v == 0xFFFF0000u) != i) {
+        if ((v == 0xFFFF0000u) != (i && ANISOTROPY)) {
             printf("FAIL anisotropy %s: %08X\n", i ? "8" : "off", v);
             s_fail++;
         }
@@ -461,7 +474,7 @@ int main(void)
     static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
     uint32_t k;
 
-#ifdef _WIN32
+#ifdef TEST_BACK_END
     _putenv("RECOMP_RASTER_THREADS=1");
     _putenv("RECOMP_BUMP_ENV=1");
     _putenv("RECOMP_GPU_BACKEND=d3d11");
@@ -486,7 +499,7 @@ int main(void)
     program();
     run(0);
     printf("%u pictures by the rasteriser\n", s_shots);
-#ifdef _WIN32
+#ifdef TEST_BACK_END
     if (!gpu_d3d11_backend_start()) {
         printf("FAIL: the back end did not start\n");
         return 1;

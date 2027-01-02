@@ -19,6 +19,7 @@
  *     needs the bytes. The surface a flip shows is read back into guest
  *     memory, so the window and frame dumps work unchanged and no swapchain
  *     is needed.
+ *   - Visibility tests are occlusion queries, read when the executor asks.
  *   - Depth is D24S8 where the device has it, else D32_SFLOAT_S8. Both keep
  *     window z / (2^24 - 1).
  *
@@ -78,7 +79,9 @@ extern void nv2a_pb_exec_log(const char *fmt, ...);
     X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) \
     X(vkGetPhysicalDeviceFeatures) X(vkGetPhysicalDeviceMemoryProperties)           \
     X(vkGetPhysicalDeviceQueueFamilyProperties)                                     \
-    X(vkGetPhysicalDeviceFormatProperties) X(vkCreateDevice) X(vkGetDeviceProcAddr)
+    X(vkGetPhysicalDeviceFormatProperties) X(vkCreateDevice) X(vkGetDeviceProcAddr) \
+    X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceProperties2)               \
+    X(vkEnumerateDeviceExtensionProperties)
 #define DEVICE_FNS(X)                                                               \
     X(vkDestroyDevice) X(vkGetDeviceQueue) X(vkQueueSubmit) X(vkCreateFence)        \
     X(vkWaitForFences) X(vkResetFences) X(vkCreateCommandPool)                      \
@@ -87,7 +90,8 @@ extern void nv2a_pb_exec_log(const char *fmt, ...);
     X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements)           \
     X(vkBindBufferMemory) X(vkCreateImage) X(vkDestroyImage)                        \
     X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView)       \
-    X(vkDestroyImageView) X(vkCreateSampler) X(vkCreateShaderModule)                \
+    X(vkDestroyImageView) X(vkCreateSampler) X(vkDestroySampler)                    \
+    X(vkCreateShaderModule)                                                         \
     X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer)            \
     X(vkCreateDescriptorSetLayout) X(vkCreatePipelineLayout)                        \
     X(vkCreateDescriptorPool) X(vkResetDescriptorPool) X(vkAllocateDescriptorSets)  \
@@ -99,7 +103,9 @@ extern void nv2a_pb_exec_log(const char *fmt, ...);
     X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers)       \
     X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetBlendConstants)                \
     X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask)                       \
-    X(vkCmdSetStencilReference) X(vkCmdDraw)
+    X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) X(vkCmdDraw)                   \
+    X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdBeginQuery)                  \
+    X(vkCmdEndQuery) X(vkGetQueryPoolResults)
 
 /* Each as p_vkName, so that nothing here can call a linked-in loader. */
 #define DECLARE(f) static PFN_##f p_##f;
@@ -152,6 +158,10 @@ static VkPhysicalDeviceMemoryProperties s_memprops;
 static VkFormat         s_zfmt;
 static uint32_t         s_max_dim;      /* largest surface or texture side */
 static int              s_has_bc, s_has_clamp;
+static int              s_has_precise;  /* occlusion queries count pixels, not just "any" */
+static uint32_t         s_borders;      /* samplers with a border of any colour; 0: no such thing */
+static float            s_max_aniso;    /* 1: none */
+static float            s_max_bias;
 static VkCommandPool    s_pool;
 static VkCommandBuffer  s_cmd;
 static VkFence          s_fence;
@@ -163,6 +173,7 @@ static uint32_t         s_frame = 1;    /* flips seen; 0 means "never" below */
 static struct {
     uint64_t draws, tris, skipped, pipelines, submits, passes;
     uint64_t rb, up, tex_made, tex_redone, rt_reads, rt_copies;
+    uint64_t occ;                       /* visibility tests answered */
     double   t_wait, t_draw;
 } s_stat;
 
@@ -486,6 +497,64 @@ static struct { VkImageView v[8]; VkSampler s[4]; VkDescriptorSet set; } s_last_
 static struct { int have; uint32_t at; GpuDrawCB d; } s_last_draw;
 static struct { int have; uint32_t at; GpuCombCB c; } s_last_comb;
 
+/* Visibility tests. Each count the executor asks for (Nv2aRenderState.zpass_id)
+ * is one occlusion query, or several: a query ends with its pass, and when
+ * something that does not count is drawn. flush() adds up what they counted. */
+#ifdef GPU_VULKAN_LEAST
+#define MAX_QUERIES 4u
+#else
+#define MAX_QUERIES 1024u
+#endif
+typedef struct { uint32_t id; uint64_t n; } Occ;
+static VkQueryPool s_qpool;
+static uint32_t    s_q_id[MAX_QUERIES]; /* the count each query belongs to */
+static uint32_t    s_q_n;               /* queries the open command buffer uses */
+static uint32_t    s_q_stale = MAX_QUERIES;     /* queries to reset before the next use */
+static Occ        *s_occ;               /* counts not asked for yet */
+static uint32_t    s_occ_n, s_occ_cap;
+static uint32_t    s_occ_on;            /* the count of the query that is open; 0 none */
+static uint64_t    s_occ_lost;          /* a count some of whose draws could not be counted */
+
+/* Count what this pass draws from here on towards id (0: nothing). There has to
+ * be a query left: s_q_n < MAX_QUERIES. */
+static void occ_count(uint32_t id)
+{
+    if (id == s_occ_on)
+        return;
+    if (s_occ_on)
+        p_vkCmdEndQuery(s_cmd, s_qpool, s_q_n - 1);
+    s_occ_on = id;
+    if (!id)
+        return;
+    s_q_id[s_q_n] = id;
+    p_vkCmdBeginQuery(s_cmd, s_qpool, s_q_n++, s_has_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+}
+
+/* n more pixels for count id. */
+static void occ_add(uint32_t id, uint64_t n)
+{
+    uint32_t i;
+
+    for (i = s_occ_n; i-- && s_occ[i].id != id;)
+        ;
+    if (i == UINT32_MAX) {
+        if (s_occ_n == s_occ_cap) {
+            uint32_t cap = s_occ_cap ? s_occ_cap * 2 : 64;
+            Occ *p = (Occ *)realloc(s_occ, cap * sizeof *p);
+            if (!p) {
+                s_occ_lost = id;
+                return;
+            }
+            s_occ = p;
+            s_occ_cap = cap;
+        }
+        i = s_occ_n++;
+        s_occ[i].id = id;
+        s_occ[i].n = 0;
+    }
+    s_occ[i].n += n;
+}
+
 static int cmd(void)
 {
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
@@ -498,14 +567,37 @@ static int cmd(void)
         s_lost = 1;
         return 0;
     }
+    if (s_q_stale)
+        p_vkCmdResetQueryPool(s_cmd, s_qpool, 0, s_q_stale);
+    s_q_stale = 0;
     return s_recording = 1;
 }
 
 static void pass_end(void)
 {
-    if (s_in_pass)
+    if (s_in_pass) {
+        occ_count(0);
         p_vkCmdEndRenderPass(s_cmd);
+    }
     s_in_pass = 0;
+}
+
+/* The GPU is done: what did the queries count? */
+static int occ_read(void)
+{
+    static uint64_t n[MAX_QUERIES];
+    uint32_t i;
+
+    if (!s_q_n)
+        return 1;
+    if (!ok(p_vkGetQueryPoolResults(s_dev, s_qpool, 0, s_q_n, sizeof n, n, sizeof n[0],
+                                    VK_QUERY_RESULT_64_BIT), "vkGetQueryPoolResults"))
+        return 0;
+    for (i = 0; i < s_q_n; i++)
+        occ_add(s_q_id[i], n[i]);
+    s_q_stale = s_q_n;
+    s_q_n = 0;
+    return 1;
 }
 
 /* Submit what is recorded and wait for it. */
@@ -527,7 +619,8 @@ static int flush(void)
         && ok(p_vkWaitForFences(s_dev, 1, &s_fence, VK_TRUE, UINT64_MAX), "vkWaitForFences")
         && ok(p_vkResetFences(s_dev, 1, &s_fence), "vkResetFences")
         && ok(p_vkResetCommandPool(s_dev, s_pool, 0), "vkResetCommandPool")
-        && ok(p_vkResetDescriptorPool(s_dev, s_dpool, 0), "vkResetDescriptorPool");
+        && ok(p_vkResetDescriptorPool(s_dev, s_dpool, 0), "vkResetDescriptorPool")
+        && occ_read();
     s_stat.t_wait += now_ms() - t0;
     s_stat.submits++;
     s_up.pos = 0;
@@ -537,6 +630,29 @@ static int flush(void)
     if (!good)
         s_lost = 1;
     return good;
+}
+
+/* The executor asks for count id, once. One that cannot be read says "seen": a
+ * title leaves out what it believes hidden. */
+static uint32_t occ_result(uint32_t id)
+{
+    uint64_t n = id == s_occ_lost;
+    uint32_t i;
+
+    for (i = 0; i < s_q_n && s_q_id[i] != id; i++)
+        ;
+    if (i < s_q_n)
+        flush();
+    if (s_lost)
+        return 1;
+    for (i = 0; i < s_occ_n && s_occ[i].id != id; i++)
+        ;
+    if (i < s_occ_n) {
+        n += s_occ[i].n;
+        memmove(&s_occ[i], &s_occ[i + 1], (--s_occ_n - i) * sizeof *s_occ);
+    }
+    s_stat.occ++;
+    return n > UINT32_MAX ? UINT32_MAX : (uint32_t)n;
 }
 
 static int hostbuf_make(HostBuf *b, uint32_t size, int down)
@@ -1008,6 +1124,12 @@ static int surf_reads(const Surf *s, const Nv2aTexture *t, float uvx[4])
 
     if (d3d8_nv_texel_bytes(t->color) != s->bpp)
         return 0;
+    switch (t->color) {
+    case 0x09: case 0x0A: case 0x15: case 0x17: case 0x18: case 0x28:
+        return 0;                           /* two signed bytes: not what an R5G6B5 target holds */
+    default:
+        break;
+    }
     if (!t->pitch) {
         if (!s->swz || t->offset != s->va || t->width != s->w || t->height != s->h)
             return 0;
@@ -1202,6 +1324,7 @@ static int alpha_one(uint32_t color)
 {
     switch (color) {
     case 0x03: case 0x05: case 0x07: case 0x11: case 0x1C: case 0x1E:
+    case 0x08: case 0x14:                   /* X8L8V8U8 */
         return 1;
     default:
         return 0;
@@ -1524,7 +1647,12 @@ static void tex_sweep(void)
 
 /* ---- samplers ------------------------------------------------------------------------------------------ */
 
-static VkSampler s_samp[4096];
+typedef struct { uint32_t k[4]; VkSampler s; } SampSlot;
+#define SAMP_SLOTS 1024u
+static SampSlot  s_samp[SAMP_SLOTS];
+static uint32_t  s_samps, s_samps_border;   /* made; with a colour of the title's own */
+static int       s_samp_full;               /* be_flip makes room */
+static VkSampler s_plain;                   /* for a stage with no texture */
 
 static VkSamplerAddressMode addr_mode(uint32_t a)
 {
@@ -1537,31 +1665,104 @@ static VkSamplerAddressMode addr_mode(uint32_t a)
     }
 }
 
+/* A border colour every device has, the nearest to argb. */
+static uint32_t border_near(uint32_t argb)
+{
+    uint32_t sum = ((argb >> 16) & 0xFF) + ((argb >> 8) & 0xFF) + (argb & 0xFF);
+    return argb >> 24 < 0x80 ? 0 : sum >= 3 * 0x80 ? 0xFFFFFFFFu : 0xFF000000u;
+}
+
 /* SET_TEXTURE_FILTER: MIN in bits 16-23 (1 nearest, 2 linear, 3-6 the
  * mipmapped forms, 7 convolution), MAG in bits 24-27 (1 nearest, 2 linear,
- * 4 convolution). */
+ * 4 convolution), the mip level's bias in bits 0-12 (signed, 1/256 of a
+ * level). SET_TEXTURE_CONTROL0 limits the level and sets the anisotropy. A
+ * BORDER axis shows the title's colour, or clamps when it gave none, as on
+ * the CPU rasteriser. */
 static VkSampler sampler(const Nv2aTexture *t)
 {
     uint32_t min = (t->filter >> 16) & 7, mag = (t->filter >> 24) & 7;
-    VkSampler *e = &s_samp[min | mag << 3 | (t->addr_u & 7) << 6 | (t->addr_v & 7) << 9];
+    uint32_t au = t->addr_u == 4 && !t->border_on ? 3 : t->addr_u & 7;
+    uint32_t av = t->addr_v == 4 && !t->border_on ? 3 : t->addr_v & 7;
+    uint32_t c0 = (t->control0 >> 30) & 1 ? t->control0 & 0x3FFFFFF0u : 0x0003FFC0u;
+    int mips = min >= 3 && min <= 6, own;
+    uint32_t k[4], i;
     VkSamplerCreateInfo ci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    VkSamplerCustomBorderColorCreateInfoEXT bc = {
+        VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT };
+    SampSlot *e;
 
-    if (*e)
-        return *e;
+    k[0] = min | mag << 3 | au << 6 | av << 9;
+    k[1] = mips ? t->filter & 0x1FFF : 0;
+    k[2] = mips ? c0 : 0x0003FFC0u | (c0 & 0x30);
+    k[3] = au == 4 || av == 4 ? t->border : 0;
+    own = k[3] != border_near(k[3]);
+    if (own && s_samps_border >= s_borders) {
+        s_samp_full |= s_borders != 0;
+        k[3] = border_near(k[3]);
+        own = 0;
+    }
+    i = k[0] * 31u + k[1] * 131u + k[2] * 1031u + k[3] * 7u;
+    i = (i ^ (i >> 10) ^ (i >> 20)) & (SAMP_SLOTS - 1);
+    for (; s_samp[i].s; i = (i + 1) & (SAMP_SLOTS - 1))
+        if (!memcmp(s_samp[i].k, k, sizeof k))
+            return s_samp[i].s;
+    if (s_samps >= SAMP_SLOTS / 2) {
+        s_samp_full = 1;
+        return s_plain;
+    }
+    e = &s_samp[i];
     ci.minFilter = min == 2 || min == 4 || min == 6 || min == 7 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     ci.magFilter = mag == 2 || mag == 4 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     ci.mipmapMode = min == 5 || min == 6 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    ci.addressModeU = addr_mode(t->addr_u);
-    ci.addressModeV = addr_mode(t->addr_v);
+    ci.addressModeU = addr_mode(au);
+    ci.addressModeV = addr_mode(av);
     ci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     ci.maxAnisotropy = 1;
-    /* No mip levels: 0.25 rather than 0, which would always take the
-     * magnifying filter (the Vulkan specification's note on VkSampler). */
-    ci.maxLod = min >= 3 && min <= 6 ? VK_LOD_CLAMP_NONE : 0.25f;
-    ci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-    if (!ok(p_vkCreateSampler(s_dev, &ci, NULL, e), "vkCreateSampler"))
-        *e = VK_NULL_HANDLE;
-    return *e;
+    if (ci.minFilter == VK_FILTER_LINEAR && ((c0 >> 4) & 3) && s_max_aniso > 1) {
+        ci.anisotropyEnable = VK_TRUE;
+        ci.maxAnisotropy = fminf((float)(1u << ((c0 >> 4) & 3)), s_max_aniso);
+    }
+    if (mips) {
+        float bias = (float)((int)(k[1] ^ 0x1000) - 0x1000) / 256.0f;
+        ci.mipLodBias = fmaxf(-s_max_bias, fminf(bias, s_max_bias));
+        ci.minLod = (float)((c0 >> 18) & 0xFFF) / 256.0f;
+        ci.maxLod = fmaxf((float)((c0 >> 6) & 0xFFF) / 256.0f, ci.minLod);
+    }
+    /* Level 0 only: 0.25 rather than 0, which would always take the magnifying
+     * filter (the Vulkan specification's note on VkSampler). */
+    if (ci.maxLod == 0) {
+        ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        ci.maxLod = 0.25f;
+    }
+    ci.borderColor = k[3] == 0xFFFFFFFFu ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
+                   : k[3] == 0xFF000000u ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+                                         : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    if (own) {
+        argb_to_rgba(k[3], bc.customBorderColor.float32);
+        ci.pNext = &bc;
+        ci.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+    }
+    if (!ok(p_vkCreateSampler(s_dev, &ci, NULL, &e->s), "vkCreateSampler")) {
+        e->s = VK_NULL_HANDLE;
+        return s_plain;
+    }
+    memcpy(e->k, k, sizeof k);
+    s_samps++;
+    s_samps_border += own;
+    return e->s;
+}
+
+/* Only when the GPU is idle: at a flip. */
+static void samplers_drop(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < SAMP_SLOTS; i++)
+        if (s_samp[i].s)
+            p_vkDestroySampler(s_dev, s_samp[i].s, NULL);
+    memset(s_samp, 0, sizeof s_samp);
+    s_samps = s_samps_border = 0;
+    s_samp_full = 0;
 }
 
 /* ---- passes and pipelines ------------------------------------------------------------------------------------ */
@@ -1738,6 +1939,7 @@ typedef struct {
     uint32_t blend, src, dst, eq;
     uint32_t ztest, zfunc, zwrite;
     uint32_t stencil, sfunc, sfail, szfail, szpass;
+    uint32_t offset;            /* polygon offset has a slope part */
 } PipeKey;
 typedef struct { PipeKey k; VkPipeline p; } PipeSlot;
 #define PIPE_SLOTS 4096u
@@ -1749,7 +1951,7 @@ static VkPipeline pipe_make(const PipeKey *k)
     static const VkDynamicState dyn[] = {
         VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
         VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-        VK_DYNAMIC_STATE_STENCIL_REFERENCE };
+        VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_DEPTH_BIAS };
     VkPipelineShaderStageCreateInfo st[2];
     VkVertexInputBindingDescription vb = { 0, sizeof(ScreenVertex), VK_VERTEX_INPUT_RATE_VERTEX };
     VkVertexInputAttributeDescription va[8];
@@ -1791,6 +1993,7 @@ static VkPipeline pipe_make(const PipeKey *k)
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = VK_CULL_MODE_NONE;                /* be_draw decides */
     rs.depthClampEnable = s_has_clamp ? VK_TRUE : VK_FALSE;     /* only SET_CLIP_MIN/MAX clip z */
+    rs.depthBiasEnable = k->offset != 0;
     rs.lineWidth = 1.0f;
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     /* The CPU rasteriser writes depth whenever depth writes are on, test or no
@@ -1853,12 +2056,14 @@ static VkPipeline pipe_get(const PipeKey *k)
 
 /* ---- the per-draw constants ------------------------------------------------------------------------------------ */
 
-/* How tex_bound binds the texture of a stage in a dot-product or dependent mode
- * (the executor's rc_dot_stage): as mode 3, the cube map, or as mode 1. */
+/* How tex_bound binds the texture of a stage in a dot-product, dependent or bump
+ * mode (the executor's rc_dot_stage and BUMPENVMAP): as mode 3, the cube map, or
+ * as mode 1. */
 static uint32_t stage_reads(uint32_t mode)
 {
     switch (mode) {
     case 0x0B: case 0x0C: case 0x0E: case 0x12: return 3;
+    case 0x06: case 0x07:
     case 0x09: case 0x0D: case 0x0F: case 0x10: return 1;
     default: return mode;
     }
@@ -1900,8 +2105,11 @@ static void comb_fill(GpuCombCB *c, const Nv2aCombiner *rc)
     c->fogc[2] = (float)((rc->fog_color >> 16) & 0xFF) / 255.0f;
     c->fogc[3] = (float)(rc->fog_color >> 24) / 255.0f;
     memcpy(&c->qz[1], rc->eye, sizeof rc->eye);
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < 4; i++) {
         c->uvx[i][0] = c->uvx[i][1] = 1.0f;
+        memcpy(c->bump[i], rc->bump[i], sizeof c->bump[i]);
+        memcpy(c->bumpl[i], &rc->bump[i][4], 2 * sizeof(float));
+    }
 }
 
 /* A batch with no combiner registers (only if the executor could not give
@@ -1928,6 +2136,7 @@ static void draw_fill(GpuDrawCB *c, uint32_t w, uint32_t h, const Nv2aRenderStat
     c->zclip[1] = r->depth_max;
     c->zclip[2] = 1e-6f;
     c->zclip[3] = r->depth_max > r->depth_min ? 1.0f : 0.0f;
+    c->fogp[3] = r->poly_offset_bias;       /* the slope part is the pipeline's */
     c->aa[0] = c->aa[1] = 1.0f;
     for (i = 0; i < 4; i++)
         c->ts[i][0] = c->ts[i][1] = 1.0f;
@@ -2167,7 +2376,7 @@ static int draw(const Nv2aSurface *ns, const Nv2aBatch *b)
             memset(cc.zt[i], 0, sizeof cc.zt[i]);
         }
         if (!smp[i])
-            smp[i] = s_samp[0];
+            smp[i] = s_plain;
         cc.texon[i] = on | GPU_STAGE_CLIP(rc->clip_plane_mode, i) | stage_dot_bits(rc, (int)i, st[i]);
     }
     for (i = 0; i < 4; i++)
@@ -2194,9 +2403,10 @@ static int draw(const Nv2aSurface *ns, const Nv2aBatch *b)
             k.szfail = r->stencil_zfail;
             k.szpass = r->stencil_zpass;
         }
+        k.offset = r->poly_offset_scale != 0 && isfinite(r->poly_offset_scale);
     }
     if (n) {
-        if (s_sets >= MAX_SETS && !flush())
+        if ((s_sets >= MAX_SETS || s_q_n >= MAX_QUERIES) && !flush())
             return 0;
         if (!(p = pipe_get(&k)) || !up_room(n * sizeof(ScreenVertex) + UP_ALIGN + CB_ROOM)
             || !pass_begin(s ? &s->img : NULL, z ? &z->img : NULL) || !bind_set(&dc, &cc, v, smp))
@@ -2215,6 +2425,11 @@ static int draw(const Nv2aSurface *ns, const Nv2aBatch *b)
         p_vkCmdSetStencilCompareMask(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, r->stencil_func_mask & 0xFF);
         p_vkCmdSetStencilWriteMask(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, r->stencil_write_mask & 0xFF);
         p_vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, r->stencil_ref & 0xFF);
+        /* The steeper of the two slopes, as the NV2A takes it, or the driver's
+         * own measure (the specification allows both). */
+        if (k.offset)
+            p_vkCmdSetDepthBias(s_cmd, 0, 0, r->poly_offset_scale);
+        occ_count(r->zpass_id);
         p_vkCmdDraw(s_cmd, n, 1, 0, 0);
         s_stat.tris += n / 3;
     }
@@ -2235,8 +2450,11 @@ static void be_draw(const Nv2aSurface *ns, const Nv2aBatch *b)
     t0 = now_ms();
     if (draw(ns, b))
         s_stat.draws++;
-    else
+    else {
         s_stat.skipped++;
+        if (b->state->zpass_id)
+            s_occ_lost = b->state->zpass_id;
+    }
     s_stat.t_draw += now_ms() - t0;
 }
 
@@ -2266,7 +2484,7 @@ static void masked_clear(Surf *s, uint32_t x0, uint32_t y0, uint32_t x1, uint32_
     for (i = 0; i < 4; i++) {
         v[i] = s_none.view;
         v[4 + i] = s_none_cube.view;
-        smp[i] = s_samp[0];
+        smp[i] = s_plain;
     }
     if ((s_sets >= MAX_SETS && !flush()) || !(p = pipe_get(&k)) || !up_room(CB_ROOM)
         || !pass_begin(&s->img, NULL) || !bind_set(&dc, &cc, v, smp))
@@ -2278,6 +2496,7 @@ static void masked_clear(Surf *s, uint32_t x0, uint32_t y0, uint32_t x1, uint32_
     p_vkCmdSetStencilCompareMask(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
     p_vkCmdSetStencilWriteMask(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
     p_vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+    occ_count(0);                           /* a clear is not what a test asks about */
     p_vkCmdDraw(s_cmd, 3, 1, 0, 0);
 }
 
@@ -2342,6 +2561,7 @@ static void be_clear(const Nv2aSurface *ns, const Nv2aRenderState *rs,
         cr.rect.extent.width = x1 - x0;
         cr.rect.extent.height = y1 - y0;
         cr.layerCount = 1;
+        occ_count(0);
         p_vkCmdClearAttachments(s_cmd, n, ca, 1, &cr);
     }
     if (s)
@@ -2456,6 +2676,8 @@ static void be_flip(void)
         memset(s_pipe, 0, sizeof s_pipe);
         s_pipes = 0;
     }
+    if (s_samp_full)
+        samplers_drop();
     s_frame++;
     if (!s_frame)
         s_frame = 1;
@@ -2477,6 +2699,8 @@ static void be_flip(void)
             (unsigned long long)s_stat.rb, (unsigned long long)s_stat.up,
             (unsigned long long)s_stat.rt_reads, (unsigned long long)s_stat.rt_copies,
             (unsigned long long)s_stat.tex_made, (unsigned long long)s_stat.tex_redone);
+        if (s_stat.occ)
+            STAT_LOG("  visibility tests: %llu counted\n", (unsigned long long)s_stat.occ);
         memset(&s_stat, 0, sizeof s_stat);
         last = now;
     }
@@ -2599,6 +2823,37 @@ static int device_score(VkPhysicalDevice d, uint32_t *family)
 
 static char s_device_name[256];
 
+/* Whether the device's samplers take a border of any colour, and how many of
+ * them (VK_EXT_custom_border_color). 0: the three colours of Vulkan itself. */
+static uint32_t borders_own(void)
+{
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT f = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT };
+    VkPhysicalDeviceCustomBorderColorPropertiesEXT p = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT };
+    VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    VkPhysicalDeviceProperties2 p2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+    VkExtensionProperties *x;
+    uint32_t n = 0, i;
+    int has = 0;
+
+    if (p_vkEnumerateDeviceExtensionProperties(s_phys, NULL, &n, NULL) != VK_SUCCESS || !n
+        || !(x = (VkExtensionProperties *)calloc(n, sizeof *x)))
+        return 0;
+    if (p_vkEnumerateDeviceExtensionProperties(s_phys, NULL, &n, x) >= 0)
+        for (i = 0; i < n; i++)
+            has |= !strcmp(x[i].extensionName, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+    free(x);
+    if (!has)
+        return 0;
+    f2.pNext = &f;
+    p2.pNext = &p;
+    p_vkGetPhysicalDeviceFeatures2(s_phys, &f2);
+    p_vkGetPhysicalDeviceProperties2(s_phys, &p2);
+    return f.customBorderColors && f.customBorderColorWithoutFormat
+         ? p.maxCustomBorderColorSamplers : 0;
+}
+
 static int device_start(void)
 {
     const VkFormatFeatureFlags depth_use = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
@@ -2611,10 +2866,13 @@ static int device_start(void)
     VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
     VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
     VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    VkQueryPoolCreateInfo oi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+    VkSamplerCreateInfo si = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT bf = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT };
     VkPhysicalDeviceFeatures have, want;
     VkPhysicalDeviceProperties props;
     VkPhysicalDevice devs[16];
-    Nv2aTexture plain;
     const char *e;
     float prio = 1.0f;
     uint32_t n = 16, i, family;
@@ -2652,9 +2910,10 @@ static int device_start(void)
     p_vkGetPhysicalDeviceMemoryProperties(s_phys, &s_memprops);
     s_max_dim = props.limits.maxImageDimension2D < 8192 ? props.limits.maxImageDimension2D : 8192;
 #ifdef GPU_VULKAN_LEAST                     /* a test: none of what only some devices have */
-    have.textureCompressionBC = have.depthClamp = VK_FALSE;
+    have.textureCompressionBC = have.depthClamp = have.samplerAnisotropy = VK_FALSE;
     s_zfmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
 #else
+    s_borders = borders_own();
     s_zfmt = format_does(s_phys, VK_FORMAT_D24_UNORM_S8_UINT, depth_use) ? VK_FORMAT_D24_UNORM_S8_UINT
                                                                        : VK_FORMAT_D32_SFLOAT_S8_UINT;
 #endif
@@ -2666,6 +2925,18 @@ static int device_start(void)
     want.shaderClipDistance = VK_TRUE;
     want.textureCompressionBC = have.textureCompressionBC;
     want.depthClamp = have.depthClamp;
+    want.samplerAnisotropy = have.samplerAnisotropy;
+    want.occlusionQueryPrecise = have.occlusionQueryPrecise;
+    s_has_precise = have.occlusionQueryPrecise;
+    s_max_aniso = have.samplerAnisotropy ? props.limits.maxSamplerAnisotropy : 1.0f;
+    s_max_bias = props.limits.maxSamplerLodBias;
+    if (s_borders) {
+        static const char *const ext[] = { VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME };
+        bf.customBorderColors = bf.customBorderColorWithoutFormat = VK_TRUE;
+        di.pNext = &bf;
+        di.enabledExtensionCount = 1;
+        di.ppEnabledExtensionNames = ext;
+    }
     s_has_bc = have.textureCompressionBC;
     s_has_clamp = have.depthClamp;
     qi.queueFamilyIndex = s_family;
@@ -2684,11 +2955,14 @@ static int device_start(void)
     ai.commandPool = s_pool;
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandBufferCount = 1;
-    memset(&plain, 0, sizeof plain);
+    oi.queryType = VK_QUERY_TYPE_OCCLUSION;
+    oi.queryCount = MAX_QUERIES;
+    si.maxAnisotropy = 1;
     if (!ok(p_vkAllocateCommandBuffers(s_dev, &ai, &s_cmd), "vkAllocateCommandBuffers")
         || !ok(p_vkCreateFence(s_dev, &fi, NULL, &s_fence), "vkCreateFence")
         || !(s_tex = (Tex *)calloc(TEX_SLOTS, sizeof *s_tex)) || !make_layouts()
-        || !sampler(&plain)                 /* s_samp[0], for a stage with no texture */
+        || !ok(p_vkCreateQueryPool(s_dev, &oi, NULL, &s_qpool), "vkCreateQueryPool")
+        || !ok(p_vkCreateSampler(s_dev, &si, NULL, &s_plain), "vkCreateSampler")
         || !hostbuf_make(&s_up, UP_MIN, 0) || !make_none(&s_none, 0) || !make_none(&s_none_cube, 1)
         || !flush())
         return 0;
@@ -2739,6 +3013,7 @@ int gpu_vulkan_backend_start(void)
         return GPU_VULKAN_OFF;
     }
     nv2a_backend_register_with_present_sync(&s_backend, be_present_sync);
+    nv2a_backend_set_zpass_result(occ_result);
     SWAP(2, 1);
     return GPU_VULKAN_ON;
 }

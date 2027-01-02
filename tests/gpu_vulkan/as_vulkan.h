@@ -31,3 +31,10 @@ static inline int as_vulkan_start(void) { return gpu_vulkan_backend_start() == G
  * whole diagonal of these pictures: 16 pixels. */
 #define STEPS 5
 #define FURTHER 16
+
+/* For the state pictures. The device "least" stands for has no border colour of
+ * the title's own and no anisotropy. */
+#ifdef GPU_VULKAN_LEAST
+#define ANY_BORDER 0
+#define ANISOTROPY 0
+#endif
