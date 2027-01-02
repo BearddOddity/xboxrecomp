@@ -265,6 +265,24 @@ read zero, which is black. The D3D11 back end always draws them. The rules and
 the rasteriser's part are moff3tt's (upstream #403).
 `tests/nv2a_bump_env` checks it.
 
+### Who had these first
+
+Visibility tests, polygon offset, border colour and mip limits were written for
+this back end without code from elsewhere, but others had them in their own
+renderers before (upstream pull request, date of the commit):
+
+- visibility tests with D3D11 occlusion queries: Nico-D (#287, e4c81d6c,
+  1 October 2026), then apexJCL (#184, af5f4a84, 10 October). Answering them at
+  the end of a walk and before a semaphore release is apexJCL's idea (79ad12bc,
+  15 October);
+- border colour in a D3D11 sampler: Nico-D (#287, 0894af89, 29 September 2026),
+  then vladislavdonchev (#196, 79fa062c, 7 October), apexJCL (#184, 7fa26fec,
+  16 October) and ThePhilosophicalOne (#346, ffcacaad, 14 November);
+- polygon offset, and the mip level's bias, limits and anisotropy:
+  vladislavdonchev (#196, 79fa062c, 7 October 2026). apexJCL had polygon offset
+  on Metal and D3D11 (#184, 4e4e0b37, 6 November), and rtaranu put it on the CPU
+  rasteriser (#375, 27 November).
+
 ## Anti-Aliased Surfaces
 
 With multisampling on, the surface is 2× (or 2×2) the logical size, and
