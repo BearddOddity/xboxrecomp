@@ -133,6 +133,7 @@ Much time waiting, with frames short of the title's rate, means the title's own 
 | `RECOMP_FFP_FLIP_NORMALS` | off | Lights the side of a fixed-function mesh that faces the viewer. Not hardware behaviour. | `nv2a_pb_exec.c` |
 | `RECOMP_FFP_FOG=1` | off | Fog for fixed-function batches: each vertex gets the distance `SET_FOG_GEN_MODE` asks for (radial, a plane, the specular alpha or the fog coordinate). Without it they are all at distance 0. | `nv2a_pb_exec.c` |
 | `RECOMP_CLIP_NEAR_Z` | on | `0` turns off the near-plane clip. | `nv2a_pb_exec.c` |
+| `RECOMP_FFP_TEXGEN=1` | off | The linear texture-coordinate generation modes, generation of Q, and the infinite viewer, for fixed-function batches. | `nv2a_pb_exec.c` |
 | `RECOMP_SWIZZLED_RT` | on | `0` stops rendering into swizzled render targets. | `nv2a_pb_exec.c` |
 | `RECOMP_LINES=1` | off | Draws lines, and polygons whose fill mode is "line" as outlines. Without it lines draw nothing and outlines are filled. | `nv2a_pb_exec.c` |
 | `RECOMP_DEPTH_REPLACE=1` | off | Obeys depth replacement (`texm3x2depth`), which takes a pixel's depth from two textures. Off, depth is the triangle's. A back end is told. | `nv2a_pb_exec.c` |
