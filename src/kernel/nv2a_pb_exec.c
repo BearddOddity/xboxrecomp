@@ -1171,11 +1171,92 @@ static void surface_apply_clip(void)
 static const Nv2aBackend *s_backend;
 static void (*s_backend_present_sync)(void);
 
+/* Visibility tests a back end counts (nv2a_backend_set_zpass_result). What the
+ * title asked is kept in order -- a count the back end runs, a
+ * CLEAR_REPORT_VALUE, a GET_REPORT -- and worked through in one go before the
+ * title can miss an answer: at the end of a walk, before a semaphore release
+ * and at a flip. Until then its slot says "not done yet", as D3D left it. */
+enum { ZP_COUNT, ZP_CLEAR, ZP_REPORT };
+#define ZP_MAX 512
+static uint32_t (*s_zpass_result)(uint32_t id);
+static struct { uint32_t kind, arg; uint64_t stamp; } s_zp[ZP_MAX];
+static uint32_t s_zp_n, s_zp_reports;
+static uint32_t s_zp_open, s_zp_last;       /* the count draws add to now, 0 none */
+
+static void zpass_write(uint32_t at, uint64_t stamp)
+{
+    uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+
+    memcpy(mem + at, &stamp, 8);
+    memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
+#if defined(_WIN32)
+    MemoryBarrier();
+#else
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+    memset(mem + at + 12, 0, 4);            /* "done" last: the title polls it */
+}
+
+static void zpass_settle(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < s_zp_n; i++) {
+        if (s_zp[i].kind == ZP_COUNT)
+            s_gpu.zpass_count += s_zpass_result ? s_zpass_result(s_zp[i].arg) : 0;
+        else if (s_zp[i].kind == ZP_CLEAR)
+            s_gpu.zpass_count = 0;
+        else
+            zpass_write(s_zp[i].arg, s_zp[i].stamp);
+    }
+    s_zp_n = s_zp_reports = s_zp_open = 0;
+}
+
+static void zpass_push(uint32_t kind, uint32_t arg, uint64_t stamp)
+{
+    if (s_zp_n == ZP_MAX)
+        zpass_settle();
+    s_zp[s_zp_n].kind = kind;
+    s_zp[s_zp_n].arg = arg;
+    s_zp[s_zp_n++].stamp = stamp;
+    s_zp_reports += kind == ZP_REPORT;
+    s_zp_open = 0;
+}
+
+/* The count a draw handed to the back end now adds to. */
+static uint32_t zpass_draw_id(void)
+{
+    if (!s_gpu.zpass_enable || !s_zpass_result)
+        return 0;
+    if (!s_zp_open) {
+        uint32_t id = s_zp_last + 1 ? s_zp_last + 1 : 1;
+        zpass_push(ZP_COUNT, id, 0);
+        s_zp_open = s_zp_last = id;
+    }
+    return s_zp_open;
+}
+
+/* The end of a stretch of pushbuffer, from the thread that drives the executor:
+ * the title may look at its reports next. */
+void nv2a_pb_exec_walk_end(void)
+{
+    if (s_zp_reports)
+        zpass_settle();
+}
+
 void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
                                              void (*present_sync)(void))
 {
+    zpass_settle();                         /* what the one before still counts */
     s_backend = backend;
     s_backend_present_sync = backend ? present_sync : NULL;
+    s_zpass_result = NULL;
+}
+
+void nv2a_backend_set_zpass_result(uint32_t (*result)(uint32_t id))
+{
+    zpass_settle();
+    s_zpass_result = s_backend ? result : NULL;
 }
 
 void nv2a_backend_register(const Nv2aBackend *backend)
@@ -1261,6 +1342,12 @@ static void current_render_state(Nv2aRenderState *r)
     r->stencil_fail      = s_reg[0x0370 / 4];        /* SET_STENCIL_OP_FAIL */
     r->stencil_zfail     = s_reg[0x0374 / 4];        /* SET_STENCIL_OP_ZFAIL */
     r->stencil_zpass     = s_reg[0x0378 / 4];        /* SET_STENCIL_OP_ZPASS */
+    r->poly_offset_scale = r->poly_offset_bias = 0.0f;
+    if (s_reg[(s_gpu.prim == 1 ? 0x0330 : 0x0338) / 4] & 1) {  /* SET_POLY_OFFSET_*_ENABLE */
+        r->poly_offset_scale = reg_f(0x0384);        /* SET_POLYGON_OFFSET_SCALE_FACTOR */
+        r->poly_offset_bias  = reg_f(0x0388);        /* SET_POLYGON_OFFSET_BIAS */
+    }
+    r->zpass_id          = 0;                        /* a draw sets its own */
 }
 
 static int sample_texture(uint32_t u, uint32_t v, uint32_t *argb);
@@ -2813,18 +2900,22 @@ static int rc_is_dot_mode(uint32_t mode);
 /* The combiner registers for a back end, with what belongs to its stages. */
 static void backend_comb(void)
 {
+    int i;
     s_comb = s_gpu.rc;
     s_comb.fog_color = s_gpu.fog_color;
     s_comb.dot_mapping = s_reg[0x1E74 / 4];
     memcpy(s_comb.eye, &s_reg[0x181C / 4], sizeof s_comb.eye);
+    for (i = 0; i < 4; i++)
+        memcpy(s_comb.bump[i], s_gpu.texs[i].bump, sizeof s_comb.bump[i]);
 }
 
-/* What a stage reading a depth texture needs besides. */
+/* What a stage reading a depth texture, a border or mip levels needs besides. */
 static void backend_depth_texture(const Texture *t, Nv2aTexture *o)
 {
     o->shadow_func = s_reg[0x1E6C / 4] & 7;      /* SET_SHADOW_COMPARE_FUNC */
     o->border      = t->border;
     o->border_on   = t->border_color ? 1u : 0u;
+    o->control0    = s_reg[(0x1B0C + 0x40 * (uint32_t)(t - s_gpu.texs)) / 4];
 }
 
 /* Texture stage i as the title programmed it. Off unless its shader stage
@@ -2946,6 +3037,7 @@ static void backend_flush(int textured)
         return;
     current_surface(&surf);
     current_render_state(&rs);
+    rs.zpass_id = zpass_draw_id();
     batch.vertices = s_bverts;
     batch.count = s_bcount;
     batch.texture = NULL;
@@ -5097,6 +5189,7 @@ static int backend_batch_gpu_vp(void)
     backend_comb();
     current_surface(&surf);
     current_render_state(&rs);
+    rs.zpass_id = zpass_draw_id();
     memset(&vb, 0, sizeof vb);
     vb.vertex_count = c.nv;
     vb.attrs = c.attrs;
@@ -6078,6 +6171,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         uint32_t va = s_sem_va ? s_sem_va : xbox_D3dSemaphoreVa();
         if (va) {
             uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+            nv2a_pb_exec_walk_end();        /* reports before it come before it */
             *(volatile uint32_t *)(mem + va) = param;
             return;
         }
@@ -6280,7 +6374,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case 0x09C0: memcpy(&s_gpu.fog_param[0], &param, 4); break;
     case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
     case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
-        s_gpu.zpass_count = 0;
+        if (s_zp_n)
+            zpass_push(ZP_CLEAR, 0, 0);
+        else
+            s_gpu.zpass_count = 0;
         break;
     case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
         s_gpu.zpass_enable = param;
@@ -6293,12 +6390,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * 3 culls its world with these, so the race's main view drew only
          * the sky while the cube-map passes, which do not test, drew it all.
          * The report DMA object starts at physical 0 here, as D3D sets it. */
-        uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
         uint32_t at = dma_resolve(param & 0x00FFFFFFu);
         uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
-        memcpy(mem + at, &stamp, 8);
-        memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
-        memset(mem + at + 12, 0, 4);
+        if (s_zp_n)
+            zpass_push(ZP_REPORT, at, stamp);
+        else
+            zpass_write(at, stamp);
         break;
     }
     case NV097_SET_BLEND_COLOR:
@@ -6502,6 +6599,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             }
         }
         s_gpu.drawn_stale = 1;
+        nv2a_pb_exec_walk_end();
         if (s_backend && s_backend->flip)
             s_backend->flip();
         s_gpu_time.flip += xbox_HostNowNs() - stall_ns;
