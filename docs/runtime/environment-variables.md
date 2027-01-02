@@ -117,6 +117,8 @@ Start here when a title does not run. See [Step 6: Iterative Debugging](../pipel
 | `RECOMP_CMDLINE=<text>` | off | Command line handed to the title, as a launcher would (`+map intro`). | `kernel_bridge.c` |
 | `RECOMP_GAME_DIR=<dir>` | off | The extracted game folder for a `templates/new-game` exe; loads `default.xbe` from it. Wins over `YOUR_GAME_DIR`, so the exe runs from its build folder. | `templates/new-game/src/main.c` |
 
+One variable has another prefix and works only from the shell or `recomp.env`, not in the list `tools.env_table` writes: `XBOX_LOG_LEVEL=0..4` sets how much `xbox_kernel.log` holds (0 errors, 1 warnings, 2 information, 3 debug, 4 everything; `kernel_thunks.c`).
+
 ## Memory and kernel
 
 Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; none is a default. See [Xbox Kernel Replacement](../technical/kernel-replacement.md) and [Memory Layout Reproduction](../technical/memory-layout.md).
@@ -244,6 +246,7 @@ Much time waiting, with frames short of the title's rate, means the title's own 
 | `RECOMP_PRESENT_FILTER` | default | Sampler filter for the D3D11 present. | `gpu_present.c` |
 | `RECOMP_VIDEO_WIDESCREEN=1` | off | Advertises the widescreen EEPROM flag to the title. This does not resize the host window or renderer output. | `kernel_xbox.c` |
 | `RECOMP_VIDEO_480P=1` | off | Advertises the 480p EEPROM flag to the title. This does not change host presentation by itself. | `kernel_xbox.c` |
+| `RECOMP_PS_TEXT_CACHE=0` | on | The bundled D3D8 layer compiles a pixel shader for every combiner state, also when the text is the same. | `d3d8_combiners.c` |
 | `RECOMP_FMV_HOST` | off | Plays a movie through the host player when the title asks to. A substitute for the title's own output. | `kernel_bridge.c` |
 | `RECOMP_PVIDEO=1` | off | With `RECOMP_FB_WINDOW`: traps the video overlay's register page so the window draws each overlay frame and hands its bank back. Without it a movie player that presents through the overlay waits forever for its first frame to be taken. | `nv2a_mmio_hook.c` |
 | `RECOMP_PVIDEO_LOG=1` | off | Prints the video overlay's pending-bank decisions (presented, or why a bank was refused) and its register state, for overlay bring-up. With `RECOMP_PVIDEO=1` it also says when the trap is set up. | `fb_present.c`, `nv2a_mmio_hook.c` |
@@ -260,6 +263,7 @@ See the [APU](../../src/apu/README.md) and [DirectSound](../../src/audio/README.
 | `RECOMP_APU_RING` | off | Ring monitor: finds a streaming writer that falls behind the play cursor. | `apu_vp.c` |
 | `RECOMP_APU_SOLO=<voice>` | off | Mutes every other voice, to find where a sound comes from. | `apu_core.c` |
 | `RECOMP_APU_VOICE_DUMP=<voice\|all>` | off | Dumps voices as raw PCM to `RECOMP_APU_VOICE_DUMP_FILE`. | `apu_vp.c` |
+| `RECOMP_APU_VOICE_DUMP_FILE=<path>` | `voice_dump.raw` | Where `RECOMP_APU_VOICE_DUMP` writes: raw s16 stereo at 48 kHz. With `all`, `<path>.<voice>.raw` for each voice. | `apu_vp.c` |
 | `RECOMP_APU_SSL_ADVANCE` | off | `1`: a stream voice goes on through an empty segment list to the other one, and does not replay a list it has played (xemu does both). DirectSound refills the list that finished, so under xemu's rule one late packet put its lists out of step for the rest of the stream. | `apu_vp.c` |
 | `RECOMP_APU_PACE_FRAMES` | on | The frame thread paces each 32-sample voice-processor frame (0.67 ms apart, as the hardware runs them), with the device queue setting the rate. `0`: one 256-sample period at a time, with the eight frames back to back, so a title waiting for a voice to stop (DirectSound's StopEx, then GetStatus) waits up to a period for the next bunch. | `apu_core.c` |
 | `RECOMP_APU_HRTF_SIDES` | on | `0` mixes a 3D voice as before: its ears alternate over the four HRTF submixes, which puts it in the middle. | `apu_vp.c` |
@@ -285,7 +289,14 @@ a button changes or a stick moves by an eighth of its range, and once a second.
 |---|---|---|---|
 | `RECOMP_HID=<profiles>` | off | Windows only. Comma-separated controller profiles for port 0 when XInput has no pad. `1` or `generic`: Raw Input HID joysticks and gamepads. `triton`: Steam Controller 2026 vendor reports (codename Triton, `VID 0x28DE`, PIDs `0x1302`/`0x1303`/`0x1304`). `all`: every profile. `auto`: every vendor profile, found also when plugged in or switched on mid-game, and port 0 goes to the pad used last, XInput's or the found one (not `generic`; add it with `auto,generic`). Each profile is opt-in: `1` never turns on a vendor profile. `0` or `off`: none. Unknown names are logged and ignored. See [xbox_input](../../src/input/README.md). | `hid_profiles.c`, `raw_input_gamepad.c`, `xinput_device.c` |
 | `RECOMP_KEYBOARD` | off | Keyboard acts as a controller. | `keyboard.c`, `usb_gamepad.c` |
-| `RECOMP_MKB` | off | Keyboard-and-mouse layer; tuned by `RECOMP_MKB_SENS`, `_DZ`, `_ACC`, `_FULL`, `_INVERT_Y`, `_SWAP_STICKS` or an `RECOMP_MKB_INI` file. | `mkb_input.c` |
+| `RECOMP_MKB` | off | Keyboard-and-mouse layer: a virtual pad. F9 captures the mouse. Tuned by the settings below. | `mkb_input.c` |
+| `RECOMP_MKB_SENS=<f>` | 1.0 | With `RECOMP_MKB`: mouse sensitivity. | `mkb_input.c` |
+| `RECOMP_MKB_FULL=N` | 8 | With `RECOMP_MKB`: mouse counts per poll for a full stick throw. | `mkb_input.c` |
+| `RECOMP_MKB_DZ=<f>` | 0.18 | With `RECOMP_MKB`: the deadzone the title is assumed to have; small movements start past it. | `mkb_input.c` |
+| `RECOMP_MKB_ACC=<f>` | 1.0 | With `RECOMP_MKB`: aim acceleration. 1.0 is none. | `mkb_input.c` |
+| `RECOMP_MKB_INVERT_Y=1` | off | With `RECOMP_MKB`: inverts vertical aim. | `mkb_input.c` |
+| `RECOMP_MKB_SWAP_STICKS=1` | off | With `RECOMP_MKB`: swaps the two sticks. | `mkb_input.c` |
+| `RECOMP_MKB_INI=<path>` | `mkb.ini` beside the `.exe` | With `RECOMP_MKB`: reads the same settings from this file. | `mkb_input.c` |
 | `RECOMP_KEY_TRACE` | off | Prints the first 40 key-downs. | `keyboard_sdl.c`, `fb_present.c` |
 | `RECOMP_INPUT_DIAG` | off | Reports whether the input chain is wired. | `usb_gamepad.c` |
 | `RECOMP_RUMBLE` | on | `0` turns rumble off. | `ohci.c` |
@@ -299,3 +310,4 @@ a button changes or a stick moves by an eighth of its range, and once a second.
 | `RECOMP_PAD_MOVIE=<file>` | off | Plays a pad movie back in place of the host pad, which works again once the movie ends. Waits, marks and the end are logged as `PAD-MOVIE:` lines with the frame; a mark takes a `RECOMP_GPU_SHOT` screenshot. | `usb_gamepad.c` |
 | `RECOMP_PAD_CLOCK=flips\|time` | flips with `RECOMP_PB_EXEC`, else time | What pad movie frames count: the title's flips (its own frame count, through the pushbuffer executor), or host time in 60ths of a second. | `usb_gamepad.c` |
 | `RECOMP_PAD_SYNC=<dir>` | off | With `RECOMP_PAD_MOVIE`: a `wait <name>` holds every pad neutral until `<dir>/<name>` exists (a test runner creates it when the screen matches); later frames count from then. Unset, waits are met at once. | `usb_gamepad.c` |
+| `RECOMP_GPU_SHOT=<file>` | off | With `RECOMP_PAD_RECORD` or `RECOMP_PAD_MOVIE`: each mark creates this file, as a sign for a screenshot tool outside the exe. | `usb_gamepad.c` |
