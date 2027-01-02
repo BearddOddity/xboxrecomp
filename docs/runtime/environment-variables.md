@@ -151,6 +151,7 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; 
 | `RECOMP_AC97_READY=1` | off | Reports the AC'97 codec ready and routes the APU aperture to the emulated APU. | `xbox_memory_layout.c`, `templates/new-game/src/main.c` |
 | `RECOMP_DSP_ACK=va[,...]` | off | Guest addresses to acknowledge as the DSP's doorbell. | `xbox_memory_layout.c` |
 | `RECOMP_ETH_LINK=0` | link up | `PhyGetLinkState` reports no cable. With a link and no network card model, a title that waits for DHCP at boot sits through its timeouts. | `kernel_xbox.c` |
+| `RECOMP_DVD_SECTORS=1` | off | A volume query on the disc drive (`D:`, `\Device\CdRom0`) answers with a DVD's 2048-byte sectors instead of a hard disk's 512. For a title that stops at "This game must be run from its original game disc". | `kernel_file.c` |
 | `RECOMP_DVD_STRUCTURE=1` | zeroed | Answers READ DVD STRUCTURE (SCSI `0xAD`) on the DVD device the way a DVD-ROM drive does (physical format, copyright, manufacturing, format list) instead of with zeros, and answers the Xbox security-sector read (layer `0xFE`) with the fields XAPI's media check verifies: the XBE certificate's TimeDate and the SHA-1 over the sector. For a title that reads it, rejects zeros five times and quick-reboots (`[EXIT] HalReturnToFirmware routine=2`). | `kernel_bridge.c` |
 
 ## Graphics: pushbuffer executor

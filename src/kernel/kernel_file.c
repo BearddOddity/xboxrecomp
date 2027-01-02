@@ -16,6 +16,7 @@
 
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
 #include "kernel.h"
+#include "platform/env_switch.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,6 +125,89 @@ static int cache_vol_take(HANDLE h, int remove)
             return 1;
         }
     return 0;
+}
+
+/* RECOMP_DVD_SECTORS=1: the disc drive's own geometry. A DVD has 2048-byte
+ * sectors, and a title can check that the drive it runs from does too: with
+ * 512 it takes D: for a hard disk and stops at "This game must be run from
+ * its original game disc". 2048 * 8 keeps the 16 KB cluster. Off by default,
+ * so D: answers 512 as before. */
+#define XBOX_DVD_BYTES_PER_SECTOR    2048u
+#define XBOX_DVD_SECTORS_PER_CLUSTER 8u      /* 2048 * 8 = 16384 */
+
+/* Handles opened on the disc (D: or \Device\CdRom0), kept as the cache
+ * volumes above are. A full table only means a later query reports 512. */
+#define XBOX_DVD_VOL_MAX 256
+static PVOID volatile s_dvd_vol[XBOX_DVD_VOL_MAX];
+
+static int dvd_sectors_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = xbox_EnvOn("RECOMP_DVD_SECTORS");
+    return on;
+}
+
+static void dvd_vol_mark(HANDLE h)
+{
+    int i;
+    for (i = 0; i < XBOX_DVD_VOL_MAX; i++)
+        if (InterlockedCompareExchangePointer(&s_dvd_vol[i], (PVOID)h, NULL) == NULL)
+            return;
+}
+
+static int dvd_vol_take(HANDLE h, int remove)
+{
+    int i;
+    if (!dvd_sectors_on())
+        return 0;
+    for (i = 0; i < XBOX_DVD_VOL_MAX; i++)
+        if (s_dvd_vol[i] == (PVOID)h) {
+            if (remove)
+                InterlockedCompareExchangePointer(&s_dvd_vol[i], NULL, (PVOID)h);
+            return 1;
+        }
+    return 0;
+}
+
+/* Does the path start with `head`, whatever the case, as a whole name? */
+static int path_under(const char *p, size_t n, const char *head)
+{
+    size_t i;
+    for (i = 0; head[i]; i++) {
+        char c = i < n ? p[i] : '\0';
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c != head[i]) return 0;
+    }
+    return n == i || p[i] == '\\' || p[i] == '/';
+}
+
+static int xbox_is_dvd_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
+{
+    const char *p = get_xbox_path(ObjectAttributes);
+    size_t n;
+
+    if (!dvd_sectors_on() || !p)
+        return 0;
+    n = ObjectAttributes->ObjectName->Length;
+    if (n >= 4 && !memcmp(p, "\\??\\", 4)) {
+        p += 4;
+        n -= 4;
+    }
+    return path_under(p, n, "d:") || path_under(p, n, "\\device\\cdrom0");
+}
+
+/* What a volume query says of the drive behind a handle. */
+static void volume_geometry(HANDLE h, ULONG *bytes_per_sector, ULONG *sectors_per_cluster)
+{
+    *bytes_per_sector = XBOX_BYTES_PER_SECTOR;
+    *sectors_per_cluster = XBOX_SECTORS_PER_CLUSTER;
+    if (cache_vol_take(h, 0)) {
+        *sectors_per_cluster = xbox_utility_sectors_per_cluster();
+    } else if (dvd_vol_take(h, 0)) {
+        *bytes_per_sector = XBOX_DVD_BYTES_PER_SECTOR;
+        *sectors_per_cluster = XBOX_DVD_SECTORS_PER_CLUSTER;
+    }
 }
 
 /* ======================================================================== */
@@ -368,6 +452,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
      * gives a handle that is valid for exactly what the caller is going to do
      * with it, which is NtQueryVolumeInformationFile. */
     int cache_volume = 0;
+    int dvd_volume = xbox_is_dvd_path(ObjectAttributes);
     if ((CreateOptions & XBOX_FILE_DIRECTORY_FILE) &&
         GetFileAttributesW(win_path) != INVALID_FILE_ATTRIBUTES &&
         !(GetFileAttributesW(win_path) & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -483,6 +568,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         return st;
     }
 
+    if (dvd_volume)
+        dvd_vol_mark(h);
     *FileHandle = h;
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
@@ -577,6 +664,7 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
         overwrite_settle(Handle);
         xbox_dir_context_drop(Handle);
         cache_vol_take(Handle, 1);
+        dvd_vol_take(Handle, 1);
         CloseHandle(Handle);
         return STATUS_SUCCESS;
     }
@@ -814,16 +902,16 @@ NTSTATUS __stdcall xbox_NtQueryVolumeInformationFile(
         case XboxFileFsSizeInformation: {
             PXBOX_FILE_FS_SIZE_INFORMATION info = (PXBOX_FILE_FS_SIZE_INFORMATION)FsInformation;
             ULARGE_INTEGER free_bytes, total_bytes, total_free;
-            ULONG spc = cache_vol_take(FileHandle, 0)
-                      ? xbox_utility_sectors_per_cluster() : XBOX_SECTORS_PER_CLUSTER;
+            ULONG bps, spc;
+            volume_geometry(FileHandle, &bps, &spc);
             if (GetDiskFreeSpaceExW(NULL, &free_bytes, &total_bytes, &total_free)) {
-                info->BytesPerSector = XBOX_BYTES_PER_SECTOR;
+                info->BytesPerSector = bps;
                 info->SectorsPerAllocationUnit = spc;
                 ULONGLONG cs = (ULONGLONG)info->BytesPerSector * info->SectorsPerAllocationUnit;
                 info->TotalAllocationUnits.QuadPart = total_bytes.QuadPart / cs;
                 info->AvailableAllocationUnits.QuadPart = free_bytes.QuadPart / cs;
             } else {
-                info->BytesPerSector = XBOX_BYTES_PER_SECTOR;
+                info->BytesPerSector = bps;
                 info->SectorsPerAllocationUnit = spc;
                 info->TotalAllocationUnits.QuadPart = 1048576;
                 info->AvailableAllocationUnits.QuadPart = 524288;
@@ -1322,6 +1410,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     int cache_volume = 0;
+    int dvd_volume = xbox_is_dvd_path(ObjectAttributes);
     /* A partition device opened as a directory: the volume, for a free-space
      * query, rather than the image's bytes. As in the Win32 backend, the
      * directory holding the image answers that. */
@@ -1395,6 +1484,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     *FileHandle = w32_open_handle(fd, host_path);
     if (cache_volume && *FileHandle && *FileHandle != INVALID_HANDLE_VALUE)
         cache_vol_mark(*FileHandle);
+    if (dvd_volume && *FileHandle && *FileHandle != INVALID_HANDLE_VALUE)
+        dvd_vol_mark(*FileHandle);
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = (CreateDisposition == XBOX_FILE_CREATE) ? 2 : 1;
@@ -1491,6 +1582,7 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
          * back as the next handle, which must not inherit this search. */
         xbox_dir_context_drop(Handle);
         cache_vol_take(Handle, 1);
+        dvd_vol_take(Handle, 1);
         CloseHandle(Handle);
         return STATUS_SUCCESS;
     }
@@ -1757,9 +1849,8 @@ NTSTATUS __stdcall xbox_NtQueryVolumeInformationFile(
             int fd = w32_handle_fd(FileHandle);
             /* Xbox geometry, not the host's -- see the note on
              * XBOX_SECTORS_PER_CLUSTER above. */
-            info->BytesPerSector = XBOX_BYTES_PER_SECTOR;
-            info->SectorsPerAllocationUnit = cache_vol_take(FileHandle, 0)
-                ? xbox_utility_sectors_per_cluster() : XBOX_SECTORS_PER_CLUSTER;
+            volume_geometry(FileHandle, &info->BytesPerSector,
+                            &info->SectorsPerAllocationUnit);
             if (fd >= 0 && fstatvfs(fd, &vfs) == 0) {
                 ULONGLONG cs = (ULONGLONG)info->BytesPerSector * info->SectorsPerAllocationUnit;
                 ULONGLONG total = (ULONGLONG)vfs.f_blocks * vfs.f_frsize;
