@@ -13,6 +13,7 @@ on:
       - "src/kernel/nv2a_*"
       - "tests/gpu_vulkan/**"
       - "tests/gpu_d3d11_*/**"
+      - "tests/nv2a_image_blit/**"
       - ".github/workflows/gpu-vulkan.yml"
   pull_request:
     paths: *paths
