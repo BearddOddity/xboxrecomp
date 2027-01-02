@@ -43,8 +43,10 @@
  * Morton order, not a second one that can disagree with it. */
 #include "../d3d/d3d8_swizzle.h"
 #include "nv2a_vsh_interp.h"
+#include "nv2a_line.h"
 #include "nv2a_combiner.h"
 #include "nv2a_backend.h"
+#include "nv2a_wbuffer.h"
 #if defined(_WIN32)
 #include <windows.h>
 #define NV_TLS __declspec(thread)
@@ -604,6 +606,7 @@ typedef struct {
 typedef struct {
     uint32_t offset;                    /* guest address of texel (0,0)  */
     uint32_t width, height;             /* from IMAGE_RECT               */
+    uint32_t depth, addr_w;             /* volume: slices (else 0), wrap */
     uint32_t pitch;                     /* bytes per row, from CONTROL1  */
     uint32_t color;                     /* NV097 colour-format code      */
     uint32_t addr_u, addr_v;            /* wrap mode per axis            */
@@ -733,6 +736,19 @@ static float reg_f(uint32_t method)
     float f;
     memcpy(&f, &s_reg[method / 4], 4);
     return f;
+}
+
+/* RECOMP_WBUFFER=1: obey SET_CONTROL0's Z_PERSPECTIVE_ENABLE. Off, the
+ * default, depth is the window z for every title. */
+static int w_buffer_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_WBUFFER");
+        on = e && *e && *e != '0';
+    }
+    return on && (s_reg[0x0290 / 4] >> 16 & 1);
 }
 
 /* Where BACK_END_WRITE_SEMAPHORE_RELEASE lands; see nv2a_backend.h. */
@@ -1423,9 +1439,61 @@ static void current_surface(Nv2aSurface *out)
                &out->clear_x1, &out->clear_y1);
 }
 
+/* ---- Window clip (RECOMP_WINDOW_CLIP=1) ----------------------------------
+ *
+ * Eight rectangles, SET_WINDOW_CLIP_HORIZONTAL and _VERTICAL, the smallest and
+ * the largest pixel of each axis; SET_WINDOW_CLIP_TYPE 0 draws only in them and
+ * 1 only outside. Direct3D's scissors are made of it. The largest pixel belongs
+ * to the rectangle: 0 to 128 is 129 wide in pictures of a console
+ * (nxdk_pgraph_tests, "Window clip"). In the title's pixels, as the surface clip
+ * is. Clears do not go by it. All registers 0 is a title that never set one. */
+static struct { int on, outside, box[8][4]; } s_wclip;    /* x0 y0 x1 y1, far sides excluded */
+
+/* Before a batch: the registers cannot change inside one. */
+static void window_clip_begin(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_WINDOW_CLIP");
+        on = e && *e && *e != '0';
+    }
+    memset(&s_wclip, 0, sizeof s_wclip);
+    if (on) {
+        int sx = s_gpu.aa_sx > 1.5f ? 2 : 1, sy = s_gpu.aa_sy > 1.5f ? 2 : 1, i;
+        uint32_t any = 0;
+        for (i = 0; i < 8; i++) {
+            uint32_t h = s_reg[(0x02C0 + 4 * i) / 4], v = s_reg[(0x02E0 + 4 * i) / 4];
+            any |= h | v;
+            s_wclip.box[i][0] = (int)(h & 0xFFF) * sx;
+            s_wclip.box[i][1] = (int)(v & 0xFFF) * sy;
+            s_wclip.box[i][2] = ((int)(h >> 16 & 0xFFF) + 1) * sx;
+            s_wclip.box[i][3] = ((int)(v >> 16 & 0xFFF) + 1) * sy;
+        }
+        s_wclip.outside = s_reg[0x02B4 / 4] & 1;
+        s_wclip.on = any != 0;
+    }
+}
+
+static int window_clipped(int x, int y)
+{
+    int i;
+
+    for (i = 0; i < 8; i++) {
+        const int *b = s_wclip.box[i];
+        if (x >= b[0] && y >= b[1] && x < b[2] && y < b[3])
+            return s_wclip.outside;
+    }
+    return !s_wclip.outside;
+}
+
 /* Render state in the NV2A's own values, gathered from what the executor
  * tracks and from the register mirror for what it does not (culling, the
  * depth range). */
+static int batch_has_lines(void);
+static uint32_t logic_op(void);
+static int depth_replacing_stage(void);
+
 static void current_render_state(Nv2aRenderState *r)
 {
     r->blend_enable      = s_gpu.blend_enable;
@@ -1445,6 +1513,7 @@ static void current_render_state(Nv2aRenderState *r)
     r->cull_face         = s_reg[0x039C / 4];        /* SET_CULL_FACE */
     r->front_face        = s_reg[0x03A0 / 4];        /* SET_FRONT_FACE */
     r->zeta_va           = s_gpu.zeta_offset ? dma_resolve(s_gpu.zeta_offset) : 0;
+    r->w_buffer          = w_buffer_on();
     r->depth_min         = reg_f(0x0394);            /* SET_CLIP_MIN */
     r->depth_max         = reg_f(0x0398);            /* SET_CLIP_MAX */
     r->stencil_enable    = s_reg[0x032C / 4];        /* SET_STENCIL_TEST_ENABLE */
@@ -1456,19 +1525,26 @@ static void current_render_state(Nv2aRenderState *r)
     r->stencil_zfail     = s_reg[0x0374 / 4];        /* SET_STENCIL_OP_ZFAIL */
     r->stencil_zpass     = s_reg[0x0378 / 4];        /* SET_STENCIL_OP_ZPASS */
     r->poly_offset_scale = r->poly_offset_bias = 0.0f;
-    if (s_reg[(s_gpu.prim == 1 ? 0x0330 : 0x0338) / 4] & 1) {  /* SET_POLY_OFFSET_*_ENABLE */
+    /* SET_POLY_OFFSET_*_ENABLE: points, lines, filled */
+    if (s_reg[(s_gpu.prim == 1 ? 0x0330 : batch_has_lines() ? 0x0334 : 0x0338) / 4] & 1) {
         r->poly_offset_scale = reg_f(0x0384);        /* SET_POLYGON_OFFSET_SCALE_FACTOR */
         r->poly_offset_bias  = reg_f(0x0388);        /* SET_POLYGON_OFFSET_BIAS */
     }
     r->zpass_id          = 0;                        /* a draw sets its own */
+    r->logic_op          = logic_op();
+    r->depth_replace_stage = (uint32_t)depth_replacing_stage();
+    window_clip_begin();
+    r->window_clip       = s_wclip.on ? 1u + (uint32_t)s_wclip.outside : 0u;
+    memcpy(r->window_clip_rects, s_wclip.box, sizeof r->window_clip_rects);
 }
 
 static int sample_texture(uint32_t u, uint32_t v, uint32_t *argb);
+static int volume_texel(const Texture *t, int32_t u, int32_t v, int32_t s, uint32_t *argb);
 
 int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out)
 {
     Texture saved = s_gpu.texs[0];
-    uint32_t x, y;
+    uint32_t x, y, z;
     int ok = 1;
 
     s_gpu.texs[0].offset = tex->offset;
@@ -1484,7 +1560,13 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out)
     s_gpu.texs[0].filter = 0;
     s_gpu.texs[0].cube   = 0;
     s_gpu.texs[0].valid  = 1;
-    for (y = 0; y < tex->height && ok; y++)
+    s_gpu.texs[0].depth  = tex->depth;
+    s_gpu.texs[0].addr_w = 3;
+    for (z = 0; z < tex->depth && ok; z++)       /* a volume: slice after slice */
+        for (y = 0; y < tex->height && ok; y++)
+            for (x = 0; x < tex->width && ok; x++)
+                ok = volume_texel(&s_gpu.texs[0], (int32_t)x, (int32_t)y, (int32_t)z, argb_out++);
+    for (y = 0; !tex->depth && y < tex->height && ok; y++)
         for (x = 0; x < tex->width; x++)
             if (!sample_texture(x, y, &argb_out[(size_t)y * tex->width + x])) {
                 ok = 0;
@@ -2124,6 +2206,37 @@ static int surface_begin_batch(const uint8_t *mem)
 
 static uint32_t pack_color(const float c[4]);
 
+/* The logic op in force, 0x1500 (CLEAR) .. 0x150F (SET), or 0 for none.
+ * RECOMP_LOGIC_OP=1 turns them on; off, the default, they are ignored. */
+static uint32_t logic_op(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_LOGIC_OP");
+        on = e && *e && *e != '0';
+    }
+    if (!on || !(s_reg[0x17BC / 4] & 1)                  /* SET_LOGIC_OP_ENABLE */
+        || (s_reg[0x17C0 / 4] & ~0xFu) != 0x1500)       /* SET_LOGIC_OP */
+        return 0;
+    return s_reg[0x17C0 / 4];
+}
+
+/* src and dst combined bit by bit. The GL enums count through the operations in
+ * an order of their own, so each is its truth table: bit 3 says what becomes of
+ * src 1 over dst 1, bit 2 of 1 over 0, bit 1 of 0 over 1, bit 0 of 0 over 0. */
+static uint32_t logic_result(uint32_t op, uint32_t src, uint32_t dst)
+{
+    static const uint8_t table[16] = {
+        0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE,     /* CLEAR AND AND_REVERSE COPY AND_INVERTED NOOP XOR OR */
+        0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF,     /* NOR EQUIV INVERT OR_REVERSE COPY_INVERTED OR_INVERTED NAND SET */
+    };
+    uint32_t t = table[op & 0xF];
+
+    return (t & 8 ? src & dst : 0) | (t & 4 ? src & ~dst : 0)
+         | (t & 2 ? ~src & dst : 0) | (t & 1 ? ~src & ~dst : 0);
+}
+
 /* One GL blend factor, per channel (r g b a). */
 static void blend_factor(uint32_t f, const float s[4], const float d[4],
                          float out[4])
@@ -2172,6 +2285,7 @@ static int put_pixel_at(uint32_t bpp, int x, int y, uint32_t argb)
                      || (uint32_t)y >> ((s_gpu.format >> 24) & 0xF)))
         return 0;
     xi = surface_index(x, y, &row);
+    uint32_t logic = logic_op(), src = argb;
 
     /* Blending, with the GL factor set and equations the NV2A takes.
      *
@@ -2209,6 +2323,12 @@ static int put_pixel_at(uint32_t bpp, int x, int y, uint32_t argb)
             }
         }
         argb = pack_color(out);
+    }
+    if (logic) {                            /* it takes the place of blending */
+        uint32_t t = bpp == 4 ? ((const uint32_t *)row)[xi] : ((const uint16_t *)row)[xi];
+        if (bpp != 4)
+            t = ((t & 0xF800u) << 8) | ((t & 0x07E0u) << 5) | ((t & 0x001Fu) << 3);
+        argb = logic_result(logic, src, t);
     }
 
     if (s_gpu.color_mask != 0x01010101u) {
@@ -2421,6 +2541,8 @@ static void raster_triangle(const float a[2], const float b[2],
             float w2 = (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0]);
             if (!((w0 >= 0 && w1 >= 0 && w2 >= 0)
                || (w0 <= 0 && w1 <= 0 && w2 <= 0)))
+                continue;
+            if (s_wclip.on && window_clipped(x, y))
                 continue;
             if (textured) {
                 /* Barycentric, straight from the edge functions already
@@ -3009,6 +3131,7 @@ static Nv2aVertex *backend_slot(void)
 static uint32_t tex_face_stride(const Texture *t);
 static uint32_t rc_stage_mode(int st);
 static int rc_is_dot_mode(uint32_t mode);
+static int volume_textures_on(void);
 
 /* The combiner registers for a back end, with what belongs to its stages. */
 static void backend_comb(void)
@@ -3022,13 +3145,29 @@ static void backend_comb(void)
         memcpy(s_comb.bump[i], s_gpu.texs[i].bump, sizeof s_comb.bump[i]);
 }
 
+/* RECOMP_TEXEL_KILL=1: alpha kill and colour keys, see texel_cut. */
+static int texel_kill_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_TEXEL_KILL");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
 /* What a stage reading a depth texture, a border or mip levels needs besides. */
 static void backend_depth_texture(const Texture *t, Nv2aTexture *o)
 {
+    uint32_t st = (uint32_t)(t - s_gpu.texs);
+
     o->shadow_func = s_reg[0x1E6C / 4] & 7;      /* SET_SHADOW_COMPARE_FUNC */
     o->border      = t->border;
     o->border_on   = t->border_color ? 1u : 0u;
-    o->control0    = s_reg[(0x1B0C + 0x40 * (uint32_t)(t - s_gpu.texs)) / 4];
+    o->control0    = s_reg[(0x1B0C + 0x40 * st) / 4];
+    o->texel_kill  = texel_kill_on() ? o->control0 & 7 : 0;
+    o->color_key   = s_reg[(0x0AE0 + 4 * st) / 4];
 }
 
 /* Texture stage i as the title programmed it. Off unless its shader stage
@@ -3059,6 +3198,12 @@ static int backend_stage_texture(int i, Nv2aTexture *o)
     o->palette_len = t->palette_len;
     o->cube = t->cube ? 1u : 0u;
     o->face_stride = t->cube ? tex_face_stride(t) : 0u;
+    o->depth = o->addr_w = 0;
+    if ((mode == 2 || mode == 0x0D) && t->depth && volume_textures_on()
+        && (s_backend->flags & NV2A_BACKEND_VOLUME_TEXTURES)) {
+        o->depth = t->depth;
+        o->addr_w = t->addr_w;
+    }
     backend_depth_texture(t, o);
     return 1;
 }
@@ -3139,6 +3284,8 @@ static void backend_from_xf(const Nv2aVshOutput *v, Nv2aVertex *o)
 
 /* `textured`: the batch carried texture coordinates, so the bound texture is
  * part of it. */
+static void raster_xf_lines(const Nv2aVshOutput *xf, uint32_t n);
+
 static void backend_flush(int textured)
 {
     Nv2aSurface surf;
@@ -3151,6 +3298,8 @@ static void backend_flush(int textured)
     current_surface(&surf);
     current_render_state(&rs);
     rs.zpass_id = zpass_draw_id();
+    if (batch_has_lines())
+        rs.cull_enable = 0;                /* a line has no back; polygons are culled */
     batch.vertices = s_bverts;
     batch.count = s_bcount;
     batch.texture = NULL;
@@ -3181,6 +3330,7 @@ static void backend_flush(int textured)
         tex.palette_len = s_gpu.texs[0].palette_len;
         tex.cube = 0;
         tex.face_stride = 0;
+        tex.depth = tex.addr_w = 0;
         backend_depth_texture(&s_gpu.texs[0], &tex);
         batch.texture = &tex;
     }
@@ -3364,6 +3514,46 @@ static uint32_t pack_color(const float c[4])
     return (b[3] << 24) | (b[0] << 16) | (b[1] << 8) | b[2];
 }
 
+/* RECOMP_DEPTH_CLEAR_RECT=1: a depth clear fills SET_CLEAR_RECT alone. Off, the
+ * default, every depth clear fills the whole buffer.
+ *
+ * The rectangle counts the title's pixels, its far side included, and like a
+ * colour clear of a swizzled surface it is not cut to the surface clip. Two
+ * players on one screen each clear their own half: clearing the other half too
+ * lets what is drawn there next show through what was in front of it.
+ *
+ * Returns 1 when it has cleared; 0 leaves it to zbuf_clear(), as for a buffer
+ * nothing was drawn to yet. */
+static int zbuf_clear_rect(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_DEPTH_CLEAR_RECT");
+        on = e && *e && *e != '0';
+    }
+    if (!on || (s_gpu.clear_rect_set & 3) != 3)
+        return 0;
+    {
+        uint32_t sx = s_gpu.aa_sx > 1.5f ? 2 : 1, sy = s_gpu.aa_sy > 1.5f ? 2 : 1;
+        uint32_t x0 = (s_gpu.clear_rect_h & 0xFFFF) * sx, x, y;
+        uint32_t x1 = ((s_gpu.clear_rect_h >> 16) + 1) * sx;
+        uint32_t y1 = ((s_gpu.clear_rect_v >> 16) + 1) * sy;
+        float v = zclear_value();
+        int i;
+
+        for (i = 0; i < 4; i++)
+            if (s_zbufs[i].z && s_zbufs[i].offset == s_gpu.zeta_offset)
+                break;
+        if (i == 4)
+            return 0;
+        for (y = (s_gpu.clear_rect_v & 0xFFFF) * sy; y < y1 && y < NV_ZBUF_H; y++)
+            for (x = x0; x < x1 && x < NV_ZBUF_W; x++)
+                s_zbufs[i].z[(size_t)y * NV_ZBUF_W + x] = v;
+    }
+    return 1;
+}
+
 static uint32_t modulate(uint32_t t, const float c[4])
 {
     float f[4];
@@ -3544,6 +3734,103 @@ static uint32_t depth_texel_bits(uint32_t fmt)
     }
 }
 
+/* ---- volume textures (RECOMP_VOLUME_TEXTURES=1) ---------------------------
+ *
+ * A texture with three dimensions, which only the 3D_PROJECTIVE stage mode
+ * reads. Swizzled, the bits of x, y and z take turns. Compressed, it is VTC
+ * (GL_NV_texture_compression_vtc): up to four slices form a group, and the
+ * blocks of a group that lie behind one another are stored together. Linear,
+ * the slices follow one another.
+ * ponytail: level 0 only, like every texture here; RECOMP_TEX_ANISO does not
+ * apply. */
+
+/* Is the switch on? Off, the default, the mode reads the first slice as a
+ * two-dimensional texture, as it always did. */
+static int volume_textures_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_VOLUME_TEXTURES");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
+static int volume_texel(const Texture *t, int32_t u, int32_t v, int32_t s,
+                        uint32_t *argb)
+{
+    uint32_t x, y, z, block = d3d8_format_dxt_block_bytes(t->color);
+    Texture one = *t;                   /* a 2D texture that holds the texel */
+
+    if (t->border_color
+        && ((t->addr_u == 4 && (uint32_t)u >= t->width)
+         || (t->addr_v == 4 && (uint32_t)v >= t->height)
+         || (t->addr_w == 4 && (uint32_t)s >= t->depth))) {
+        *argb = t->border;
+        return 1;
+    }
+    x = wrap_coord((uint32_t)u, t->width, t->addr_u);
+    y = wrap_coord((uint32_t)v, t->height, t->addr_v);
+    z = wrap_coord((uint32_t)s, t->depth, t->addr_w);
+    if (block) {
+        uint32_t bw = (t->width + 3) / 4, bh = (t->height + 3) / 4;
+        uint32_t first = z & ~3u, group = t->depth - first;
+        if (group > 4)
+            group = 4;
+        one.offset += ((first * bh + y / 4 * group) * bw + x / 4 * group
+                       + (z - first)) * block;
+        one.width = one.height = 4;
+        x &= 3; y &= 3;
+    } else if (tex_size_from_format(t->color)) {
+        one.offset += xbox_swizzle_offset_3d(x, y, z, t->width, t->height, t->depth)
+                    * tex_texel_bytes(t->color);
+        one.width = one.height = 1;
+        x = y = 0;
+    } else {
+        one.offset += z * t->height * t->pitch;
+    }
+    return sample_tex(&one, 0, x, y, argb);
+}
+
+/* A volume at normalised (linear formats: texel) coordinates; the slice is
+ * always normalised. Filtered when the title asks for it, as rc_texel does,
+ * between two slices as well. An unusable one reads white. */
+static void rc_volume(const Texture *t, float u, float v, float p, float out[4])
+{
+    uint32_t texel, mag = (t->filter >> 24) & 0xF, min = (t->filter >> 16) & 0xFF;
+    float f[3], w[3], c[4];
+    int32_t i[3];
+    int k, j, bilinear, aniso, corners;
+
+    tex_filter_config(&bilinear, &aniso);
+    if (tex_size_from_format(t->color)) {
+        u *= (float)t->width;
+        v *= (float)t->height;
+    }
+    f[0] = u; f[1] = v; f[2] = p * (float)t->depth;
+    corners = bilinear || mag == 2 || min == 2 || min == 4 || min == 6 ? 8 : 1;
+    for (k = 0; k < 3; k++) {
+        float at = floorf(corners == 8 ? f[k] - 0.5f : f[k]);
+        w[k] = f[k] - 0.5f - at;
+        i[k] = (int32_t)at;
+    }
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    for (k = 0; k < corners; k++) {
+        float by = corners == 1 ? 1.0f
+                 : (k & 1 ? w[0] : 1.0f - w[0]) * (k & 2 ? w[1] : 1.0f - w[1])
+                 * (k & 4 ? w[2] : 1.0f - w[2]);
+        if (by == 0.0f)
+            continue;
+        if (volume_texel(t, i[0] + (k & 1), i[1] + (k >> 1 & 1), i[2] + (k >> 2), &texel))
+            nv2a_rc_unpack(texel, c);
+        else
+            c[0] = c[1] = c[2] = c[3] = 1.0f;
+        for (j = 0; j < 4; j++)
+            out[j] += c[j] * by;
+    }
+}
+
 /* The depth at texel (u, v) of a depth texture. A title samples the depth
  * buffer it drew (shadow maps): the rasteriser keeps that one on the host,
  * not in guest memory, so it is read from there when the texture's address is
@@ -3660,6 +3947,10 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
             rc_shadow(t, c[0] / q, c[1] / q, c[2] / q, depth_texel_bits(t->color), out);
             return 1;
         }
+        if (mode == 2 && t->depth && volume_textures_on()) {
+            rc_volume(t, c[0] / q, c[1] / q, c[2] / q, out);
+            return 1;
+        }
         if (cx && cy) {                           /* neighbours: the gradient */
             float qx = cx[3] != 0.0f ? cx[3] : 1.0f, qy = cy[3] != 0.0f ? cy[3] : 1.0f;
             float u = c[0] / q, v = c[1] / q;
@@ -3718,10 +4009,71 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
         return 1;
     }
     default:
-        /* ponytail: the BRDF and depth-replace (DOT_ZW) modes read
-         * zero -- add them when a title's look depends on one. The other
-         * dot-product modes are rc_dot_stage's. */
+        /* ponytail: the BRDF mode reads zero -- add it when a title's look
+         * depends on it -- and DOT_ZW without its switch. The other dot-product
+         * modes are rc_dot_stage's. */
         out[0] = out[1] = out[2] = out[3] = 0.0f;
+        return 1;
+    }
+}
+
+/* Stage st's alpha kill (4) and colour key mode (1 to 3), 0 when it is off or
+ * the stage reads no texel: none, or a mode that reads zero here. */
+static uint32_t stage_cuts(int st)
+{
+    uint32_t mode = rc_stage_mode(st);
+
+    if (!texel_kill_on() || !s_gpu.texs[st].valid || !mode || mode == 4 || mode == 5
+        || mode == 8 || mode == 0x0A || mode == 0x11 || ((mode == 6 || mode == 7) && !bump_env_on()))
+        return 0;
+    return s_reg[(0x1B0C + 0x40 * st) / 4] & 7;
+}
+
+/* What a stage's texel can do to its pixel besides colour it: SET_TEXTURE_CONTROL0
+ * bit 2, alpha kill, drops the pixel where the texture's alpha is 0; bits 0-1
+ * say what a texel in the stage's SET_COLOR_KEY_COLOR becomes: 1 loses its
+ * alpha, 2 its alpha and colour, 3 drops the pixel. A dropped pixel leaves no
+ * depth either, whether or not the combiners use the stage. Returns 0 for it.
+ * RECOMP_TEXEL_KILL=1 turns both on; off, the default, they are ignored.
+ *
+ * c: the stage's coordinates; out: what the stage read.
+ * ponytail: with a filter the nearest texel is the one held against the key.
+ * Keys are compared as A8R8G8B8, which is certain for 32-bit textures only. */
+static int texel_cut(int st, const float c[4], float out[4])
+{
+    {
+        const Texture *t = &s_gpu.texs[st];
+        uint32_t mode = (s_gpu.rc.stage_program >> (st * 5)) & 0x1F;
+        uint32_t ctl = stage_cuts(st), texel, care = 0xFFFFFFFFu;
+        float q = c[3] != 0.0f ? c[3] : 1.0f, u = c[0] / q, v = c[1] / q;
+
+        if (!ctl)
+            return 1;
+        if (mode == 2 && t->depth && volume_textures_on())
+            return !(ctl & 4) || out[3] != 0.0f;  /* ponytail: no colour key in a volume */
+        if ((ctl & 4) && out[3] == 0.0f)
+            return 0;
+        if (!(ctl & 3) || mode > 2)
+            return 1;
+        if (tex_size_from_format(t->color)) {
+            u *= (float)t->width;
+            v *= (float)t->height;
+        }
+        if (!sample_tex(t, 0, (uint32_t)(int32_t)floorf(u),
+                        (uint32_t)(int32_t)floorf(v), &texel))
+            return 1;
+        switch (t->color) {                       /* no alpha: X1R5G5B5, R5G6B5, X8R8G8B8 */
+        case 0x03: case 0x05: case 0x07: case 0x11: case 0x1C: case 0x1E:
+            care = 0x00FFFFFFu;
+            break;
+        }
+        if ((texel ^ s_reg[(0x0AE0 + 4 * st) / 4]) & care)
+            return 1;
+        if ((ctl & 3) == 3)
+            return 0;
+        if ((ctl & 3) == 2)
+            out[0] = out[1] = out[2] = 0.0f;
+        out[3] = 0.0f;
         return 1;
     }
 }
@@ -3784,9 +4136,15 @@ typedef struct {
     float dl[3][2];                  /* d(l0,l1,l2)/dx and /dy, for texel gradients */
     float zlo, zhi;                  /* the corners' depth range */
     float zmax;                      /* largest depth the zeta format holds */
+    int wbuf, wclip;                 /* depth is w; see depth_of_w */
+    int zstage;                      /* the stage that replaces depth, or 0 */
+    int cuts;                        /* a texel may drop the pixel: see texel_cut */
+    float wmin, wmax;                /* SET_CLIP_MIN/MAX */
     float *zb;
     int minx, maxx, miny, maxy, use_rc, textured;
     float zoff;                      /* polygon offset; stays in [0, zmax] */
+    Nv2aLine line;                   /* is_line: the line this stands for */
+    int is_line;
 } XfTri;
 
 /* What a run of rows counted. pixels: passed the depth and alpha tests with
@@ -3815,6 +4173,28 @@ static float xf_step_l(const XfTri *T, float l0, float l1, float l2, int axis,
     return *m0 * T->iw[0] + *m1 * T->iw[1] + *m2 * T->iw[2];
 }
 
+/* A w-buffer's depth at a pixel (see nv2a_wbuffer.h), polygon offset included;
+ * 0 when SET_CLIP_MIN/MAX cut the pixel away. Kept within the corners' own w,
+ * so that a surface at one w has one depth. */
+static int depth_of_w(const XfTri *T, float l0, float l1, float l2, float *z)
+{
+    double w = 1.0 / ((double)l0 * T->iw[0] + (double)l1 * T->iw[1]
+                    + (double)l2 * T->iw[2]);
+
+    w = w > T->zhi ? T->zhi : (w < T->zlo ? T->zlo : w);
+    if (T->wclip) {
+        int out = w < T->wmin || w > T->wmax;
+        if (out && T->wclip == 1)
+            return 0;
+        if (out)
+            w = w < T->wmin ? T->wmin : T->wmax;
+    }
+    w = floor(w + T->zoff);
+    /* Past the last step fails LESS against a cleared buffer, as a z does. */
+    *z = w < 0.0 ? 0.0f : (float)(T->zoff != 0.0f && w > T->zmax ? T->zmax : w);
+    return 1;
+}
+
 /* Texture coordinate of stage `st` one pixel over, as the pixel loop makes it. */
 static void xf_tc_step(const XfTri *T, int st, float l0, float l1, float l2,
                        int axis, float out[4])
@@ -3838,15 +4218,41 @@ static void xf_tc_step(const XfTri *T, int st, float l0, float l1, float l2,
  * coordinates. The rules are those of OpenGL's NV_texture_shader. A stage whose
  * row is not complete reads zero.
  *
- * ponytail: DOT_STR_3D reads as a 2D texture, as PROJECT3D does, and the
- * mappings of 16-bit normals (HILO) read zero: neither texture is sampled
- * here. */
-enum { DOT_ST = 0x09, DOT_RFLCT_DIFF = 0x0B, DOT_RFLCT_SPEC = 0x0C, DOT_STR_3D = 0x0D,
+ * ponytail: DOT_STR_3D reads a volume under RECOMP_VOLUME_TEXTURES=1 only, as
+ * PROJECT3D does, and the mappings of 16-bit normals (HILO) read zero: that
+ * texture is not sampled here. */
+enum { DOT_ST = 0x09, DOT_ZW = 0x0A, DOT_RFLCT_DIFF = 0x0B, DOT_RFLCT_SPEC = 0x0C, DOT_STR_3D = 0x0D,
        DOT_STR_CUBE = 0x0E, DPNDNT_AR = 0x0F, DPNDNT_GB = 0x10, DOT_PRODUCT = 0x11,
        DOT_RFLCT_SPEC_CONST = 0x12 };
 
 /* Each stage's dot product and q; `rows` has a bit for a stage that has them. */
 typedef struct { float dot[4], q[4]; uint32_t rows; } RcDots;
+
+/* RECOMP_DEPTH_REPLACE=1: a DOT_ZW stage gives the pixel its depth, the dot
+ * product of the stage before it over its own, in steps of the depth buffer and
+ * rounded down. So it is in the numbers a console prints in nxdk_pgraph_tests'
+ * "DotZW gradient". Off, the mode reads zero and the depth stays z. */
+static int depth_replace_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_DEPTH_REPLACE");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
+/* The stage that replaces depth, or 0. */
+static int depth_replacing_stage(void)
+{
+    int st;
+
+    for (st = 2; st < 4; st++)
+        if (rc_stage_mode(st) == DOT_ZW && rc_stage_mode(st - 1) == 0x11 && depth_replace_on())
+            return st;
+    return 0;
+}
 
 static uint32_t rc_stage_mode(int st)
 {
@@ -3855,7 +4261,8 @@ static uint32_t rc_stage_mode(int st)
 
 static int rc_is_dot_mode(uint32_t mode)
 {
-    return mode == DOT_ST || (mode >= DOT_RFLCT_DIFF && mode <= DOT_RFLCT_SPEC_CONST);
+    return mode == DOT_ST || (mode >= DOT_RFLCT_DIFF && mode <= DOT_RFLCT_SPEC_CONST)
+        || (mode == DOT_ZW && depth_replace_on());
 }
 
 /* The stage whose colour stage `st` works on: stage 0 for stage 1, and as
@@ -3947,7 +4354,7 @@ static void rc_dot_stage(const XfTri *T, int st, const float l[3], float pw,
             rc_texel(tex, 0, t[in][ar ? 3 : 1], t[in][ar ? 0 : 2], NULL, out);
         return;
     }
-    if (!rc_stage_dot(T, st, st, l, pw, (const float (*)[4])t, d) || mode == DOT_PRODUCT
+    if (!rc_stage_dot(T, st, st, l, pw, (const float (*)[4])t, d) || mode == DOT_PRODUCT || mode == DOT_ZW
         || !(d->rows & 1u << (st - 1)))
         return;
     before = rc_stage_mode(st - 1);
@@ -3968,7 +4375,9 @@ static void rc_dot_stage(const XfTri *T, int st, const float l[3], float pw,
     if (mode == DOT_STR_3D || mode == DOT_STR_CUBE) {
         if (before != DOT_PRODUCT)
             return;
-        if (mode == DOT_STR_3D)
+        if (mode == DOT_STR_3D && tex->depth && volume_textures_on())
+            rc_volume(tex, d->dot[1], d->dot[2], d->dot[3], out);
+        else if (mode == DOT_STR_3D)
             rc_texel(tex, 0, d->dot[1], d->dot[2], NULL, out);
         else
             rc_cube(tex, d->dot[1], d->dot[2], d->dot[3], out);
@@ -4017,8 +4426,11 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
             float w2 = (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0]);
             float l0, l1, l2, z, col[4], pw;
             uint32_t argb;
-            if (!((w0 >= 0 && w1 >= 0 && w2 >= 0)
+            if (T->is_line ? !nv2a_line_covers(&T->line, px, py)
+             : !((w0 >= 0 && w1 >= 0 && w2 >= 0)
                || (w0 <= 0 && w1 <= 0 && w2 <= 0)))
+                continue;
+            if (s_wclip.on && window_clipped(x, y))
                 continue;
             /* w1 is opposite a, w2 opposite b, w0 opposite c. */
             l0 = w1 * T->inv_area; l1 = w2 * T->inv_area; l2 = w0 * T->inv_area;
@@ -4032,17 +4444,19 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
              * still fail the test against a cleared buffer. */
             if (z > T->zhi) z = T->zhi;
             else if (z < T->zlo) z = T->zlo;
-            if (T->zoff != 0.0f) {        /* polygon offset, see raster_xf_triangle */
+            if (T->wbuf && !T->zstage && !depth_of_w(T, l0, l1, l2, &z))
+                continue;
+            if (T->zoff != 0.0f && !T->wbuf) { /* polygon offset, see raster_xf_triangle */
                 z += T->zoff;
                 z = z < 0.0f ? 0.0f : (z > T->zmax ? T->zmax : z);
             }
             {
                 float *zp = T->zb ? &T->zb[(size_t)y * NV_ZBUF_W + x] : NULL;
-                int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test;
+                int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test || T->zstage || T->cuts;
                 /* Depth test, then shade, then alpha test, and only then the
                  * depth write: an alpha-tested texel that is cut away must
                  * not leave its depth behind (foliage, fences). */
-                if (zp && s_gpu.depth_test && !depth_pass(z, *zp)) {
+                if (zp && s_gpu.depth_test && !T->zstage && !depth_pass(z, *zp)) {
                     cnt->depth_fail++;
                     continue;
                 }
@@ -4074,6 +4488,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                             if (rc_is_dot_mode(rc_stage_mode(st))) {
                                 const float l[3] = { l0, l1, l2 };
                                 rc_dot_stage(T, st, l, pw, t, &dots);
+                                keep = !(stage_cuts(st) & 4) || t[st][3] != 0.0f;
                                 continue;
                             }
                             for (j = 0; j < 4; j++)
@@ -4089,9 +4504,23 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                             } else {
                                 keep = rc_stage_fetch(st, tc, NULL, NULL, rc_input_stage(st) >= 0 ? t[rc_input_stage(st)] : NULL, t[st]);
                             }
+                            keep = keep && texel_cut(st, tc, t[st]);
                         }
                         if (!keep)
                             continue;
+                        if (T->zstage) {
+                            uint32_t both = 3u << (T->zstage - 1);
+                            float znew = floorf(dots.dot[T->zstage - 1] / dots.dot[T->zstage]);
+                            /* outside SET_CLIP_MIN/MAX, or nothing: no pixel */
+                            if ((dots.rows & both) != both || !(znew >= 0.0f)
+                                || (T->wclip ? znew < T->wmin || znew > T->wmax : znew > T->zmax))
+                                continue;
+                            z = znew;
+                            if (zp && s_gpu.depth_test && !depth_pass(z, *zp)) {
+                                cnt->depth_fail++;
+                                continue;
+                            }
+                        }
                         nv2a_rc_eval(&s_gpu.rc, col, d1, fog,
                                      (const float (*)[4])t, out);
                         if (s_gpu.alpha_test && !alpha_test_pass(out[3]))
@@ -4461,6 +4890,12 @@ static void xf_queue_push(const XfTri *T)
     s_xfq_px += (long)(T->maxx - T->minx) * (T->maxy - T->miny);
 }
 
+/* While a line is drawn: it, and the box around it in surface pixels. */
+static const Nv2aLine *s_xf_line;
+static float s_xf_line_box[4];           /* left, top, right, bottom */
+
+static void xf_push_line(XfTri *T);
+
 static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
                                const Nv2aVshOutput *vc)
 {
@@ -4479,6 +4914,7 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     T.bpp = surface_bpp();
     T.textured = s_gpu.texs[0].valid && !s_xf_no_tex;
     T.use_rc = s_gpu.rc_seen && !no_rc;
+    T.cuts = T.use_rc && (stage_cuts(0) | stage_cuts(1) | stage_cuts(2) | stage_cuts(3));
     T.zmax = ((s_gpu.format >> 4) & 0xF) == 1 ? 65535.0f : 16777215.0f;
     T.va = va; T.vb = vb; T.vc = vc;
 
@@ -4559,6 +4995,14 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     T.maxx = (int)ceilf (fmaxf(a[0], fmaxf(b[0], c[0])));
     T.miny = (int)floorf(fminf(a[1], fminf(b[1], c[1])));
     T.maxy = (int)ceilf (fmaxf(a[1], fmaxf(b[1], c[1])));
+    if (s_xf_line) {
+        T.line = *s_xf_line;
+        T.is_line = 1;
+        T.minx = (int)floorf(s_xf_line_box[0]);
+        T.miny = (int)floorf(s_xf_line_box[1]);
+        T.maxx = (int)ceilf(s_xf_line_box[2]);
+        T.maxy = (int)ceilf(s_xf_line_box[3]);
+    }
     if (T.minx < (int)s_gpu.clip_x) T.minx = (int)s_gpu.clip_x;
     if (T.miny < (int)s_gpu.clip_y) T.miny = (int)s_gpu.clip_y;
     if (T.maxx > (int)(s_gpu.clip_x + s_gpu.clip_w)) T.maxx = (int)(s_gpu.clip_x + s_gpu.clip_w);
@@ -4576,6 +5020,16 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     }
     s_gpu.xf_drawn++;
     T.inv_area = 1.0f / area;
+    T.zstage = T.use_rc ? depth_replacing_stage() : 0;
+    T.wbuf = w_buffer_on();
+    if (T.wbuf) {
+        T.zlo = fminf(a[3], fminf(b[3], c[3]));
+        T.zhi = fmaxf(a[3], fmaxf(b[3], c[3]));
+    }
+    T.wmin = reg_f(0x0394);                  /* SET_CLIP_MIN, _MAX */
+    T.wmax = reg_f(0x0398);
+    if (T.wmax > T.wmin)                     /* SET_ZMIN_MAX_CONTROL: clamp or cut */
+        T.wclip = s_reg[0x1D78 / 4] & 0x10 ? 2 : 1;
     /* The edge functions are linear, so a barycentric moves by a constant per
      * pixel step. l0 = w1/area, l1 = w2/area, l2 = w0/area as in xf_rows. */
     T.dl[0][0] = -(c[1] - b[1]) * T.inv_area;  T.dl[0][1] = (c[0] - b[0]) * T.inv_area;
@@ -4591,10 +5045,17 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
         double dzdy = T.dl[0][1] * (double)a[2] + T.dl[1][1] * (double)b[2]
                     + T.dl[2][1] * (double)c[2];
         double m = fmax(fabs(dzdx), fabs(dzdy));
+        if (w_buffer_on()) {
+            const float px[3] = { a[0], b[0], c[0] }, py[3] = { a[1], b[1], c[1] };
+            m = nv2a_wbuffer_slope(px, py, T.iw, T.minx, T.miny, T.maxx, T.maxy);
+        }
         T.zoff = (float)(reg_f(0x0384) * m + reg_f(0x0388));  /* SCALE_FACTOR, BIAS */
     }
 
-    xf_queue_push(&T);
+    if (T.is_line)
+        xf_push_line(&T);
+    else
+        xf_queue_push(&T);
     (void)cnt;
     s_gpu.tris_drawn++;
     note_drawn();
@@ -4647,9 +5108,11 @@ static void xf_lerp(const Nv2aVshOutput *a, const Nv2aVshOutput *b, float s,
 }
 
 /* Signed distance of a vertex in (x*w, y*w, z*w, w) to clip plane `pl`:
- * 0 is w = NV_CLIP_W, 1 the near plane. */
+ * 0 is w = NV_CLIP_W, 1 the near plane, which a w-buffer does not have. */
 static float xf_clip_dist(const Nv2aVshOutput *v, int pl)
 {
+    if (pl == 1 && w_buffer_on())
+        return 1.0f;
     return pl == 0 ? v->pos[3] - NV_CLIP_W : v->pos[2] - s_xf_o[2] * v->pos[3];
 }
 
@@ -4974,6 +5437,78 @@ static void xf_set_viewport(void)
     s_xf_o[2] = of[2];
 }
 
+/* ---- Flat shading (RECOMP_FLAT_SHADING=1) --------------------------------
+ *
+ * SET_SHADE_MODE on "flat": a primitive has one vertex's colours, diffuse and
+ * specular, all over. SET_FLAT_SHADE_OP says which: 0 the last, 1 the first, and
+ * in a fan the first is the one after the hub. Quads and polygons do not care:
+ * theirs are the last and the first. So it is in pictures of a console
+ * (nxdk_pgraph_tests, "Shade model"). Off, everything is shaded smoothly.
+ * ponytail: lines and outlines stay smooth. */
+static int batch_is_flat(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_FLAT_SHADING");
+        on = e && *e && *e != '0';
+    }
+    return on && s_reg[0x037C / 4] == 0x1D00 && s_gpu.prim != NV_PRIM_POINTS;
+}
+
+static void raster_xf_flat(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
+                           const Nv2aVshOutput *c, const Nv2aVshOutput *from)
+{
+    Nv2aVshOutput v[3];
+    int i;
+
+    v[0] = *a; v[1] = *b; v[2] = *c;
+    for (i = 0; i < 3; i++) {
+        memcpy(v[i].d0, from->d0, sizeof v[i].d0);
+        memcpy(v[i].d1, from->d1, sizeof v[i].d1);
+    }
+    raster_xf_clipped(&v[0], &v[1], &v[2]);
+}
+
+static void raster_flat_batch(const Nv2aVshOutput *v, uint32_t n)
+{
+    int first = s_reg[0x09FC / 4] & 1;
+    uint32_t i;
+
+    switch (s_gpu.prim) {
+    case NV_PRIM_TRIANGLES:
+        for (i = 0; i + 2 < n; i += 3)
+            raster_xf_flat(&v[i], &v[i + 1], &v[i + 2], &v[first ? i : i + 2]);
+        break;
+    case NV_PRIM_TRIANGLE_STRIP:
+        for (i = 0; i + 2 < n; i++) {
+            int swap = (i & 1) && strip_alt_winding();
+            raster_xf_flat(&v[i + swap], &v[i + !swap], &v[i + 2], &v[first ? i : i + 2]);
+        }
+        break;
+    case NV_PRIM_TRIANGLE_FAN:
+    case NV_PRIM_POLYGON:
+        for (i = 1; i + 1 < n; i++)
+            raster_xf_flat(&v[0], &v[i], &v[i + 1],
+                           &v[s_gpu.prim == NV_PRIM_POLYGON ? 0 : first ? i : i + 1]);
+        break;
+    case NV_PRIM_QUADS:
+        for (i = 0; i + 3 < n; i += 4) {
+            raster_xf_flat(&v[i], &v[i + 1], &v[i + 2], &v[i + 3]);
+            raster_xf_flat(&v[i], &v[i + 2], &v[i + 3], &v[i + 3]);
+        }
+        break;
+    case NV_PRIM_QUAD_STRIP:
+        for (i = 0; i + 3 < n; i += 2) {
+            raster_xf_flat(&v[i], &v[i + 1], &v[i + 3], &v[i + 3]);
+            raster_xf_flat(&v[i], &v[i + 3], &v[i + 2], &v[i + 3]);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 static void raster_batch_program(void)
 {
     uint32_t i, n = s_gpu.idx_count;
@@ -4987,6 +5522,7 @@ static void raster_batch_program(void)
             return;                                    /* no program loaded */
     s_gpu_time.vertex += xbox_HostNowNs() - t0;
     xf_set_viewport();
+    window_clip_begin();
     {
         const VertexAttr *tc = texcoord_attr();
         s_xf_no_tex = !batch_uses_program() && !(tc->offset && tc->stride);
@@ -5083,6 +5619,16 @@ static void raster_batch_program(void)
     }
     if (s_gpu.texs[0].valid)
         note_texture_use();
+    if (batch_has_lines() || batch_is_flat()) {
+        if (batch_has_lines())
+            raster_xf_lines(s_xf, n);
+        else
+            raster_flat_batch(s_xf, n);
+        xf_queue_flush();
+        if (backend_draws())
+            backend_flush(!s_xf_no_tex);
+        return;
+    }
 
     switch (s_gpu.prim) {
     case NV_PRIM_POINTS:
@@ -5125,6 +5671,246 @@ static void raster_batch_program(void)
     xf_queue_flush();
     if (backend_draws())
         backend_flush(!s_xf_no_tex);
+}
+
+/* ---- Lines (RECOMP_LINES=1) --------------------------------------------
+ *
+ * Which pixels a line covers is in nv2a_line.h. Colours and texture coordinates
+ * run along it and are the same across it. Width 0 draws nothing. With
+ * SET_FRONT_POLYGON_MODE or _BACK_ on "line" a triangle, quad or polygon is its
+ * outline.
+ *
+ * ponytail: no smooth lines (SET_LINE_SMOOTH_ENABLE), no edge flags. An edge cut
+ * at the near plane ends there; the cut itself is not drawn. Polygons drawn
+ * as points stay filled. Batches outside the two transform paths (positions
+ * already in pixels, no matrix) have no lines. */
+static uint32_t s_line_width = 8;            /* SET_LINE_WIDTH */
+
+static int draws_lines(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_LINES");
+        on = e && e[0] && e[0] != '0';
+    }
+    return on;
+}
+
+/* Queue the line T stands for in pieces along its longer axis: the box around
+ * a long slanted line is nearly all empty. */
+static void xf_push_line(XfTri *T)
+{
+    const Nv2aLine *ln = &T->line;
+    int steep = fabs(ln->dy / ln->sy) > fabs(ln->dx / ln->sx);
+    /* in surface pixels: where the line starts, and its run */
+    double at0 = steep ? ln->y / ln->sy : ln->x / ln->sx, run0 = steep ? ln->dy / ln->sy : ln->dx / ln->sx;
+    double at1 = steep ? ln->x / ln->sx : ln->y / ln->sy, run1 = steep ? ln->dx / ln->sx : ln->dy / ln->sy;
+    double slope = run1 / run0;
+    /* `across` changes by this much per pixel of the shorter axis */
+    double reach = ln->half / (steep ? fabs(ln->dy) * ln->sx : fabs(ln->dx) * ln->sy) + 1.0;
+    int lo = steep ? T->miny : T->minx, hi = steep ? T->maxy : T->maxx, k;
+
+    /* Polygon offset has a switch of its own for lines. */
+    T->zoff = 0.0f;
+    if (s_reg[0x0334 / 4] & 1)               /* SET_POLY_OFFSET_LINE_ENABLE */
+        T->zoff = (float)(reg_f(0x0384)
+                          * fabs((T->wbuf ? T->b[3] - T->a[3] : T->b[2] - T->a[2]) / run0)
+                          + reg_f(0x0388));
+    for (k = lo; k < hi; k += 32) {
+        XfTri P = *T;
+        int end = k + 32 < hi ? k + 32 : hi;
+        double m0 = at1 + (k - at0) * slope, m1 = at1 + (end - at0) * slope;
+        double least = fmin(m0, m1) - reach, most = fmax(m0, m1) + reach;
+        int *min = steep ? &P.minx : &P.miny, *max = steep ? &P.maxx : &P.maxy;
+
+        if (least > *min) *min = least < *max ? (int)floor(least) : *max;
+        if (most  < *max) *max = most  > *min ? (int)ceil(most)   : *min;
+        if (steep) { P.miny = k; P.maxy = end; }
+        else       { P.minx = k; P.maxx = end; }
+        if (P.minx < P.maxx && P.miny < P.maxy)
+            xf_queue_push(&P);
+    }
+}
+
+static void raster_xf_line(const Nv2aVshOutput *a, const Nv2aVshOutput *b)
+{
+    static int planes = -1;
+    Nv2aVshOutput v[4];
+    Nv2aLine ln;
+    double len, nx, ny;
+    int i, j, pl;
+
+    if (planes < 0) {
+        const char *e = getenv("RECOMP_CLIP_NEAR_Z");   /* as for triangles */
+        planes = e && e[0] == '0' ? 1 : 2;
+    }
+    if (!s_line_width)
+        return;
+    v[0] = *a; v[1] = *b;
+    for (i = 0; i < 2; i++)
+        for (j = 0; j < 3; j++)
+            v[i].pos[j] *= v[i].pos[3];
+    for (pl = 0; pl < planes; pl++) {
+        float d0 = xf_clip_dist(&v[0], pl), d1 = xf_clip_dist(&v[1], pl);
+
+        if (!(d0 - d0 == 0.0f) || !(d1 - d1 == 0.0f))
+            return;                                     /* not finite */
+        if (d0 < 0.0f && d1 < 0.0f) {
+            s_gpu.tris_behind++;
+            return;
+        }
+        if (d0 < 0.0f || d1 < 0.0f) {
+            Nv2aVshOutput cut;
+            xf_lerp(&v[0], &v[1], d1 / (d1 - d0), d0 / (d0 - d1), &cut);
+            if (pl == 0)
+                cut.pos[3] = NV_CLIP_W;
+            else
+                cut.pos[2] = s_xf_o[2] * cut.pos[3];
+            v[d0 < 0.0f ? 0 : 1] = cut;
+        }
+    }
+    for (i = 0; i < 2; i++)
+        for (j = 0; j < 3; j++)
+            v[i].pos[j] /= v[i].pos[3];
+
+    if (!nv2a_line_set(&ln, v[0].pos, v[1].pos, s_line_width, aa_scale_x(), aa_scale_y())) {
+        s_gpu.xf_degenerate++;
+        return;
+    }
+    v[0].pos[0] = (float)(ln.x / ln.sx);
+    v[0].pos[1] = (float)(ln.y / ln.sy);
+    v[1].pos[0] = (float)((ln.x + ln.dx) / ln.sx);
+    v[1].pos[1] = (float)((ln.y + ln.dy) / ln.sy);
+
+    /* Half the width as a step sideways, in surface pixels. */
+    len = ln.half / ln.len2;
+    nx = -ln.dy * len / ln.sx;
+    ny = ln.dx * len / ln.sy;
+    if (backend_draws()) {
+        /* The rectangle as two triangles, whole: nothing is drawn twice on
+         * the line between them where the back end has a fill rule. */
+        v[2] = v[1]; v[3] = v[0];
+        v[0].pos[0] -= (float)nx; v[0].pos[1] -= (float)ny;
+        v[1].pos[0] -= (float)nx; v[1].pos[1] -= (float)ny;
+        v[2].pos[0] += (float)nx; v[2].pos[1] += (float)ny;
+        v[3].pos[0] += (float)nx; v[3].pos[1] += (float)ny;
+        raster_xf_triangle(&v[0], &v[1], &v[2]);
+        raster_xf_triangle(&v[0], &v[2], &v[3]);
+        return;
+    }
+    /* A triangle with the line as one side and a right angle at its start: what
+     * is interpolated over it changes along the line only. Which pixels are
+     * drawn comes from `ln`. */
+    v[2] = v[0];
+    v[2].pos[0] += (float)(-ln.dy / ln.sx);
+    v[2].pos[1] += (float)(ln.dx / ln.sy);
+    s_xf_line_box[0] = fminf(v[0].pos[0], v[1].pos[0]) - (float)fabs(nx);
+    s_xf_line_box[1] = fminf(v[0].pos[1], v[1].pos[1]) - (float)fabs(ny);
+    s_xf_line_box[2] = fmaxf(v[0].pos[0], v[1].pos[0]) + (float)fabs(nx);
+    s_xf_line_box[3] = fmaxf(v[0].pos[1], v[1].pos[1]) + (float)fabs(ny);
+    s_xf_line = &ln;
+    raster_xf_triangle(&v[0], &v[1], &v[2]);
+    s_xf_line = NULL;
+}
+
+#define NV_POLYGON_LINE 0x1B01u
+
+/* One polygon of a batch whose front or back faces are outlines. Nothing later
+ * can tell which way it faced, so it is culled here. `flip`: every second
+ * triangle of a strip winds the other way. */
+static void raster_xf_polygon(const Nv2aVshOutput *const *v, int n, int flip)
+{
+    float area = 0.0f;
+    int i, front;
+
+    for (i = 0; i < n; i++) {
+        const float *p = v[i]->pos, *q = v[(i + 1) % n]->pos;
+        area += (p[0] - v[0]->pos[0]) * (q[1] - v[0]->pos[1])
+              - (q[0] - v[0]->pos[0]) * (p[1] - v[0]->pos[1]);
+    }
+    if (flip)
+        area = -area;
+    /* y grows downwards, so an area above 0 is clockwise: GL_CW, 0x900 */
+    front = (area > 0.0f) == (s_reg[0x03A0 / 4] == 0x0900);       /* SET_FRONT_FACE */
+    if (s_reg[0x0308 / 4] & 1) {                                 /* SET_CULL_FACE_ENABLE */
+        uint32_t face = s_reg[0x039C / 4];                       /* SET_CULL_FACE */
+        if (face == 0x0408 || face == (front ? 0x0404u : 0x0405u))
+            return;
+    }
+    if (s_reg[(front ? 0x038C : 0x0390) / 4] == NV_POLYGON_LINE) {
+        for (i = 0; i < n; i++)
+            raster_xf_line(v[i], v[(i + 1) % n]);
+    } else {
+        for (i = 1; i + 1 < n; i++)
+            raster_xf_clipped(v[0], v[i], v[i + 1]);
+    }
+}
+
+/* Does this batch have lines in it? */
+static int batch_has_lines(void)
+{
+    if (!draws_lines())
+        return 0;
+    if (s_gpu.prim >= NV_PRIM_LINES && s_gpu.prim <= NV_PRIM_LINE_STRIP)
+        return 1;
+    return s_gpu.prim >= NV_PRIM_TRIANGLES && s_gpu.prim <= NV_PRIM_POLYGON
+        && (s_reg[0x038C / 4] == NV_POLYGON_LINE || s_reg[0x0390 / 4] == NV_POLYGON_LINE);
+}
+
+/* The batch's transformed vertices xf[0..n), when batch_has_lines(). */
+static void raster_xf_lines(const Nv2aVshOutput *xf, uint32_t n)
+{
+    const Nv2aVshOutput *v[4];
+    uint32_t i, k;
+
+    switch (s_gpu.prim) {
+    case NV_PRIM_LINES:
+        for (i = 0; i + 1 < n; i += 2)
+            raster_xf_line(&xf[i], &xf[i + 1]);
+        break;
+    case NV_PRIM_LINE_LOOP:
+    case NV_PRIM_LINE_STRIP:
+        for (i = 0; i + 1 < n; i++)
+            raster_xf_line(&xf[i], &xf[i + 1]);
+        if (s_gpu.prim == NV_PRIM_LINE_LOOP && n > 2)
+            raster_xf_line(&xf[n - 1], &xf[0]);
+        break;
+    case NV_PRIM_TRIANGLES:
+    case NV_PRIM_TRIANGLE_STRIP:
+    case NV_PRIM_TRIANGLE_FAN:
+        for (i = 0; i + 2 < n; i += s_gpu.prim == NV_PRIM_TRIANGLES ? 3 : 1) {
+            v[0] = &xf[s_gpu.prim == NV_PRIM_TRIANGLE_FAN ? 0 : i];
+            v[1] = &xf[i + 1];
+            v[2] = &xf[i + 2];
+            raster_xf_polygon(v, 3, s_gpu.prim == NV_PRIM_TRIANGLE_STRIP && (i & 1));
+        }
+        break;
+    case NV_PRIM_QUADS:
+    case NV_PRIM_QUAD_STRIP:
+        for (i = 0; i + 3 < n; i += s_gpu.prim == NV_PRIM_QUADS ? 4 : 2) {
+            int strip = s_gpu.prim == NV_PRIM_QUAD_STRIP;
+            v[0] = &xf[i];
+            v[1] = &xf[i + 1];
+            v[2] = &xf[i + (strip ? 3 : 2)];
+            v[3] = &xf[i + (strip ? 2 : 3)];
+            raster_xf_polygon(v, 4, 0);
+        }
+        break;
+    case NV_PRIM_POLYGON: {
+        const Nv2aVshOutput **all;
+
+        if (n < 3 || !(all = (const Nv2aVshOutput **)malloc(n * sizeof *all)))
+            break;
+        for (k = 0; k < n; k++)
+            all[k] = &xf[k];
+        raster_xf_polygon(all, (int)n, 0);
+        free((void *)all);
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 /* ── Vertex programs on the GPU ─────────────────────────────────────────
@@ -5347,6 +6133,8 @@ static int gpu_vp_wanted(void)
     return s_backend && s_backend->draw_vp
         && (s_backend->flags & NV2A_BACKEND_GPU_VERTEX_PROGRAMS)
         && s_gpu.prim != NV_PRIM_POINTS          /* sized and cut out by raster_xf_point */
+        && !batch_has_lines()                    /* made into rectangles by raster_xf_line */
+        && !batch_is_flat()                      /* a vertex has another colour in each primitive */
         && batch_uses_program();
 }
 
@@ -5354,6 +6142,13 @@ static void raster_batch(void)
 {
     uint32_t i;
     uint32_t before = s_gpu.tris_drawn;
+    /* One line is two vertices, which the rest of this takes for nothing. */
+    if (s_gpu.idx_count == 2 && batch_has_lines()
+        && (batch_uses_program() || batch_is_ffp())) {
+        xf_reuse_begin();
+        raster_batch_program();
+        return;
+    }
     int textured = 0;
 
     if (s_gpu.idx_count < (s_gpu.prim == NV_PRIM_POINTS ? 1u : 3u))
@@ -5369,6 +6164,8 @@ static void raster_batch(void)
         s_gpu.batches_untransformed++;
         return;
     }
+
+    window_clip_begin();
 
     /* Count why, once per batch: the texture stage cannot change inside one. */
     {
@@ -5923,6 +6720,7 @@ static void tex_stage_method(uint32_t method, uint32_t param)
             t->width  = 1u << ((param >> 20) & 0xF);
             t->height = 1u << ((param >> 24) & 0xF);
         }
+        t->depth = (param >> 4 & 0xF) == 3 ? 1u << (param >> 28) : 0;   /* three dimensions */
         break;
     case NV097_SET_TEXTURE_PALETTE:
         /* The low six bits carry the DMA context and the entry count. */
@@ -5934,6 +6732,7 @@ static void tex_stage_method(uint32_t method, uint32_t param)
          * (the border colour when FORMAT selects it, else clamped). */
         t->addr_u =  param        & 0xF;
         t->addr_v = (param >>  8) & 0xF;
+        t->addr_w = (param >> 16) & 0xF;
         break;
     case NV097_SET_TEXTURE_CONTROL1:
         t->pitch = param >> 16;          /* linear formats only */
@@ -6455,6 +7254,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case NV097_SET_COLOR_CLEAR_VALUE:
         s_gpu.clear_color = param;
         break;
+    case 0x0380:                                  /* SET_LINE_WIDTH */
+        if (param <= NV2A_LINE_WIDTH_MAX)
+            s_line_width = param;
+        break;
     case NV097_SET_BLEND_ENABLE:
         s_gpu.blend_enable = param;
         break;
@@ -6528,6 +7331,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                     param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                     s_gpu.clear_color, 10);
         clear_surface(param);
+        if ((param & 0x01) && zbuf_clear_rect())
+            param &= ~0x01u;
         if (param & 0x01)                         /* Z */
             zbuf_clear();
         s_gpu_time.clear += xbox_HostNowNs() - ns;

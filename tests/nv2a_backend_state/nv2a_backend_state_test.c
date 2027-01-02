@@ -4,6 +4,9 @@
  *   - polygon offset: the two numbers of SET_POLYGON_OFFSET_* when the switch for
  *     what is drawn is on, 0 when it is off;
  *   - SET_TEXTURE_CONTROL0 and the bump environment registers of each stage;
+ *   - what the RECOMP_ switches for logic ops, window clip, texel kill and depth
+ *     replacement turn on, run as "switches" with them on, and nothing of it
+ *     without;
  *   - visibility tests: which count a draw adds to, when the back end is asked
  *     for it, and what then lands in the title's report.
  *
@@ -66,7 +69,7 @@ static int s_fail;
 
 static Nv2aRenderState s_rs;
 static Nv2aCombiner    s_comb;
-static uint32_t s_control0, s_clear_id, s_draws;
+static uint32_t s_control0, s_kill, s_key, s_clear_id, s_draws;
 static uint32_t s_seen[64], s_asked[64], s_nasked;  /* by count id; ids asked for, in order */
 
 static void be_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t flags,
@@ -84,6 +87,8 @@ static void be_draw(const Nv2aSurface *s, const Nv2aBatch *b)
     if (b->comb)
         s_comb = *b->comb;
     s_control0 = b->stages[1] ? b->stages[1]->control0 : 0;
+    s_kill = b->stages[1] ? b->stages[1]->texel_kill : 0;
+    s_key = b->stages[1] ? b->stages[1]->color_key : 0;
     if (s_rs.zpass_id < 64)
         s_seen[s_rs.zpass_id] += 10;
 }
@@ -222,7 +227,28 @@ static void visibility(void)
     }
 }
 
-int main(void)
+static void switches(int on)
+{
+    m(0x17BC, 1); m(0x17C0, 0x1506);                        /* logic op XOR */
+    m(0x02B4, 1); m(0x02C0, 9u << 16 | 2u); m(0x02E0, 7u << 16 | 3u);   /* window clip, outside */
+    m(0x1B4C, 0x40000007u); m(0x0AE4, 0x00112233u);         /* stage 1: alpha kill, key mode 3 */
+    m(0x1E70, 1u << 5 | 0x11u << 10 | 0x0Au << 15);         /* stage 3 replaces depth */
+    draw(5);
+    CHECK(s_rs.logic_op == (on ? 0x1506u : 0), "logic op %X", s_rs.logic_op);
+    CHECK(s_rs.window_clip == (on ? 2u : 0), "window clip %u", s_rs.window_clip);
+    CHECK(!on || (s_rs.window_clip_rects[0][0] == 2 && s_rs.window_clip_rects[0][1] == 3
+                  && s_rs.window_clip_rects[0][2] == 10 && s_rs.window_clip_rects[0][3] == 8),
+          "window clip %d %d %d %d", s_rs.window_clip_rects[0][0], s_rs.window_clip_rects[0][1],
+          s_rs.window_clip_rects[0][2], s_rs.window_clip_rects[0][3]);
+    CHECK(s_kill == (on ? 7u : 0) && (!on || s_key == 0x00112233u), "texel kill %u, key %08X", s_kill, s_key);
+    CHECK(s_rs.depth_replace_stage == (on ? 3u : 0), "depth from stage %u", s_rs.depth_replace_stage);
+    m(0x17BC, 0); m(0x02B4, 0); m(0x02C0, 0); m(0x02E0, 0); m(0x1B4C, 0); m(0x1E70, 0);
+    draw(5);
+    CHECK(!s_rs.logic_op && !s_rs.window_clip && !s_rs.depth_replace_stage, "still on: %X %u %u",
+          s_rs.logic_op, s_rs.window_clip, s_rs.depth_replace_stage);
+}
+
+int main(int argc, char **argv)
 {
     static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
     static const float p[3][3] = { {0, 0, 5}, {16, 0, 5}, {16, 16, 5} };
@@ -239,6 +265,7 @@ int main(void)
     nv2a_backend_register(&s_be);
     offsets();
     stages();
+    switches(argc > 1 && !strcmp(argv[1], "switches"));
     visibility();
     CHECK(s_draws > 20, "only %u draws arrived", s_draws);
     if (!s_fail)

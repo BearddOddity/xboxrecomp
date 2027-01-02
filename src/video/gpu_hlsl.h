@@ -66,7 +66,10 @@ void gpu_vp_eval(const GpuVpIns *ins, uint32_t n, const float in[16][4],
  * NULL if out of memory. */
 char *gpu_hlsl_vp(const GpuVpIns *ins, uint32_t n, uint32_t attr_mask);
 
-/* The shared shaders (static text). */
+/* The shared shaders (static text). The pixel shaders ps_comb, ps_comb_w (the depth
+ * is w) and ps_comb_z (the depth is a DOT_ZW stage's) come in two versions: with
+ * GPU_OPT_IN defined they also read volume textures (t8-t11) and GpuCombCB.opt.xy
+ * and .cut, with a copy of the target in t12. Without it they ignore those. */
 const char *gpu_hlsl_pipeline(void);
 
 /* Bits of GpuCombCB.texon for the dot-product, dependent and bump stages: the stage is
@@ -83,13 +86,16 @@ const char *gpu_hlsl_pipeline(void);
 /* Constant-buffer layouts the shaders above declare. Sizes are multiples
  * of 16 bytes, as D3D11 requires. */
 typedef struct {
-    float    scr[4];        /* surface width, height (real pixels), 1/16777215, - */
-    float    zclip[4];      /* SET_CLIP_MIN, SET_CLIP_MAX (window z), near w, on */
+    float    scr[4];        /* surface width, height (real pixels), 1/16777215; polygon
+                               offset's scale, for a w-buffer */
+    float    zclip[4];      /* SET_CLIP_MIN, SET_CLIP_MAX, near w; 1 when they clip, 2
+                               added for a w-buffer */
     float    aa[4];         /* anti-aliasing scale x, y (vertex programs), specular on, fog on */
     float    fogp[4];       /* fog mode, p0, p1; polygon offset's bias, in depth steps */
     float    ts[4][2];      /* texture-coordinate scale s, t per stage (vertex programs) */
     uint32_t cull[4];       /* 0 none, 1 drop front, 2 drop back, 3 drop all; front is CCW */
     uint32_t atest[4];      /* alpha test on, function (GL), reference 0-255 */
+    float    area[4];       /* what is drawn: left, top, right, bottom (the clip) */
 } GpuDrawCB;
 
 /* GpuCombCB.zt[i][2]. The compare function (SET_SHADOW_COMPARE_FUNC) is in bits
@@ -101,13 +107,21 @@ typedef struct {
 #define GPU_DEPTH_16      0x100u    /* D16, not D24S8 */
 #define GPU_DEPTH_BORDER  0x200u    /* outside a BORDER axis: the border's depth */
 
+/* GpuCombCB.cut[i][0]: Nv2aTexture.texel_kill in bits 0-2, the address modes in
+ * bits 4-7 (u) and 8-11 (v). */
+#define GPU_CUT_NO_ALPHA  0x1000u   /* the key's alpha is not compared */
+#define GPU_CUT_ADDR(u, v) (((u) & 15u) << 4 | ((v) & 15u) << 8)
+/* GpuCombCB.opt[1] for a logic op as its truth table: bit 3 is what becomes of
+ * drawn 1 over 1, bit 2 of 1 over 0, bit 1 of 0 over 1, bit 0 of 0 over 0. */
+#define GPU_LOGIC(table)  (0x10u | (table))
+
 typedef struct {
     uint32_t cw[8][4];      /* colour ICW, colour OCW, alpha ICW, alpha OCW */
     float    k0[9][4];      /* factor 0 per stage; [8]: final combiner's */
     float    k1[9][4];
     uint32_t misc[4];       /* control, final0, final1, stage program */
     float    fogc[4];       /* fog colour, r g b */
-    uint32_t texon[4];      /* stage i: 1 has a texture, 2 alpha reads 1, 4 cube map,
+    uint32_t texon[4];      /* stage i: 1 has a texture, 2 alpha reads 1, 4 cube map, 8 volume,
                                GPU_STAGE_* and GPU_STAGE_CLIP */
     float    fill[4];       /* ps_fill's colour */
     float    uvx[4][4];     /* stage i: scale s, t and offset s, t into a render target */
@@ -116,6 +130,12 @@ typedef struct {
                                does not), the border's depth */
     float    bump[4][4];    /* stage i's bump environment matrix, m00 m01 m10 m11 */
     float    bumpl[4][4];   /* and its luminance scale and offset, -, - */
+    /* The executor's opt-in parts; all 0 when a title uses none. */
+    uint32_t opt[4];        /* window clip (1 inside, 2 outside), logic op (GPU_LOGIC), the
+                               stage that replaces depth, - */
+    float    zlim[4];       /* the replaced depth's least and largest, -, - */
+    uint32_t cut[4][4];     /* stage i: GPU_CUT_*, the colour key, texture width, height */
+    int32_t  wclip[8][4];   /* window clip: left, top, right, bottom */
 } GpuCombCB;
 
 #endif /* XBOXRECOMP_GPU_HLSL_H */
