@@ -758,6 +758,17 @@ static int w_buffer_on(void)
 static uint32_t s_sem_va;
 void nv2a_pb_set_semaphore_target(uint32_t guest_va) { s_sem_va = guest_va; }
 
+/* The same word as RECOMP_D3D_DEVICE finds it, and whether
+ * RECOMP_D3D_CAUGHT_UP_FILL is on; see nv2a_backend.h. */
+static uint32_t (*s_d3d_sem)(void);
+static int s_d3d_fill;
+void nv2a_pb_set_d3d_semaphore(uint32_t (*va)(void), int fill)
+{
+    s_d3d_sem = va;
+    s_d3d_fill = fill;
+}
+static uint32_t d3d_sem_va(void) { return s_d3d_sem ? s_d3d_sem() : 0; }
+
 /* Unhandled methods, ranked. The interesting output is not that something was
  * skipped but which things dominate, because that is the order to implement
  * them in. */
@@ -8007,6 +8018,14 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             return;
         }
     }
+    if (subch == 0 && method == 0x1D70) {
+        uint32_t va = d3d_sem_va();
+        if (va) {
+            uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+            *(volatile uint32_t *)(mem + va) = param;
+            return;
+        }
+    }
     if (!s_exec_inited) {
         s_exec_inited = 1;
         s_gpu.aa_sx = s_gpu.aa_sy = 1.0f;
@@ -8093,7 +8112,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
         if (!r)
             return;
-        if (!s_sem_va && !xbox_D3dCaughtUpFillEnabled()) {
+        if (!s_sem_va && !s_d3d_fill) {
             uint32_t va = xbox_Nv2aFenceWordVa();
 
             if (va) {
@@ -8101,8 +8120,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                                ((uint8_t *)xbox_GetMemoryOffset() + va);
                 param = (param & ~0x7Cu) | ((sem & 0x1Fu) << 2);
             }
-        } else if (xbox_D3dCaughtUpFillEnabled()) {
-            uint32_t sem_va = s_sem_va ? s_sem_va : xbox_D3dSemaphoreVa();
+        } else if (s_d3d_fill) {
+            uint32_t sem_va = s_sem_va ? s_sem_va : d3d_sem_va();
 
             if (!sem_va)
                 sem_va = xbox_Nv2aFenceWordVa();
@@ -8119,13 +8138,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * segment scan cannot leave 0x400B10 at zero and trap D3D's wait when the
      * semaphore's low five bits are non-zero. The opt-in switch keeps this off
      * the default path used by games that did not ask for it. */
-    if (xbox_D3dCaughtUpFillEnabled() && method == 0x0310 && subch == 5) {
+    if (s_d3d_fill && method == 0x0310 && subch == 5) {
         volatile uint32_t *r = xbox_Nv2aRegPtr(0x400B10);
         uint32_t sem_va;
 
         if (!r)
             return;
-        sem_va = s_sem_va ? s_sem_va : xbox_D3dSemaphoreVa();
+        sem_va = s_sem_va ? s_sem_va : d3d_sem_va();
         if (!sem_va)
             sem_va = xbox_Nv2aFenceWordVa();
         if (sem_va) {

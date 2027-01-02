@@ -1294,7 +1294,7 @@ uint32_t xbox_Nv2aFenceWordVa(void)
  *
  * With RECOMP_PB_EXEC the executor writes its semaphore releases (0x1D70)
  * into that word, so the wait sees real progress. With the opt-in
- * RECOMP_D3D_CAUGHT_UP_FILL=1 it also fills the word up to +0x2C when the
+ * RECOMP_D3D_CAUGHT_UP_FILL=1 it also sets the word to +0x2C when the
  * executor has consumed everything submitted (GET == PUT), but only when the
  * register pair and write sequence stay unchanged across the confirmation
  * reads. Without RECOMP_PB_EXEC, or with RECOMP_D3D_CAUGHT_UP=1, a fence mirror
@@ -1309,6 +1309,16 @@ static uint32_t g_d3d_device_va;    /* set only when the executor feeds it */
 static uint32_t g_d3d_put_off = 0x2C, g_d3d_get_off = 0x30;
 static int g_d3d_fill_enabled;      /* RECOMP_D3D_CAUGHT_UP_FILL=1 */
 
+extern void nv2a_pb_set_d3d_semaphore(uint32_t (*va)(void), int fill);
+
+/* Set to anything but empty or a leading '0', as RECOMP_HEADLESS is read: =0
+ * turns the switch off rather than on. */
+static int d3d_switch_on(const char *name)
+{
+    const char *e = getenv(name);
+    return e && *e && *e != '0';
+}
+
 static void d3d_device_init(void)
 {
     const char *e = getenv("RECOMP_D3D_DEVICE");
@@ -1319,6 +1329,7 @@ static void d3d_device_init(void)
     g_d3d_put_off = 0x2C;
     g_d3d_get_off = 0x30;
     g_d3d_fill_enabled = 0;
+    nv2a_pb_set_d3d_semaphore(NULL, 0);
     if (!va)
         return;
     if (end && *end == ':') {
@@ -1326,14 +1337,10 @@ static void d3d_device_init(void)
         if (*end == ':')
             g_d3d_get_off = (uint32_t)strtoul(end + 1, NULL, 0);
     }
-    if (getenv("RECOMP_PB_EXEC") && !getenv("RECOMP_D3D_CAUGHT_UP")) {
+    if (getenv("RECOMP_PB_EXEC") && !d3d_switch_on("RECOMP_D3D_CAUGHT_UP")) {
         g_d3d_device_va = va;
-        /* Set to anything but empty or a leading '0', as RECOMP_HEADLESS is
-         * read: =0 turns the fill off rather than on. */
-        {
-            const char *fill = getenv("RECOMP_D3D_CAUGHT_UP_FILL");
-            g_d3d_fill_enabled = fill && *fill && *fill != '0';
-        }
+        g_d3d_fill_enabled = d3d_switch_on("RECOMP_D3D_CAUGHT_UP_FILL");
+        nv2a_pb_set_d3d_semaphore(xbox_D3dSemaphoreVa, g_d3d_fill_enabled);
         fprintf(stderr, "  D3D device pointer at 0x%08X: the pushbuffer"
                         " executor writes its GPU semaphore%s\n", va,
                 g_d3d_fill_enabled
@@ -1360,9 +1367,11 @@ int xbox_D3dCaughtUpFill(volatile uint32_t *sem, uint32_t put, uint32_t get,
     if (!sem || get != put || get_after != put_after || put_after != put
             || get_after != get || write_seq_after != write_seq)
         return 0;
-    /* Only forward: a word at or past the write sequence (serial order, so
-     * a wrap still counts as ahead) is left alone. */
-    if ((int32_t)(write_seq - *sem) <= 0)
+    /* Either direction: with nothing unread, the word's true value is the
+     * write sequence. A word behind it is a missing release; a word left
+     * ahead of it (a device reset) makes D3D's signed space check spin
+     * just the same. */
+    if (*sem == write_seq)
         return 0;
     *sem = write_seq;
     return 1;

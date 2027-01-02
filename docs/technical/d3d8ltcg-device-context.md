@@ -156,14 +156,16 @@ is built late, or moved by a reset, is picked up when it appears:
 - With `RECOMP_PB_EXEC`, the executor writes its `0x1D70` releases into the
   word (the honest version below), and the log shows `[D3D] GPU semaphore at
   0x...`. No fence-wait replacement is needed: the title's own wait runs, kick
-  off included. Reactivating `RECOMP_D3D_CAUGHT_UP=1` still selects the fence
-  mirror instead.
+  off included. Setting `RECOMP_D3D_CAUGHT_UP=1` as well selects the fence
+  mirror above instead.
 - With `RECOMP_PB_EXEC` and the opt-in `RECOMP_D3D_CAUGHT_UP_FILL=1`, the poll
   thread also copies the write sequence into the word once the executor has
   consumed everything submitted (`GET == PUT`). It fills only when the
   register pair and write sequence stay unchanged across the confirmation
-  reads, and only forward, so a submission that moves either between the
-  reads is left to the executor's releases. A kick whose sequence bump lands
+  reads, so a submission that moves either between the reads is left to the
+  executor's releases. It sets the word in either direction: one behind is a
+  missing release, and one left ahead by a device reset makes D3D's signed
+  space check spin too. A kick whose sequence bump lands
   before the first read and whose `PUT` move lands after the second can still
   be filled early, which is one reason the switch is opt-in. The same switch
   keeps PGRAPH `0x400B10`'s fence bits aligned with the semaphore under every
