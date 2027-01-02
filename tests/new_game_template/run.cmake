@@ -17,6 +17,9 @@ set(how "${CMAKE_MATCH_1}")
 if(how)
     set(ENV{TEST_GUEST_CRASH} ${how})
 endif()
+if(how STREQUAL "divide" AND PROCESSOR MATCHES "arm|ARM|aarch64")
+    set(how "")                 # no crash there: the answer is 0, and the game goes on
+endif()
 
 execute_process(COMMAND ${RUNNER} "${GAME}" RESULT_VARIABLE code OUTPUT_VARIABLE text ERROR_VARIABLE text
                 TIMEOUT 50)
