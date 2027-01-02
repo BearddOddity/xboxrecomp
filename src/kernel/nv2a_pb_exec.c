@@ -42,6 +42,7 @@
 /* The swizzle decoder the D3D8 layer already uses -- one implementation of
  * Morton order, not a second one that can disagree with it. */
 #include "../d3d/d3d8_swizzle.h"
+#include "platform/env_switch.h"
 #include "nv2a_vsh_interp.h"
 #include "nv2a_line.h"
 #include "nv2a_combiner.h"
@@ -1658,7 +1659,7 @@ static void clear_surface(uint32_t param)
      * ponytail: bring-up aid, not a feature. It costs one branch per clear. */
     static int raster_test = -1;
     if (raster_test < 0)
-        raster_test = getenv("RECOMP_RASTER_TEST") != NULL;
+        raster_test = xbox_EnvOn("RECOMP_RASTER_TEST");
     if (raster_test) {
         static int announced;
         /* Every clear, not once: the title clears each frame and double-buffers,
@@ -2813,7 +2814,7 @@ static int ffp_flip_normals(void)
     static int on = -1;
 
     if (on < 0)
-        on = getenv("RECOMP_FFP_FLIP_NORMALS") != NULL;
+        on = xbox_EnvOn("RECOMP_FFP_FLIP_NORMALS");
     return on;
 }
 
@@ -5541,7 +5542,7 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     static int no_rc = -1;
 
     if (no_rc < 0)
-        no_rc = getenv("RECOMP_NO_COMBINERS") != NULL;
+        no_rc = xbox_EnvOn("RECOMP_NO_COMBINERS");
     memset(&T, 0, sizeof T);
     T.mem = (uint8_t *)xbox_GetMemoryOffset();
     T.bpp = surface_bpp();
@@ -6092,7 +6093,7 @@ static int batch_uses_program(void)
     static int no_vsh = -1;
 
     if (no_vsh < 0)
-        no_vsh = getenv("RECOMP_NO_VSH") != NULL;
+        no_vsh = xbox_EnvOn("RECOMP_NO_VSH");
     return (s_gpu.xf_mode & 3) == 2 && !no_vsh;
 }
 
@@ -6340,7 +6341,7 @@ static void raster_batch_program(void)
          * fixed-function batches, raw and transformed -- the one view that
          * tells a wrong matrix layout from wrong vertex data. */
         if (ftrace < 0)
-            ftrace = getenv("RECOMP_FFP_TRACE") != NULL;
+            ftrace = xbox_EnvOn("RECOMP_FFP_TRACE");
         if (ftrace && s_gpu.batches_ffp <= 4) {
             const float *m = s_gpu.composite;
             float in[4];
@@ -7099,7 +7100,7 @@ static int exec_verbose(void)
     static int on = -1;
 
     if (on < 0)
-        on = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
+        on = xbox_EnvOn("RECOMP_PB_EXEC_VERBOSE");
     return on;
 }
 
@@ -8053,7 +8054,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * less the bulk (vertex data, program and constant uploads). */
         static int all = -1;
         if (all < 0)
-            all = getenv("RECOMP_FRAME_TRACE_METHODS") != NULL;
+            all = xbox_EnvOn("RECOMP_FRAME_TRACE_METHODS");
         if (all && !(method >= 0x1800 && method < 0x1A00)
             && !(method >= 0x0B00 && method < 0x0C00))
             fprintf(stderr, "[FTRACE]   m %u:%04X = %08X%c", subch, method,
@@ -8754,13 +8755,13 @@ void nv2a_pb_exec_report(void)
     report_begin();
     peek_addresses();
     peek_chain();
-    if (getenv("RECOMP_FIND_NAN")) {
+    if (xbox_EnvOn("RECOMP_FIND_NAN")) {
         /* Every report, not once: the matrix is fine early on and only turns
          * to NaN later, so a single scan at startup finds nothing and says
          * nothing. */
         find_nan_matrices();
     }
-    if (getenv("RECOMP_FIND_QUAD")) {
+    if (xbox_EnvOn("RECOMP_FIND_QUAD")) {
         static int done;
         if (!done) { done = 1; find_quad_vertices(); }
     }
@@ -8858,7 +8859,7 @@ void nv2a_pb_exec_report(void)
                     : d3d8_format_is_swizzled(s_tex_use[i].color) ? " swz" : " lin",
                 s_tex_use[i].batches);
 
-    if (getenv("RECOMP_TEX_STATE")) {
+    if (xbox_EnvOn("RECOMP_TEX_STATE")) {
         uint32_t k;
         for (k = 0; k < sizeof s_tex_set / sizeof s_tex_set[0]; k++)
             if (s_tex_set[k])
@@ -8875,7 +8876,7 @@ void nv2a_pb_exec_report(void)
      * stopped on, the answer is as likely to be the one seen twice as the
      * one seen a thousand times, and ten hides it. */
     {
-        int shown = getenv("RECOMP_PB_UNHANDLED_ALL") ? s_unhandled_count : 10;
+        int shown = xbox_EnvOn("RECOMP_PB_UNHANDLED_ALL") ? s_unhandled_count : 10;
     for (i = 0; i < shown && i < s_unhandled_count; i++) {
         int best = i;
         for (j = i + 1; j < s_unhandled_count; j++)
