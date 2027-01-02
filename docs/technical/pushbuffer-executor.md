@@ -246,6 +246,25 @@ programs itself. Lines, and triangles drawn as
 points by `SET_FRONT_POLYGON_MODE`, are not done. `tests/nv2a_points` has the
 measured sizes.
 
+## Bump Environment Maps
+
+Stage programs `BUMPENVMAP` (6) and `BUMPENVMAP_LUMINANCE` (7) read an
+earlier stage's texel as a signed (du, dv) from its blue and green bytes:
+`V8U8` and `X8L8V8U8` are the bytes of `G8B8` and `X8R8G8B8`, read as two's
+complement over 127. The stage's matrix (`SET_TEXTURE_SET_BUMP_ENV_MAT`,
+0x1B28, m00 m01 m10 m11) moves its coordinates by
+(m00 du + m10 dv, m01 du + m11 dv), in the units the stage is addressed in,
+and the moved coordinate is sampled. Mode 7 then scales the colour by
+`_SCALE` (0x1B38) times the input's red byte plus `_OFFSET` (0x1B3C), not
+clamped. Stage 1 reads stage 0; `SET_SHADER_OTHER_STAGE_INPUT` names the input
+of stages 2 and 3. The moved coordinate is sampled without the anisotropic
+gradient. Titles draw water, heat haze and screen blurs this way.
+
+The CPU rasteriser draws them with `RECOMP_BUMP_ENV=1`; without it both modes
+read zero, which is black. The D3D11 back end always draws them. The rules and
+the rasteriser's part are moff3tt's (upstream #403).
+`tests/nv2a_bump_env` checks it.
+
 ## Anti-Aliased Surfaces
 
 With multisampling on, the surface is 2× (or 2×2) the logical size, and
