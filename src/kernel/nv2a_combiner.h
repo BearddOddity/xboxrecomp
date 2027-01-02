@@ -34,6 +34,9 @@ typedef struct {
      * B 16-23, A 24-31); other_stage_input is SET_SHADER_OTHER_STAGE_INPUT;
      * clip_plane_mode is SET_SHADER_CLIP_PLANE_MODE, four bits a stage. */
     uint32_t fog_color, other_stage_input, clip_plane_mode;
+    /* Each stage's bump environment registers, the same: m00 m01 m10 m11 of
+     * SET_TEXTURE_SET_BUMP_ENV_MAT, _SCALE, _OFFSET. Appended last. */
+    float bump[4][6];
 } Nv2aCombiner;
 
 /* One pixel. Colours are r,g,b,a in [0,1]; `fog` is (fog colour, factor).

@@ -614,6 +614,8 @@ typedef struct {
     uint32_t border;                    /* SET_TEXTURE_BORDER_COLOR      */
     int      border_color;              /* FORMAT: BORDER reads `border` */
     int      cube;                      /* FORMAT: six faces, not one    */
+    float    bump[6];                   /* SET_TEXTURE_SET_BUMP_ENV_MAT
+                                         * m00 m01 m10 m11, _SCALE, _OFFSET */
     int      valid;
 } Texture;
 
@@ -1169,11 +1171,92 @@ static void surface_apply_clip(void)
 static const Nv2aBackend *s_backend;
 static void (*s_backend_present_sync)(void);
 
+/* Visibility tests a back end counts (nv2a_backend_set_zpass_result). What the
+ * title asked is kept in order -- a count the back end runs, a
+ * CLEAR_REPORT_VALUE, a GET_REPORT -- and worked through in one go before the
+ * title can miss an answer: at the end of a walk, before a semaphore release
+ * and at a flip. Until then its slot says "not done yet", as D3D left it. */
+enum { ZP_COUNT, ZP_CLEAR, ZP_REPORT };
+#define ZP_MAX 512
+static uint32_t (*s_zpass_result)(uint32_t id);
+static struct { uint32_t kind, arg; uint64_t stamp; } s_zp[ZP_MAX];
+static uint32_t s_zp_n, s_zp_reports;
+static uint32_t s_zp_open, s_zp_last;       /* the count draws add to now, 0 none */
+
+static void zpass_write(uint32_t at, uint64_t stamp)
+{
+    uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+
+    memcpy(mem + at, &stamp, 8);
+    memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
+#if defined(_WIN32)
+    MemoryBarrier();
+#else
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+    memset(mem + at + 12, 0, 4);            /* "done" last: the title polls it */
+}
+
+static void zpass_settle(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < s_zp_n; i++) {
+        if (s_zp[i].kind == ZP_COUNT)
+            s_gpu.zpass_count += s_zpass_result ? s_zpass_result(s_zp[i].arg) : 0;
+        else if (s_zp[i].kind == ZP_CLEAR)
+            s_gpu.zpass_count = 0;
+        else
+            zpass_write(s_zp[i].arg, s_zp[i].stamp);
+    }
+    s_zp_n = s_zp_reports = s_zp_open = 0;
+}
+
+static void zpass_push(uint32_t kind, uint32_t arg, uint64_t stamp)
+{
+    if (s_zp_n == ZP_MAX)
+        zpass_settle();
+    s_zp[s_zp_n].kind = kind;
+    s_zp[s_zp_n].arg = arg;
+    s_zp[s_zp_n++].stamp = stamp;
+    s_zp_reports += kind == ZP_REPORT;
+    s_zp_open = 0;
+}
+
+/* The count a draw handed to the back end now adds to. */
+static uint32_t zpass_draw_id(void)
+{
+    if (!s_gpu.zpass_enable || !s_zpass_result)
+        return 0;
+    if (!s_zp_open) {
+        uint32_t id = s_zp_last + 1 ? s_zp_last + 1 : 1;
+        zpass_push(ZP_COUNT, id, 0);
+        s_zp_open = s_zp_last = id;
+    }
+    return s_zp_open;
+}
+
+/* The end of a stretch of pushbuffer, from the thread that drives the executor:
+ * the title may look at its reports next. */
+void nv2a_pb_exec_walk_end(void)
+{
+    if (s_zp_reports)
+        zpass_settle();
+}
+
 void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
                                              void (*present_sync)(void))
 {
+    zpass_settle();                         /* what the one before still counts */
     s_backend = backend;
     s_backend_present_sync = backend ? present_sync : NULL;
+    s_zpass_result = NULL;
+}
+
+void nv2a_backend_set_zpass_result(uint32_t (*result)(uint32_t id))
+{
+    zpass_settle();
+    s_zpass_result = s_backend ? result : NULL;
 }
 
 void nv2a_backend_register(const Nv2aBackend *backend)
@@ -1259,6 +1342,12 @@ static void current_render_state(Nv2aRenderState *r)
     r->stencil_fail      = s_reg[0x0370 / 4];        /* SET_STENCIL_OP_FAIL */
     r->stencil_zfail     = s_reg[0x0374 / 4];        /* SET_STENCIL_OP_ZFAIL */
     r->stencil_zpass     = s_reg[0x0378 / 4];        /* SET_STENCIL_OP_ZPASS */
+    r->poly_offset_scale = r->poly_offset_bias = 0.0f;
+    if (s_reg[(s_gpu.prim == 1 ? 0x0330 : 0x0338) / 4] & 1) {  /* SET_POLY_OFFSET_*_ENABLE */
+        r->poly_offset_scale = reg_f(0x0384);        /* SET_POLYGON_OFFSET_SCALE_FACTOR */
+        r->poly_offset_bias  = reg_f(0x0388);        /* SET_POLYGON_OFFSET_BIAS */
+    }
+    r->zpass_id          = 0;                        /* a draw sets its own */
 }
 
 static int sample_texture(uint32_t u, uint32_t v, uint32_t *argb);
@@ -1578,6 +1667,14 @@ static uint32_t linear_twin(uint32_t fmt)
     case 0x06: return 0x12;                /* A8R8G8B8  -> LIN_A8R8G8B8  */
     case 0x07: return 0x1E;                /* X8R8G8B8  -> LIN_X8R8G8B8  */
     case 0x19: return 0x1F;                /* A8        -> LIN_A8        */
+    /* Signed bump formats: the bytes of the colour format they share a
+     * layout with, read as two's complement by the bump stage. */
+    case 0x08: return 0x1E;                /* X8L8V8U8  -> X8R8G8B8 bytes */
+    case 0x0D: return 0x12;                /* Q8W8V8U8  -> A8R8G8B8 bytes */
+    case 0x09: return 0x18;                /* L6V5U5    -> LIN_L6V5U5    */
+    case 0x0A: return 0x15;                /* V8U8      -> LIN_V8U8      */
+    case 0x28: return 0x15;                /* G8B8      -> LIN_V8U8      */
+    case 0x17: return 0x15;                /* LIN_G8B8  -> LIN_V8U8      */
     default:   return fmt;                 /* already linear, or unhandled */
     }
 }
@@ -1669,8 +1766,26 @@ static int sample_tex(const Texture *t, uint32_t face_offset,
         *argb = ((const uint32_t *)p)[u];
         return 1;
     case 0x1E:                                      /* LIN_X8R8G8B8 */
+    case 0x14:                                      /* LIN_X8L8V8U8: L, V, U in R, G, B */
         *argb = ((const uint32_t *)p)[u] | 0xFF000000u;
         return 1;
+
+    /* Signed bump maps, as the bump stage reads them: U in blue, V in green,
+     * L in red, the signed fields left as raw bits (two's complement bytes). */
+    case 0x15: {                                    /* LIN_V8U8 (= G8B8 bytes) */
+        uint32_t t = ((const uint16_t *)p)[u];
+        *argb = 0xFF000000u | (t & 0xFFFFu);
+        return 1;
+    }
+    case 0x18: {                                    /* LIN_L6V5U5 */
+        /* bit 15-11 U, 10-5 L, 4-0 V (d3d8_resources.c); each signed field
+         * is a byte whose top bit is its sign, as the D3D11 upload makes it. */
+        uint32_t t = ((const uint16_t *)p)[u];
+        uint32_t uu = ((t >> 11) & 0x1Fu) << 3, vv = (t & 0x1Fu) << 3;
+        uint32_t ll = expand((t >> 5) & 0x3Fu, 6);
+        *argb = 0xFF000000u | (ll << 16) | (vv << 8) | uu;
+        return 1;
+    }
 
     /* 8-bit palette index, swizzled. Burnout 3 draws its logo and frontend
      * header art this way; without a case every such quad came out as the
@@ -2785,18 +2900,22 @@ static int rc_is_dot_mode(uint32_t mode);
 /* The combiner registers for a back end, with what belongs to its stages. */
 static void backend_comb(void)
 {
+    int i;
     s_comb = s_gpu.rc;
     s_comb.fog_color = s_gpu.fog_color;
     s_comb.dot_mapping = s_reg[0x1E74 / 4];
     memcpy(s_comb.eye, &s_reg[0x181C / 4], sizeof s_comb.eye);
+    for (i = 0; i < 4; i++)
+        memcpy(s_comb.bump[i], s_gpu.texs[i].bump, sizeof s_comb.bump[i]);
 }
 
-/* What a stage reading a depth texture needs besides. */
+/* What a stage reading a depth texture, a border or mip levels needs besides. */
 static void backend_depth_texture(const Texture *t, Nv2aTexture *o)
 {
     o->shadow_func = s_reg[0x1E6C / 4] & 7;      /* SET_SHADOW_COMPARE_FUNC */
     o->border      = t->border;
     o->border_on   = t->border_color ? 1u : 0u;
+    o->control0    = s_reg[(0x1B0C + 0x40 * (uint32_t)(t - s_gpu.texs)) / 4];
 }
 
 /* Texture stage i as the title programmed it. Off unless its shader stage
@@ -2918,6 +3037,7 @@ static void backend_flush(int textured)
         return;
     current_surface(&surf);
     current_render_state(&rs);
+    rs.zpass_id = zpass_draw_id();
     batch.vertices = s_bverts;
     batch.count = s_bcount;
     batch.texture = NULL;
@@ -3386,10 +3506,33 @@ static void rc_shadow(const Texture *t, float u, float v, float ref,
         out[j] = r;
 }
 
+/* The stage whose result stage `st` takes as its input (xemu input_tex):
+ * stage 1 always reads stage 0; stages 2 and 3 are wired by
+ * SET_SHADER_OTHER_STAGE_INPUT, bits 16-17 and 20-21. */
+static int rc_input_stage(int st)
+{
+    uint32_t v = s_gpu.rc.other_stage_input;
+    int in = st == 2 ? (int)((v >> 16) & 3) : st == 3 ? (int)((v >> 20) & 3) : 0;
+    return st && in < st ? in : -1;   /* only an earlier stage has a result */
+}
+
+/* RECOMP_BUMP_ENV=1: the CPU rasteriser draws the bump environment map stages.
+ * Off, they read zero. */
+static int bump_env_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_BUMP_ENV");
+        on = e && *e && strcmp(e, "0") != 0;
+    }
+    return on;
+}
+
 /* What texture stage `st` contributes, by its SHADER_STAGE_PROGRAM mode
- * (xemu psh.c). Returns 0 when a clip-plane stage kills the pixel. */
+ * (xemu psh.c). `prev` is the stage before's result, NULL for stage 0.
+ * Returns 0 when a clip-plane stage kills the pixel. */
 static int rc_stage_fetch(int st, const float c[4], const float *cx,
-                          const float *cy, float out[4])
+                          const float *cy, const float *prev, float out[4])
 {
     const Texture *t = &s_gpu.texs[st];
     uint32_t mode = (s_gpu.rc.stage_program >> (st * 5)) & 0x1F, j;
@@ -3429,8 +3572,40 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
                 return 0;
         }
         return 1;
+    case 6: case 7: {                             /* BUMPENVMAP, _LUMINANCE */
+        /* The stage before's texel is a signed (du, dv) in its blue and green
+         * bytes: V8U8 and X8L8V8U8 are the bytes of G8B8 and X8R8G8B8, read
+         * as two's complement. The stage's matrix turns it into an offset
+         * of this stage's coordinates, in their own units: normalised for a
+         * swizzled texture, texels for a linear one, since rc_texel scales
+         * after the offset is added (xemu psh.c: norm(pT.xy + dsdt)). Mode 7
+         * then scales the texel, alpha too, by SCALE * L + OFFSET, L the
+         * stage before's red byte, unclamped (xemu; D3D's texbeml). */
+        float d[2], u = c[0] / q, v = c[1] / q;
+        if (!bump_env_on()) {
+            out[0] = out[1] = out[2] = out[3] = 0.0f;
+            return 1;
+        }
+        if (!prev) {
+            out[0] = out[1] = out[2] = 0.0f; out[3] = 1.0f;
+            return 1;
+        }
+        for (j = 0; j < 2; j++) {
+            float b = floorf(prev[2 - j] * 255.0f + 0.5f);
+            d[j] = (b >= 128.0f ? b - 256.0f : b) / 127.0f;
+        }
+        u += t->bump[0] * d[0] + t->bump[2] * d[1];
+        v += t->bump[1] * d[0] + t->bump[3] * d[1];
+        rc_texel(t, 0, u, v, NULL, out);
+        if (mode == 7) {
+            float l = t->bump[4] * prev[0] + t->bump[5];
+            for (j = 0; j < 4; j++)
+                out[j] *= l;
+        }
+        return 1;
+    }
     default:
-        /* ponytail: the bump-env, BRDF and depth-replace (DOT_ZW) modes read
+        /* ponytail: the BRDF and depth-replace (DOT_ZW) modes read
          * zero -- add them when a title's look depends on one. The other
          * dot-product modes are rc_dot_stage's. */
         out[0] = out[1] = out[2] = out[3] = 0.0f;
@@ -3797,9 +3972,9 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                                 float tcx[4], tcy[4];
                                 xf_tc_step(T, st, l0, l1, l2, 0, tcx);
                                 xf_tc_step(T, st, l0, l1, l2, 1, tcy);
-                                keep = rc_stage_fetch(st, tc, tcx, tcy, t[st]);
+                                keep = rc_stage_fetch(st, tc, tcx, tcy, rc_input_stage(st) >= 0 ? t[rc_input_stage(st)] : NULL, t[st]);
                             } else {
-                                keep = rc_stage_fetch(st, tc, NULL, NULL, t[st]);
+                                keep = rc_stage_fetch(st, tc, NULL, NULL, rc_input_stage(st) >= 0 ? t[rc_input_stage(st)] : NULL, t[st]);
                             }
                         }
                         if (!keep)
@@ -5014,6 +5189,7 @@ static int backend_batch_gpu_vp(void)
     backend_comb();
     current_surface(&surf);
     current_render_state(&rs);
+    rs.zpass_id = zpass_draw_id();
     memset(&vb, 0, sizeof vb);
     vb.vertex_count = c.nv;
     vb.attrs = c.attrs;
@@ -5659,6 +5835,11 @@ static void tex_stage_method(uint32_t method, uint32_t param)
     case 0x1B24:                                  /* SET_TEXTURE_BORDER_COLOR */
         t->border = param;
         break;
+    case 0x1B28: case 0x1B2C: case 0x1B30: case 0x1B34: /* SET_TEXTURE_SET_BUMP_ENV_MAT */
+    case 0x1B38:                                  /* SET_TEXTURE_SET_BUMP_ENV_SCALE */
+    case 0x1B3C:                                  /* SET_TEXTURE_SET_BUMP_ENV_OFFSET */
+        memcpy(&t->bump[(reg - 0x1B28) / 4], &param, 4);
+        break;
     default:
         break;
     }
@@ -5990,6 +6171,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         uint32_t va = s_sem_va ? s_sem_va : xbox_D3dSemaphoreVa();
         if (va) {
             uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+            nv2a_pb_exec_walk_end();        /* reports before it come before it */
             *(volatile uint32_t *)(mem + va) = param;
             return;
         }
@@ -6192,7 +6374,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case 0x09C0: memcpy(&s_gpu.fog_param[0], &param, 4); break;
     case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
     case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
-        s_gpu.zpass_count = 0;
+        if (s_zp_n)
+            zpass_push(ZP_CLEAR, 0, 0);
+        else
+            s_gpu.zpass_count = 0;
         break;
     case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
         s_gpu.zpass_enable = param;
@@ -6205,12 +6390,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * 3 culls its world with these, so the race's main view drew only
          * the sky while the cube-map passes, which do not test, drew it all.
          * The report DMA object starts at physical 0 here, as D3D sets it. */
-        uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
         uint32_t at = dma_resolve(param & 0x00FFFFFFu);
         uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
-        memcpy(mem + at, &stamp, 8);
-        memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
-        memset(mem + at + 12, 0, 4);
+        if (s_zp_n)
+            zpass_push(ZP_REPORT, at, stamp);
+        else
+            zpass_write(at, stamp);
         break;
     }
     case NV097_SET_BLEND_COLOR:
@@ -6414,6 +6599,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             }
         }
         s_gpu.drawn_stale = 1;
+        nv2a_pb_exec_walk_end();
         if (s_backend && s_backend->flip)
             s_backend->flip();
         s_gpu_time.flip += xbox_HostNowNs() - stall_ns;

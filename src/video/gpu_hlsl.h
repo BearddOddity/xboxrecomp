@@ -69,7 +69,7 @@ char *gpu_hlsl_vp(const GpuVpIns *ins, uint32_t n, uint32_t attr_mask);
 /* The shared shaders (static text). */
 const char *gpu_hlsl_pipeline(void);
 
-/* Bits of GpuCombCB.texon for the dot-product and dependent stages: the stage is
+/* Bits of GpuCombCB.texon for the dot-product, dependent and bump stages: the stage is
  * one, its texture is addressed in texels, and which stage's colour it works on
  * (SET_SHADER_OTHER_STAGE_INPUT) read by which mapping (SET_DOT_RGBMAPPING). */
 #define GPU_STAGE_DOT          0x100u
@@ -86,7 +86,7 @@ typedef struct {
     float    scr[4];        /* surface width, height (real pixels), 1/16777215, - */
     float    zclip[4];      /* SET_CLIP_MIN, SET_CLIP_MAX (window z), near w, on */
     float    aa[4];         /* anti-aliasing scale x, y (vertex programs), specular on, fog on */
-    float    fogp[4];       /* fog mode, p0, p1, - */
+    float    fogp[4];       /* fog mode, p0, p1; polygon offset's bias, in depth steps */
     float    ts[4][2];      /* texture-coordinate scale s, t per stage (vertex programs) */
     uint32_t cull[4];       /* 0 none, 1 drop front, 2 drop back, 3 drop all; front is CCW */
     uint32_t atest[4];      /* alpha test on, function (GL), reference 0-255 */
@@ -108,13 +108,14 @@ typedef struct {
     uint32_t misc[4];       /* control, final0, final1, stage program */
     float    fogc[4];       /* fog colour, r g b */
     uint32_t texon[4];      /* stage i: 1 has a texture, 2 alpha reads 1, 4 cube map,
-    uint32_t texon[4];      /* stage i: 1 has a texture, 2 alpha reads 1, 4 cube map,
                                GPU_STAGE_* and GPU_STAGE_CLIP */
     float    fill[4];       /* ps_fill's colour */
     float    uvx[4][4];     /* stage i: scale s, t and offset s, t into a render target */
     float    qz[4];         /* vs_quad's window z, 0..1; for ps_comb y z w: SET_EYE_VECTOR */
     uint32_t zt[4][4];      /* stage i reads depths: width, height, GPU_DEPTH_* (0: it
                                does not), the border's depth */
+    float    bump[4][4];    /* stage i's bump environment matrix, m00 m01 m10 m11 */
+    float    bumpl[4][4];   /* and its luminance scale and offset, -, - */
 } GpuCombCB;
 
 #endif /* XBOXRECOMP_GPU_HLSL_H */

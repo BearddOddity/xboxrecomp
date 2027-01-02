@@ -246,6 +246,43 @@ programs itself. Lines, and triangles drawn as
 points by `SET_FRONT_POLYGON_MODE`, are not done. `tests/nv2a_points` has the
 measured sizes.
 
+## Bump Environment Maps
+
+Stage programs `BUMPENVMAP` (6) and `BUMPENVMAP_LUMINANCE` (7) read an
+earlier stage's texel as a signed (du, dv) from its blue and green bytes:
+`V8U8` and `X8L8V8U8` are the bytes of `G8B8` and `X8R8G8B8`, read as two's
+complement over 127. The stage's matrix (`SET_TEXTURE_SET_BUMP_ENV_MAT`,
+0x1B28, m00 m01 m10 m11) moves its coordinates by
+(m00 du + m10 dv, m01 du + m11 dv), in the units the stage is addressed in,
+and the moved coordinate is sampled. Mode 7 then scales the colour by
+`_SCALE` (0x1B38) times the input's red byte plus `_OFFSET` (0x1B3C), not
+clamped. Stage 1 reads stage 0; `SET_SHADER_OTHER_STAGE_INPUT` names the input
+of stages 2 and 3. The moved coordinate is sampled without the anisotropic
+gradient. Titles draw water, heat haze and screen blurs this way.
+
+The CPU rasteriser draws them with `RECOMP_BUMP_ENV=1`; without it both modes
+read zero, which is black. The D3D11 back end always draws them. The rules and
+the rasteriser's part are moff3tt's (upstream #403).
+`tests/nv2a_bump_env` checks it.
+
+### Who had these first
+
+Visibility tests, polygon offset, border colour and mip limits were written for
+this back end without code from elsewhere, but others had them in their own
+renderers before (upstream pull request, date of the commit):
+
+- visibility tests with D3D11 occlusion queries: Nico-D (#287, e4c81d6c,
+  1 October 2026), then apexJCL (#184, af5f4a84, 10 October). Answering them at
+  the end of a walk and before a semaphore release is apexJCL's idea (79ad12bc,
+  15 October);
+- border colour in a D3D11 sampler: Nico-D (#287, 0894af89, 29 September 2026),
+  then vladislavdonchev (#196, 79fa062c, 7 October), apexJCL (#184, 7fa26fec,
+  16 October) and ThePhilosophicalOne (#346, ffcacaad, 14 November);
+- polygon offset, and the mip level's bias, limits and anisotropy:
+  vladislavdonchev (#196, 79fa062c, 7 October 2026). apexJCL had polygon offset
+  on Metal and D3D11 (#184, 4e4e0b37, 6 November), and rtaranu put it on the CPU
+  rasteriser (#375, 27 November).
+
 ## Anti-Aliased Surfaces
 
 With multisampling on, the surface is 2× (or 2×2) the logical size, and
@@ -337,7 +374,7 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 - the texture the batch samples (`nv2a_backend_decode_texture` decodes every
   format the executor can sample), with its mip level count and filter word;
 - blend, alpha, depth, colour-mask, cull and stencil state in the NV2A's own
-  enum values.
+  enum values, and polygon offset in depth steps.
 
 All calls come from the NV2A poll thread, one at a time, so a back end can
 create its window and device lazily and pump messages from `flip`.
@@ -385,6 +422,23 @@ levels, as the CPU sampler reads it. `tests/nv2a_backend_pipeline` checks each
 of these. Extend
 `Nv2aBatch` when more is needed rather than adding callbacks.
 
+### Visibility Tests
+
+A title can ask how many pixels of what it draws could be seen
+(`SET_ZPASS_PIXEL_COUNT_ENABLE`, `CLEAR_REPORT_VALUE`, `GET_REPORT`; D3D's
+`BeginVisibilityTest`), and leave out what is hidden or dim a lens flare by it.
+The CPU rasteriser counts as it draws. When a back end draws, the executor has
+nothing to count, and every answer used to be 0: nothing can be seen.
+
+A back end that can count calls `nv2a_backend_set_zpass_result` after it
+registers. Each draw then carries the number of the count it adds to
+(`Nv2aRenderState.zpass_id`), and the executor asks for a count later: at the
+end of a stretch of pushbuffer, before a semaphore release, or at a flip,
+whichever comes first. On the console the GPU writes a report before anything
+later in the stream, so these are the points where the title could miss one. All
+tests of a stretch then cost one wait for the GPU, and no draw costs one.
+`tests/nv2a_backend_state` checks it with a back end that draws nothing.
+
 ### The Direct3D 11 back end (`RECOMP_GPU_BACKEND=d3d11`)
 
 `src/video/gpu_d3d11.c` is a back end in this tree, Windows only and off unless
@@ -431,9 +485,21 @@ the CPU rasteriser draws as before.
   constant buffer is written only when its bytes change. Mapping one buffer
   with `WRITE_DISCARD` for every draw made the driver hand out a fresh copy
   each time, about an eighth of the executor thread in a race.
-- **Not done yet:** polygon offset and bump stage modes (they read zero,
-  as on the CPU route). A vertex program that writes constants sees only
-  its own vertex's writes.
+- **Visibility tests** are occlusion queries, one per count
+  (see [Visibility Tests](#visibility-tests)). A pixel that the alpha test or a
+  clip plane drops is not counted, and neither is a clear.
+- **Polygon offset:** the slope part is the rasteriser state's, the bias the
+  vertex shader's, so a bias of half a depth step is not rounded away.
+- **Filtering** follows the title: the mip level's bias and limits, the
+  anisotropy, and the border colour (or a clamp when the title gave none). The
+  CPU rasteriser reads level 0 only.
+- **Bump environment maps** are drawn as [above](#bump-environment-maps),
+  without a switch of their own. `tests/gpu_d3d11_state` compares them, the
+  borders, polygon offset and visibility tests with the CPU rasteriser on D3D's
+  software device.
+- **Not done yet:** `BRDF` and depth replacement stages, volume textures, lines
+  and w-buffers, as on the CPU route. A vertex program that writes constants
+  sees only its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
   reading back, uploading and hashing: where to look when a title runs
