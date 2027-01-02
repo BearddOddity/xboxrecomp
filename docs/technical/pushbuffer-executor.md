@@ -531,7 +531,9 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 
 - the colour surface, its anti-aliasing factor and its `SET_SURFACE_FORMAT`
   word (swizzled or not, Z16 or Z24S8), the clip rectangle (origin and size)
-  and the rectangle a clear fills, as the CPU rasteriser fills it;
+  and the rectangle a clear fills, as the CPU rasteriser fills it. A pass that draws a
+  shadow map has no colour surface: `color_va` is 0 and `pitch` is the depth
+  surface's. `tests/nv2a_backend_depth_only` checks it;
 - triangle lists in surface pixels, **already clipped at the near plane** by the
   executor, with per-vertex colour, `1/w`, and texel-space UVs — whichever path
   produced them (program, fixed-function or pre-transformed);
