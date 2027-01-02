@@ -476,6 +476,15 @@ cmake --build build/gpu-vulkan --config Release
 ctest --test-dir build/gpu-vulkan -C Release --output-on-failure
 ```
 
+To see it, `tests/gpu_vulkan/window` opens the SDK's framebuffer window on a moving
+scene drawn through the executor by this back end. The title bar names the graphics
+card. It needs no game:
+
+```
+cmake -S tests/gpu_vulkan/window -B build/vulkan-window
+cmake --build build/vulkan-window --config Release --target vulkan-window
+```
+
 ## Switches
 
 | Variable | Does |

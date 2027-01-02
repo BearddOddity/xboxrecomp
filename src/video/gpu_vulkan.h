@@ -18,4 +18,7 @@ enum {
  * times. */
 int gpu_vulkan_backend_start(void);
 
+/* The graphics card that draws, as its driver names it; "" until it runs. */
+const char *gpu_vulkan_device_name(void);
+
 #endif /* XBOXRECOMP_GPU_VULKAN_H */

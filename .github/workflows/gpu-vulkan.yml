@@ -60,10 +60,10 @@ jobs:
           ctest --test-dir build/gpu-vulkan --output-on-failure --parallel 4
           VK_LOADER_DEBUG=layer build/gpu-vulkan/gpu-vulkan-points-test 2>&1 | grep "$WATCHED"
 
-      - name: Build it into the SDK
+      - name: Build it into the SDK, with its window
         run: |
-          cmake -S . -B build/sdk -DCMAKE_BUILD_TYPE=Release -DXBOXRECOMP_VULKAN=ON
-          cmake --build build/sdk --target xbox_video --parallel
+          cmake -S tests/gpu_vulkan/window -B build/sdk -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/sdk --target vulkan-window --parallel
 
   windows:
     name: on windows-2022
@@ -114,9 +114,9 @@ jobs:
           ctest --test-dir build/gpu-vulkan -C Release --output-on-failure --parallel 4
           VK_LOADER_DEBUG=layer build/gpu-vulkan/Release/gpu-vulkan-points-test 2>&1 | grep "$WATCHED"
 
-      - name: Build it into the SDK
+      - name: Build it into the SDK, with its window
         run: |
-          cmake -S . -B build/sdk -A x64 -DXBOXRECOMP_VULKAN=ON \
+          cmake -S tests/gpu_vulkan/window -B build/sdk -A x64 \
             -DVulkan_INCLUDE_DIR="$(cygpath -m "$PWD/vulkan/include")" \
             -DGLSLANG_VALIDATOR=C:/msys64/ucrt64/bin/glslangValidator.exe
-          cmake --build build/sdk --config Release --target xbox_video --parallel
+          cmake --build build/sdk --config Release --target vulkan-window --parallel

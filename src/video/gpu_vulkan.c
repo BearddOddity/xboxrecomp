@@ -2518,6 +2518,8 @@ static int device_score(VkPhysicalDevice d, uint32_t *family)
 #define GET_INSTANCE(f) && (p_##f = (PFN_##f)gipa(s_inst, #f)) != NULL
 #define GET_DEVICE(f)   && (p_##f = (PFN_##f)p_vkGetDeviceProcAddr(s_dev, #f)) != NULL
 
+static char s_device_name[256];
+
 static int device_start(void)
 {
     const VkFormatFeatureFlags depth_use = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
@@ -2613,11 +2615,17 @@ static int device_start(void)
         return 0;
     e = getenv("RECOMP_STRIP_ALT_WINDING");
     s_cull_ok = e && strcmp(e, "0") != 0;
+    snprintf(s_device_name, sizeof s_device_name, "%s", props.deviceName);
     LOG("drawing on %s (Vulkan %u.%u, depth %s); culling %s\n", props.deviceName,
         (unsigned)VK_VERSION_MAJOR(props.apiVersion), (unsigned)VK_VERSION_MINOR(props.apiVersion),
         s_zfmt == VK_FORMAT_D24_UNORM_S8_UINT ? "D24S8" : "D32S8",
         s_cull_ok ? "as the title asks" : "off (RECOMP_STRIP_ALT_WINDING is not on)");
     return 1;
+}
+
+const char *gpu_vulkan_device_name(void)
+{
+    return s_device_name;
 }
 
 static int asked(void)
