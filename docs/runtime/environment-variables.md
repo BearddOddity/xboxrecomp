@@ -209,6 +209,10 @@ See the [APU](../../src/apu/README.md) and [DirectSound](../../src/audio/README.
 
 See [xbox_input](../../src/input/README.md).
 
+`RECOMP_INPUT_DIAG=1` also prints pad 0's state: buttons, the eight analog buttons
+(A, B, X, Y, Black, White, triggers) and both sticks. It prints a line each time
+a button changes or a stick moves by an eighth of its range, and once a second.
+
 | Variable | Default | What it does | Where |
 |---|---|---|---|
 | `RECOMP_HID=<profiles>` | off | Windows only. Comma-separated controller profiles for port 0 when XInput has no pad. `1` or `generic`: Raw Input HID joysticks and gamepads. `triton`: Steam Controller 2026 vendor reports (codename Triton, `VID 0x28DE`, PIDs `0x1302`/`0x1303`/`0x1304`). `all`: every profile. `auto`: every vendor profile, found also when plugged in or switched on mid-game, and port 0 goes to the pad used last, XInput's or the found one (not `generic`; add it with `auto,generic`). Each profile is opt-in: `1` never turns on a vendor profile. `0` or `off`: none. Unknown names are logged and ignored. See [xbox_input](../../src/input/README.md). | `hid_profiles.c`, `raw_input_gamepad.c`, `xinput_device.c` |
