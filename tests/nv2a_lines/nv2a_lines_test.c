@@ -36,8 +36,6 @@ int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; re
 void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
-uint32_t xbox_D3dSemaphoreVa(void) { return 0; }
-int xbox_D3dCaughtUpFillEnabled(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
@@ -412,7 +410,7 @@ static void be_draw(const Nv2aSurface *s, const Nv2aBatch *b)
 
 static void back_end(void)
 {
-    static const Nv2aBackend be = { NULL, be_draw, NULL, 0, NULL };
+    static const Nv2aBackend be = { NULL, be_draw, NULL };
     float least = 1e9f, most = -1e9f;
     uint32_t i;
 
