@@ -131,6 +131,23 @@ int main(int argc, char **argv)
         CHECK(!recomp_exe_dir(bare, 2));
     }
 
+    /* Saved by an editor that marks UTF-8: the first line still counts. */
+    f = fopen(path, "wb");
+    if (f) {
+        fputs("\xEF\xBB\xBFRECOMP_T_BOM1=1\r\nRECOMP_T_BOM2=2\r\n", f);
+        fclose(f);
+        CHECK(recomp_env_load(path) == 2);
+        CHECK(same("RECOMP_T_BOM1", "1"));
+        CHECK(same("RECOMP_T_BOM2", "2"));
+    }
+    /* UTF-16 cannot be read: nothing applied, and it says so. */
+    f = fopen(path, "wb");
+    if (f) {
+        fwrite("\xFF\xFER\0_\0=\0" "1\0\n\0", 1, 12, f);
+        fclose(f);
+        CHECK(recomp_env_load(path) == 0);
+    }
+
     remove(path);
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     puts("recomp_env_test: ok");

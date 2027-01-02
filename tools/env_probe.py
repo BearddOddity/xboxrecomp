@@ -18,7 +18,7 @@ A gain counts only when it is bigger than the two plain runs differ by,
 bigger than 10% of the best so far, for flips more than 2 (one or two
 extra flips are luck, not a fix) and for lit more than 5 points.
 
-A title that quits before a gate (a media check, say) shows nothing for the
+A title that quits before a gate (an early check, say) shows nothing for the
 switches tried before the one that opens it, so those get a second pass on
 top of what was kept (--passes, default 2).
 
@@ -26,15 +26,18 @@ A candidate that crashes after getting further than the best (more files,
 threads or flips before the crash) is not a dead end: it moved the title on
 to the next thing it needs. Once the pass is done, the other candidates are
 tried on top of it (--branches, default 1), and a pair that runs without
-crashing and beats the best is kept. Turning on D3D's GPU wait, for one,
-can carry a title into its audio start-up, which crashes until the APU
+crashing and beats the best is kept. Getting past its first GPU wait, for
+one, can carry a title into its audio start-up, which crashes until the APU
 switch is on too.
 
 Run it from the folder you run the game from (the one holding game/):
 
-    py -3 -m tools.env_probe build/Release/my_game.exe
-    py -3 -m tools.env_probe build/Release/my_game.exe --secs 60 --lock
-    py -3 -m tools.env_probe my_game.exe --only RECOMP_PB_EXEC=1,RECOMP_VBLANK=1
+    py -3 xboxrecomp/tools/env_probe.py build/Release/my_game.exe
+    py -3 xboxrecomp/tools/env_probe.py build/Release/my_game.exe --secs 60 --lock
+    py -3 xboxrecomp/tools/env_probe.py my_game.exe --only RECOMP_PB_EXEC=1,RECOMP_VBLANK=1
+
+(xboxrecomp/ is the toolkit's folder; "-m tools.env_probe" is found only from
+inside it.)
 
 Every run's log is kept in env_probe/ for a closer look, with its last
 frame (RECOMP_FB_DUMP, when RECOMP_PB_EXEC draws). best_frame.bmp comes
@@ -56,7 +59,7 @@ it freezes), its last frame is not black, it does not crash, and it opened no
 clearly fewer files and started no clearly fewer threads (how long the frozen
 run lived is not compared: one that froze can end on its own early). The final
 run and this pass come also when no new switch was kept, as on a later
-tools.first_boot round with the earlier picks on in recomp.env.
+run with the earlier picks already on in recomp.env.
 
 Last comes speed, also in runs as long as the final one, judged by the
 [GPU] reports' frames a second (the middle value over the run's second half).
@@ -84,9 +87,7 @@ INPUT; a run counts there when it opens clearly more files than the final run
 The candidates are
 the documented switches that each fix a class of titles; nothing here names a
 game. A switch already on in recomp.env is not tried again, nor one the exe
-does not read (built from a runtime older than the switch). When
-game/default.xbe (--xbe) uses the stock D3D library, RECOMP_D3D_DEVICE with
-the title's own device pointer (tools.d3d_wait) is tried first.
+does not read (built from a runtime older than the switch).
 """
 
 from __future__ import annotations
@@ -102,10 +103,14 @@ import subprocess
 import sys
 import time
 
-try:
-    from tools.logtext import read_log
-except ImportError:   # run as `py -3 tools/env_probe.py`
-    from logtext import read_log
+
+def read_log(path):
+    """Text of a run's log or of recomp.env. The probe writes each log itself
+    from the exe's output, and the runtime reads recomp.env as plain UTF-8,
+    so UTF-8 (a leading BOM skipped) is all either needs."""
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        return fh.read()
+
 
 # Documented boot fixers (docs/runtime/environment-variables.md), GPU first:
 # PGRAPH_TRAP and VBLANK usually only matter once the pushbuffer executes.
@@ -116,12 +121,8 @@ CANDIDATES = [
     # can need the console's rate.
     "RECOMP_VBLANK=paced",
     "RECOMP_PGRAPH_TRAP=1",
-    # With RECOMP_PB_EXEC and RECOMP_D3D_DEVICE (tried first, below): D3D's
-    # GPU-read word is filled once the executor has run everything submitted.
-    "RECOMP_D3D_CAUGHT_UP_FILL=1",
     "RECOMP_AC97_READY=1",
     "RECOMP_ETH_LINK=0",
-    "RECOMP_DVD_STRUCTURE=1",
     "RECOMP_USB=1",
     "RECOMP_TITLE_KEVENTS=1",
     "RECOMP_DISPATCH_GATE=1",
@@ -138,9 +139,6 @@ CANDIDATES = [
     "RECOMP_FLIP_PACING=1",
     "RECOMP_APU_SSL_ADVANCE=1",
     "RECOMP_ASYNC_IO=1",
-    "RECOMP_IO_APC_DEFER=1",
-    "RECOMP_PVIDEO=1",
-    "RECOMP_SKIP_MOVIES=1",
     # Bundles, tried as one candidate: GPU switches that each show nothing
     # alone on some titles (no frames until the pushbuffer runs AND vblank or
     # the one-CPU gate delivers its interrupt), so one at a time never keeps them.
@@ -155,26 +153,18 @@ CANDIDATES = [
     # the pushbuffer). The wait only blocks with TITLE_KEVENTS, only ends with
     # VBLANK and PGRAPH_TRAP raising the interrupt, and the far-behind test
     # reads the kick latch that only the dma walk writes: each alone shows
-    # nothing or hangs. Seen on a loading screen that never ended; with the
-    # read-callback fix the title reached its main menu.
+    # nothing or hangs. Seen on a loading screen that never ended.
     "RECOMP_PB_WALK=dma+RECOMP_TITLE_KEVENTS=1+RECOMP_PGRAPH_TRAP=1+RECOMP_VBLANK=1",
-    "RECOMP_PB_WALK=dma+RECOMP_TITLE_KEVENTS=1+RECOMP_PGRAPH_TRAP=1+RECOMP_VBLANK=1"
-    "+RECOMP_IO_APC_DEFER=1",
 ]
 
 # Switches that clear a stall a title hits only after drawing for a while,
-# so a --secs run ends before it and shows no gain: D3D's GPU-read word left
-# behind once the executor has caught up, two loader threads racing on a
-# many-core host, a movie waiting for the video overlay to take its frame, a
-# movie or its sound out of step with the vblank. Tried again, in runs as
-# long as the final one, when that run's frames stop (late_pass). Seen on a
-# title whose frames stopped about 95 s in, as its front-end movie opened:
-# the caught-up fill cleared it.
+# so a --secs run ends before it and shows no gain: two loader threads racing
+# on a many-core host, a movie or its sound out of step with the vblank. Tried
+# again, in runs as long as the final one, when that run's frames stop
+# (late_pass).
 LATE = [
-    "RECOMP_D3D_CAUGHT_UP_FILL=1",
     "RECOMP_GUEST_LOCK=1",
     "RECOMP_GUEST_CPUS=one",
-    "RECOMP_PVIDEO=1",
     "RECOMP_VBLANK=paced",
 ]
 
@@ -204,31 +194,6 @@ SPEED_GAIN = (0.10, 2.0)  # a faster run beats by 10% and by 2 frames a second
 # times a second, so a switch that lets the title open five times the files at
 # a few percent fewer flips got further, not less far.
 METRICS = ("alive", "files", "lit", "flips", "threads")
-
-
-def d3d_candidates(xbe):
-    """RECOMP_D3D_DEVICE, both ways, when tools.d3d_wait finds the title's
-    D3D device pointer: every title on the stock D3D library stalls at its
-    first GPU wait without it, and the address differs per title."""
-    if not os.path.isfile(xbe):
-        return []
-    try:
-        from tools.d3d_wait import find_offsets_in_xbe, switch_value
-        found, offs = find_offsets_in_xbe(xbe)
-    except Exception as e:   # no capstone, or not an XBE
-        print("tools.d3d_wait could not read %s (%s): skipping RECOMP_D3D_DEVICE" % (xbe, e))
-        return []
-    if not found:
-        return []
-    dev = "RECOMP_D3D_DEVICE=" + switch_value(found[0][0], offs)
-    print("%s: D3D device pointer found (tools.d3d_wait), tried first" % xbe)
-    # Past its GPU wait a title goes on to create its DirectSound object, which
-    # needs the APU: without RECOMP_AC97_READY the stock DSOUND library is left
-    # with a half-built object and crashes releasing it (seen on two titles in
-    # a row, same registers). So the GPU switches are also tried with it.
-    return [dev, "RECOMP_PB_EXEC=1+" + dev,
-            "RECOMP_PB_EXEC=1+%s+RECOMP_AC97_READY=1" % dev,
-            "RECOMP_PB_EXEC=1+%s+RECOMP_D3D_CAUGHT_UP=1" % dev]
 
 
 def not_in_exe(exe, tries):
@@ -495,25 +460,31 @@ def run_once(cmd, extra_env, secs, log_path, cwd=None):
 
 
 def active_switches(env_path):
-    """{KEY: VALUE} already on in recomp.env."""
+    """{KEY: VALUE} already on in recomp.env; a key's first line counts, as in
+    the runtime."""
     out = {}
     if env_path and os.path.exists(env_path):
         for line in read_log(env_path).splitlines():
             m = _ACTIVE.match(line)
             if m and not line.lstrip().startswith("#"):
-                out[m.group(1)] = m.group(2)
+                out.setdefault(m.group(1), m.group(2))
     return out
 
 
 def lock(env_path, kept, notes):
-    """Turn kept switches on in recomp.env: uncomment its line, or append."""
+    """Turn kept switches on in recomp.env: uncomment its line, or append. One
+    already on with another value is changed where it stands: the runtime takes
+    a switch's first line, so an appended one would not count."""
     text = read_log(env_path) if os.path.exists(env_path) else ""
     lines = text.splitlines()
     stamp = datetime.date.today().isoformat()
+    on = active_switches(env_path)
     for key, value in switches(kept).items():
+        if on.get(key) == value:
+            continue
         item = next(i for i in kept if (key, value) in pairs(i))
         note = "# env_probe %s: %s" % (stamp, notes[item])
-        pat = re.compile(r"^\s*#\s*%s\s*=" % re.escape(key))
+        pat = re.compile(r"^\s*%s%s\s*=" % ("" if key in on else r"#\s*", re.escape(key)))
         for i, line in enumerate(lines):
             if pat.match(line):
                 lines[i:i + 1] = [note, "%s=%s" % (key, value)]
@@ -721,14 +692,11 @@ def main(argv=None):
                          " picture: many titles reach their menu after --secs; when"
                          " its frames stop, the LATE switches get runs this long"
                          " (150; 0 = off)")
-    ap.add_argument("--xbe", default=os.path.join("game", "default.xbe"),
-                    help="the title's XBE, read for its D3D device pointer"
-                         " (game/default.xbe)")
     args = ap.parse_args(argv)
 
     on = active_switches(args.env)
     tries = ([c.strip() for c in args.only.split(",") if c.strip()]
-             or d3d_candidates(args.xbe) + CANDIDATES)
+             or CANDIDATES)
     for c in tries:
         if not all("=" in p for p in c.split("+")):
             print("skipped %r: want KEY=VALUE (or KEY=VALUE+KEY=VALUE)" % c)
@@ -856,8 +824,8 @@ def main(argv=None):
         print("Helped: %s" % ", ".join(kept))
     else:
         print("No new switch got the game further in %gs runs." % args.secs)
-    # The final run comes also when nothing new was kept: a later first_boot
-    # round has the earlier picks on in recomp.env already, and its picture
+    # The final run comes also when nothing new was kept: a later run has
+    # the earlier picks on in recomp.env already, and its picture
     # still says how far the title gets with them.
     if args.final_secs > args.secs:
         # The picks are judged in --secs runs, but a title often shows its menu
