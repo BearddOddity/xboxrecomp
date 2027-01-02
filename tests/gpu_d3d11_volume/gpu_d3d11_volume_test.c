@@ -22,6 +22,7 @@
 #define LONG_AT   0x31000u                         /* 16 x 4 x 2 */
 #define MIPS_AT   0x32000u                         /* 8 x 8 x 4 and its levels, a colour each */
 #define DXT_AT    0x33000u
+#define RED_AT    0x34000u
 #define POS_AT    0x40000u
 #define DIFF_AT   0x42000u
 #define TC_AT     0x44000u
@@ -251,6 +252,48 @@ static void scenes(void)
     compared("DXT1", 8 + (int)(s_st != 0), 2);
 }
 
+/* DOT_STR_3D: the three coordinates are dot products of stages 1 to 3 with the
+ * colour of stage 0, here red, so that they are each stage's s. */
+static void dotted(void)
+{
+    static const float c[6][2] = { {0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1} };
+    uint32_t i, st = s_st;
+    int x, y, bad = 0;
+
+    s_st = 3;
+    volume(TEX_AT, 0x06, 3, 3, 2, 1, WRAP, WRAP, WRAP, NEAREST);
+    for (i = 0; i < 16; i++)
+        memcpy(s_mem + RED_AT + 4 * i, &k_level[0], 4);
+    m(0x1B00, RED_AT); m(0x1B04, 1u | 2u << 4 | 0x12u << 8 | 1u << 16); m(0x1B08, 0x0303);
+    m(0x1B0C, 1u << 30); m(0x1B10, 16u << 16); m(0x1B14, NEAREST); m(0x1B1C, 4u << 16 | 4u);
+    m(0x1E74, 0); m(0x1E78, 0);                    /* colours as 0 to 1, all of stage 0 */
+    m(0x1E70, 1u | 0x11u << 5 | 0x11u << 10 | 0x0Du << 15);
+    for (i = 0; i < 6; i++) {
+        float p[3] = { c[i][0] * W, c[i][1] * H, 0 };
+        float t[4][4] = { { 0, 0, 0, 1 }, { c[i][0], 0, 0, 1 }, { c[i][1], 0, 0, 1 }, { c[i][0], 0, 0, 1 } };
+        memcpy(s_mem + POS_AT + 12 * i, p, 12);
+        memcpy(s_mem + TC_AT + 64 * i, t, 64);
+    }
+    for (i = 0; i < 4; i++) {
+        m(0x1744 + 4 * i, TC_AT + 16 * i);
+        m(0x1784 + 4 * i, 2 | (4 << 4) | (64 << 8));
+    }
+    m(0x1D90, 0xFF202020u); m(0x1D94, 0xF0);
+    m(0x17FC, 5); m(0x1810, 5u << 24); m(0x17FC, 0);
+    m(0x0130, 0);
+    for (y = 0; y < H; y++)
+        for (x = 0; x < W; x++)
+            if (pixel(x, y) != texel(x / 2, y / 2, x / 4) && !bad++)
+                printf("FAIL %s, DOT_STR_3D: (%d,%d) is %08X, want %08X\n", s_gpu ? "d3d11" : "rasteriser",
+                       x, y, pixel(x, y), texel(x / 2, y / 2, x / 4));
+    s_fail += bad != 0;
+    for (i = 0; i < 4; i++) {
+        m(0x1744 + 4 * i, TC_AT);
+        m(0x1784 + 4 * i, 2 | (4 << 4) | (16 << 8));
+    }
+    s_st = st;
+}
+
 /* 8 texels over 16 pixels shown `times` over. */
 static void levels(void)
 {
@@ -274,6 +317,7 @@ static void run(const char *who)
         if (s_gpu)
             levels();
     }
+    dotted();
     printf("%s: drawn\n", who);
     s_gpu = 1;
 }

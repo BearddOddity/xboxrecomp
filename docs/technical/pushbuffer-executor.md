@@ -268,7 +268,7 @@ the rasteriser's part are moff3tt's (upstream #403).
 ### Who had these first
 
 Visibility tests, polygon offset, border colour and mip limits were written for
-this back end without code from elsewhere, as were W-buffers, but others had them in their own
+this back end without code from elsewhere, but others had them in their own
 renderers before (upstream pull request, date of the commit):
 
 - visibility tests with D3D11 occlusion queries: Nico-D (#287, e4c81d6c,
@@ -278,16 +278,12 @@ renderers before (upstream pull request, date of the commit):
 - border colour in a D3D11 sampler: Nico-D (#287, 0894af89, 29 September 2026),
   then vladislavdonchev (#196, 79fa062c, 7 October), apexJCL (#184, 7fa26fec,
   16 October) and ThePhilosophicalOne (#346, ffcacaad, 14 November);
-- volume textures in D3D11, here also without their code: Nico-D (#287, efdf84e1, 1 October 2026), then
-  Ondrej Vanka (in #196, 832c5de2, 4 October), vladislavdonchev (#196, 874f36b4,
-  7 October) and apexJCL (#184, af5f4a84, 10 October);
 - polygon offset, and the mip level's bias, limits and anisotropy:
   vladislavdonchev (#196, 79fa062c, 7 October 2026). apexJCL had polygon offset
   on Metal and D3D11 (#184, 4e4e0b37, 6 November), and rtaranu put it on the CPU
-  rasteriser (#375, 27 November);
-- W-buffers: apexJCL, on Metal and D3D11 (#184, 4e4e0b37, 6 November 2026).
+  rasteriser (#375, 27 November).
 
-The same goes for the CPU rasteriser's opt-in parts:
+The same goes for the opt-in parts, on the CPU rasteriser and in this back end:
 
 - lines: vladislavdonchev (#196, 79fa062c, 7 October 2026), then apexJCL (#184,
   af5f4a84, 10 October), both on the GPU;
@@ -548,11 +544,10 @@ the CPU rasteriser draws as before.
   for integer targets alone, so the shader works them out from a copy of the
   target made on the graphics card before the batch: where triangles of one batch
   lie over each other, the later one does not see the earlier. Each such batch
-  costs a copy. `tests/gpu_d3d11_pixel_opt_in` compares 210 pictures with the CPU
-  rasteriser's.
+  costs a copy. `tests/gpu_d3d11_pixel_opt_in` compares them with the CPU
+  rasteriser.
 - **Not done yet:** `BRDF` stages, as on the CPU route. A vertex program that
-  writes constants
-  sees only its own vertex's writes.
+  writes constants sees only its own vertex's writes.
 - **Its 5 s lines** say what it drew, why targets were read back or uploaded,
   which textures were re-made most, and the milliseconds spent decoding,
   reading back, uploading and hashing: where to look when a title runs
