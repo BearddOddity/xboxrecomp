@@ -107,7 +107,7 @@ typedef struct {
     float    k1[9][4];
     uint32_t misc[4];       /* control, final0, final1, stage program */
     float    fogc[4];       /* fog colour, r g b */
-    uint32_t texon[4];      /* stage i: 1 has a texture, 2 alpha reads 1, 4 cube map,
+    uint32_t texon[4];      /* stage i: 1 has a texture, 2 alpha reads 1, 4 cube map, 8 volume,
                                GPU_STAGE_* and GPU_STAGE_CLIP */
     float    fill[4];       /* ps_fill's colour */
     float    uvx[4][4];     /* stage i: scale s, t and offset s, t into a render target */
