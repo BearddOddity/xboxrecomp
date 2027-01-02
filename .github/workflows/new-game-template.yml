@@ -8,6 +8,8 @@ on:
     paths:
       - "templates/new-game/**"
       - "tests/new_game_template/**"
+      - "tests/kernel_dvd_sectors/**"
+      - "tests/guest_context/**"
       - "src/kernel/**"
       - "src/platform/**"
       - ".github/workflows/new-game-template.yml"
@@ -50,3 +52,12 @@ jobs:
 
       - name: Start it, and crash it in every way
         run: ctest --test-dir build/new-game-template -C Release --output-on-failure
+
+      - name: The disc drive's sectors, and a title's own threads
+        shell: bash
+        run: |
+          for t in kernel_dvd_sectors guest_context; do
+            cmake -S "tests/$t" -B "build/$t"
+            cmake --build "build/$t" --config Release --parallel
+            ctest --test-dir "build/$t" -C Release --output-on-failure
+          done

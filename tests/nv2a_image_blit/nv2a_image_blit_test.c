@@ -6,13 +6,18 @@
  * black and the whole scene is gone.
  *
  * Each scene makes a source, copies it and draws the copy as a texture into
- * the surface the flip shows, where it has to be what the scene says. */
+ * the surface the flip shows, where it has to be what the scene says. Built
+ * with TEST_D3D11 (tests/gpu_d3d11_image_blit) every scene runs a second time
+ * on the D3D11 back end, where sources and copies stay on the GPU. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "nv2a_backend.h"
+#ifdef TEST_D3D11
+#include "gpu_d3d11.h"
+#endif
 
 #define W 64
 #define H 64
@@ -261,7 +266,7 @@ static void scene(int n)
     m(0x0130, 0);                                  /* FLIP_STALL: into guest memory */
 }
 
-static void run(void)
+static void run(const char *by)
 {
     int n;
     uint32_t x, y;
@@ -272,7 +277,7 @@ static void run(void)
         for (y = 0; y < H; y++)
             for (x = 0; x < W; x++)
                 if (shown(x, y) != (want(n, x, y) & 0xFFFFFFu) && !bad++)
-                    printf("FAIL %s: (%u,%u) is %06X, not %06X\n", k_name[n], x, y,
+                    printf("FAIL %s, %s: (%u,%u) is %06X, not %06X\n", by, k_name[n], x, y,
                            shown(x, y), want(n, x, y) & 0xFFFFFFu);
         s_fail += bad != 0;
     }
@@ -303,6 +308,39 @@ static void with_back_end(void)
     }
 }
 
+/* One that makes copies itself is asked first: 1 means the copy is made, 0
+ * that the executor makes it in guest memory. present_sync is not needed. */
+static int s_answer;
+static uint32_t s_asked;
+static int own_blit(const Nv2aBlit *b)
+{
+    s_asked += b->src_va && b->dst_va && b->src_pitch == PITCH && b->dst_pitch == PITCH
+               && b->w == W && b->h == H && b->bytes_per_pixel == 4;
+    return s_answer;
+}
+
+static void back_end_copies(void)
+{
+    static const Nv2aBackend own = { .blit = own_blit };
+    uint32_t v, want_v;
+
+    for (s_answer = 1; s_answer >= 0; s_answer--) {
+        memset(s_mem, 0, sizeof s_mem);
+        cpu_fill(CPU_AT);
+        s_asked = s_syncs = 0;
+        nv2a_backend_register_with_present_sync(&own, sync_source);
+        blit(A8R8G8B8, CPU_AT, PITCH, 0, 0, DST_AT, PITCH, 0, 0, W, H);
+        nv2a_backend_register(NULL);
+        memcpy(&v, s_mem + DST_AT + 5 * PITCH + 4 * 7, 4);
+        want_v = s_answer ? 0 : cpu_texel(7, 5);
+        if (s_asked != 1 || s_syncs || v != want_v) {
+            printf("FAIL a back end that answers %d: asked %u, %u syncs, %08X\n",
+                   s_answer, s_asked, s_syncs, v);
+            s_fail++;
+        }
+    }
+}
+
 /* Without the switch no copy is made. */
 static void switched_off(void)
 {
@@ -321,12 +359,25 @@ static void switched_off(void)
 
 int main(int argc, char **argv)
 {
+#ifdef TEST_D3D11
+    _putenv("RECOMP_RASTER_THREADS=1");
+    _putenv("RECOMP_GPU_BACKEND=d3d11");
+    _putenv("RECOMP_IMAGE_BLIT=1");
+#endif
     state();
     if (argc > 1 && !strcmp(argv[1], "off")) {
         switched_off();
     } else {
-        run();
+        run("rasteriser");
         with_back_end();
+        back_end_copies();
+#ifdef TEST_D3D11
+        if (!gpu_d3d11_backend_start()) {
+            printf("FAIL: the back end did not start\n");
+            return 1;
+        }
+        run("d3d11");
+#endif
     }
     printf(s_fail ? "%d scene(s) failed\n" : "image blit: ok\n", s_fail);
     return s_fail ? 1 : 0;
