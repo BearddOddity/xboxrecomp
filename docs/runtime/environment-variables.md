@@ -122,6 +122,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_TRAP_SPIN=0` | on | With the above: waits for the acknowledgement in 2 ms steps instead of polling, and answers D3D's PFB flush only once per step. | `xbox_memory_layout.c` |
 | `RECOMP_BUMP_ENV` | off | The CPU rasteriser draws the bump environment map stages (water, heat haze). Off, they read zero. The D3D11 back end always draws them. | `nv2a_pb_exec.c` |
 | `RECOMP_FFP_FLIP_NORMALS` | off | Lights the side of a fixed-function mesh that faces the viewer. Not hardware behaviour. | `nv2a_pb_exec.c` |
+| `RECOMP_FFP_FOG=1` | off | Fog for fixed-function batches: each vertex gets the distance `SET_FOG_GEN_MODE` asks for (radial, a plane, the specular alpha or the fog coordinate). Without it they are all at distance 0. | `nv2a_pb_exec.c` |
 | `RECOMP_CLIP_NEAR_Z` | on | `0` turns off the near-plane clip. | `nv2a_pb_exec.c` |
 | `RECOMP_SWIZZLED_RT` | on | `0` stops rendering into swizzled render targets. | `nv2a_pb_exec.c` |
 | `RECOMP_LINES=1` | off | Draws lines, and polygons whose fill mode is "line" as outlines. Without it lines draw nothing and outlines are filled. | `nv2a_pb_exec.c` |
