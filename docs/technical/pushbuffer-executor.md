@@ -510,6 +510,30 @@ the CPU rasteriser draws as before.
   slower on the GPU than on the CPU. The first line also counts constant
   buffers written and left alone, and how often the rings went round.
 
+## Lines
+
+With `RECOMP_LINES=1` the software rasteriser draws `LINES`, `LINE_LOOP` and
+`LINE_STRIP`, and outlines triangles, quads and polygons whose
+`SET_FRONT_POLYGON_MODE` or `SET_BACK_POLYGON_MODE` is "line". Without the
+switch lines draw nothing and outlines are filled. The rules are a console's,
+read off the pictures published with `nxdk_pgraph_tests` ("Line width"):
+
+- **Shape.** A rectangle around the segment, square at both ends, with the ends
+  cut to sixteenths of a pixel. A pixel is drawn when its middle is inside.
+- **Width.** `SET_LINE_WIDTH` eighths of a pixel, but the hardware takes
+  `max(|dx|, |dy|) + min(|dx|, |dy|) / 2` for the length of the segment, so a
+  slanted line is a little wider. Width 0 draws nothing. A value over nine bits
+  changes nothing.
+- **On a side.** A middle exactly on a side counts on the right, or on top of a
+  level line.
+- **Outlines.** A quad and a polygon have no inner lines. The triangles of a
+  strip or fan each have all three.
+
+Colours and coordinates run along a line and do not change across it. Lines have
+their own polygon offset switch and are never culled; an outlined polygon is.
+A back end gets a line as two triangles, culling off. Smooth lines and edge flags
+are not done. `tests/nv2a_lines` checks it against the console's pictures.
+
 ## Switches
 
 | Variable | Does |
@@ -523,6 +547,25 @@ the CPU rasteriser draws as before.
 | `RECOMP_TEX_ANISO` | `8` or `16`: anisotropic filtering on the CPU rasteriser, implies `RECOMP_TEX_BILINEAR`. Up to that many bilinear taps along the longer of a pixel's two texel gradients, so a floor or wall seen at a slant averages along its stretched axis instead of aliasing. Any other value leaves it off. Gradients are exact per triangle for pixel-position batches and taken one pixel over on the perspective path, which costs two more texture-coordinate evaluations per pixel, so it is slower. No mip levels. Off by default |
 | `RECOMP_FFP_FLIP_NORMALS` | light the side of a fixed-function mesh that faces the viewer, even when the title left two-sided lighting off. Not hardware behaviour: a compatibility option for a game project to turn on, off by default |
 | `RECOMP_STRIP_ALT_WINDING` | emit every odd triangle of a triangle strip with its first two vertices swapped, so all of a strip's triangles wind the same way, as a strip does on hardware. Off by default: the executor emits `(i, i+1, i+2)` for every `i`. A back end that culls, or lights two-sided, from the winding drops or back-lights every second strip triangle without it |
+
+## W-Buffers
+
+With `SET_CONTROL0` bit 16 (`Z_PERSPECTIVE_ENABLE`, Direct3D's `D3DZB_USEW`) the
+depth buffer holds the clip w. `RECOMP_WBUFFER=1` obeys it; without the switch,
+depth is the window z for every title. The rules, read off the console pictures
+of [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) (suite
+"W buffering") and kept in `nv2a_wbuffer.h`:
+
+- 1/w is linear on the screen; the depth is 1 over it, rounded down.
+- `SET_CLIP_MIN`/`MAX` are limits on w. z is not looked at, so it does not clip
+  at the near plane either.
+- Polygon offset adds its bias in depth steps. Its slope is one number per
+  triangle, w's slope where the console starts to draw it, although w's slope
+  changes from pixel to pixel. Thin slivers start elsewhere on the console in a
+  way that is not known, so their offset can differ.
+
+A back end is told through `Nv2aRenderState.w_buffer`. Not covered: float depth
+formats, and batches drawn without a transform, which keep z.
 
 ## The DMA Walk Is Opt-In
 

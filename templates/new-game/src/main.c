@@ -392,11 +392,17 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
 
 static void install_crash_handler(void)
 {
+    int tries;
+
     /* Load symbols up front rather than from inside the handler: at fault
      * time the process is already in a bad way, and SymInitialize
-     * allocates. Failure is not fatal -- the handler prints offsets. */
+     * allocates. Failure is not fatal -- the handler prints offsets. But ask
+     * again first: in up to one start out of three it fails (0xC0000004, a
+     * buffer of its own had the wrong size), and works the next time. */
     SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
-    SymInitialize(GetCurrentProcess(), NULL, TRUE);
+    for (tries = 0; tries < 10; tries++)
+        if (SymInitialize(GetCurrentProcess(), NULL, TRUE))
+            break;
     AddVectoredExceptionHandler(1, veh_handler);
 }
 #else
@@ -449,7 +455,9 @@ static void install_crash_handler(void)
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);   /* macOS reports a protected page so */
-    sigaction(SIGFPE, &sa, NULL);   /* a division by zero, whole numbers too */
+    /* A division by zero, whole numbers too. Not on ARM (a Mac with an M chip):
+     * the answer is 0 there, and the game goes on. */
+    sigaction(SIGFPE, &sa, NULL);
 }
 #endif
 
