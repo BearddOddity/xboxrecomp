@@ -124,6 +124,9 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_CLIP_NEAR_Z` | on | `0` turns off the near-plane clip. | `nv2a_pb_exec.c` |
 | `RECOMP_SWIZZLED_RT` | on | `0` stops rendering into swizzled render targets. | `nv2a_pb_exec.c` |
 | `RECOMP_LINES=1` | off | Draws lines, and polygons whose fill mode is "line" as outlines. Without it lines draw nothing and outlines are filled. | `nv2a_pb_exec.c` |
+| `RECOMP_DEPTH_REPLACE=1` | off | Obeys depth replacement (`texm3x2depth`), which takes a pixel's depth from two textures. Off, depth is the triangle's. A back end is told. | `nv2a_pb_exec.c` |
+| `RECOMP_FLAT_SHADING=1` | off | Obeys flat shading (`D3DRS_SHADEMODE`): one colour for a whole primitive. Off, colours always blend. | `nv2a_pb_exec.c` |
+| `RECOMP_WINDOW_CLIP=1` | off | Obeys the eight clip rectangles (`SetScissors`). Off, only the surface clip counts. A back end is told. | `nv2a_pb_exec.c` |
 | `RECOMP_NO_COMBINERS` | off | Skips the register combiners. | `nv2a_pb_exec.c` |
 | `RECOMP_NO_VSH` | off | Skips vertex programs. | `nv2a_pb_exec.c` |
 | `RECOMP_RASTER_THREADS=N` | auto | Worker threads for the software rasteriser, on Windows and POSIX. | `nv2a_pb_exec.c` |
@@ -133,15 +136,18 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_PB_CONST_FAST=0` | on | Sends every `SET_TRANSFORM_CONSTANT` word through the general dispatcher. | `nv2a_pb_exec.c` |
 | `RECOMP_RASTER_TEST` | off | Bring-up aid: draws a magenta triangle after every clear, to prove the rasteriser and presenter work. | `nv2a_pb_exec.c` |
 | `RECOMP_FFP_TRACE` | off | Matrix and first vertices of the first fixed-function batches. | `nv2a_pb_exec.c` |
+| `RECOMP_LOGIC_OP=1` | off | Obeys logic ops (`D3DRS_LOGICOP`): XOR and the like between a pixel and what is under it, instead of blending. Off, they are ignored. | `nv2a_pb_exec.c` |
 | `RECOMP_VSH_TRACE=N` | 0 | Prints N vertex-program batches. | `nv2a_pb_exec.c` |
 | `RECOMP_VSH_DUMP` | off | Vertex-program constant traffic. | `nv2a_vsh_interp.c` |
 | `RECOMP_FRAME_TRACE` | off | Traces one frame in detail. | `nv2a_pb_exec.c` |
 | `RECOMP_FRAME_TRACE_METHODS` | off | With the above: every method of the traced frame, less the bulk uploads. | `nv2a_pb_exec.c` |
 | `RECOMP_VOLUME_TEXTURES=1` | off | Samples textures of three dimensions by all three coordinates. Off, such a texture is read as if it had two. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_STATE` | off | Texture state per report. | `nv2a_pb_exec.c` |
+| `RECOMP_TEXEL_KILL=1` | off | Obeys alpha kill and colour keys (`D3DTSS_ALPHAKILL`, `D3DTSS_COLORKEYOP`), which cut pixels out by their texel. Off, they are ignored. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_DUMP=<prefix>` | off | Writes each distinct texture as a BMP, first use only. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_DUMP_EVERY=N` | 0 | Dumps every Nth texture bind instead. | `nv2a_pb_exec.c` |
 | `RECOMP_FB_DUMP=<prefix>` | off | Writes the draw surface as a BMP at each report. | `nv2a_pb_exec.c`, `fb_present.c` |
+| `RECOMP_DEPTH_CLEAR_RECT=1` | off | Clears depth only where the title asks (`SET_CLEAR_RECT`), as two players on one screen need. Off, every depth clear fills the whole buffer. | `nv2a_pb_exec.c` |
 | `RECOMP_FB_DUMP_FLIPS` | off | `1` dumps every flip; any other value names a file whose existence turns dumping on. | `nv2a_pb_exec.c` |
 | `RECOMP_FIND_NAN` | off | Scans for NaN matrices at every report. | `nv2a_pb_exec.c` |
 | `RECOMP_WBUFFER=1` | off | Obeys a title's W-buffer (`D3DZB_USEW`): depth is the clip w and not z. Off, depth is always z. | `nv2a_pb_exec.c` |

@@ -105,6 +105,13 @@ typedef struct {
      * has, and its wrap mode along them; 0 otherwise. It is read with all of
      * s t r, divided by q. Appended last. */
     uint32_t depth, addr_w;
+    /* Texels that drop a pixel, depth and all, whether or not the combiners use
+     * the stage. Bit 2, alpha kill: where the stage reads an alpha of 0. Bits
+     * 0-1, colour key: a nearest texel equal to color_key (A8R8G8B8; alpha
+     * not compared for a format without one) loses its alpha (1), loses its
+     * alpha and colour (2) or drops the pixel (3). Only ever set under
+     * RECOMP_TEXEL_KILL=1. Appended last. */
+    uint32_t texel_kill, color_key;
 } Nv2aTexture;
 
 typedef struct {
@@ -149,6 +156,20 @@ typedef struct {
      * (past the depth, stencil and alpha tests) add to this count. 0: none, as
      * always in clear(). See nv2a_backend_set_zpass_result. Appended last. */
     uint32_t zpass_id;
+    /* How the drawn colour and the one there combine bit by bit, in place of
+     * blending: GL_CLEAR 0x1500 .. GL_SET 0x150F; 0: not at all. Only ever set
+     * under RECOMP_LOGIC_OP=1. Appended last. */
+    uint32_t logic_op;
+    /* The stage (2 or 3) in DOT_ZW mode that gives a pixel its depth: the dot
+     * product of the stage before it over its own, in depth steps rounded down.
+     * A pixel outside depth_min .. depth_max is not drawn. 0: depth is the
+     * triangle's. Only ever set under RECOMP_DEPTH_REPLACE=1. */
+    uint32_t depth_replace_stage;
+    /* 1: draw only inside one of these eight rectangles, 2: only outside all of
+     * them, 0: anywhere. Surface pixels, x0 y0 x1 y1, x1 and y1 excluded. For
+     * draws, not for clears. Only ever set under RECOMP_WINDOW_CLIP=1. */
+    uint32_t window_clip;
+    int32_t  window_clip_rects[8][4];
 } Nv2aRenderState;
 
 /* What the NV2A's pixel pipeline sees per vertex, for a back end that emulates
