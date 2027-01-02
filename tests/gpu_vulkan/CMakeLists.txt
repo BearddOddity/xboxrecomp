@@ -13,6 +13,10 @@ foreach(t IN ITEMS "scenes;${CMAKE_CURRENT_SOURCE_DIR}/gpu_vulkan_test.c"
                    "shadow-map;${SDK}/tests/gpu_d3d11_shadow_map/gpu_d3d11_shadow_map_test.c"
                    "dot-stages;${SDK}/tests/gpu_d3d11_dot_stages/gpu_d3d11_dot_stages_test.c"
                    "state;${SDK}/tests/gpu_d3d11_state/gpu_d3d11_state_test.c"
+                   "depth-resize;${SDK}/tests/gpu_d3d11_depth_resize/gpu_d3d11_depth_resize_test.c"
+                   "w-buffer;${SDK}/tests/gpu_d3d11_w_buffer/gpu_d3d11_w_buffer_test.c"
+                   "volume;${SDK}/tests/gpu_d3d11_volume/gpu_d3d11_volume_test.c"
+                   "pixel-opt-in;${SDK}/tests/gpu_d3d11_pixel_opt_in/gpu_d3d11_pixel_opt_in_test.c"
                    "image-blit;${SDK}/tests/nv2a_image_blit/nv2a_image_blit_test.c")
     list(GET t 0 name)
     list(GET t 1 file)
@@ -28,9 +32,7 @@ foreach(t IN ITEMS "scenes;${CMAKE_CURRENT_SOURCE_DIR}/gpu_vulkan_test.c"
         if(name STREQUAL "image-blit")          # its pictures on a back end too
             target_compile_definitions(${exe} PRIVATE TEST_D3D11)
         endif()
-        if(name STREQUAL "state")
-            target_compile_definitions(${exe} PRIVATE TEST_BACK_END)
-        endif()
+        target_compile_definitions(${exe} PRIVATE TEST_BACK_END)
         if(kind)
             target_compile_definitions(${exe} PRIVATE GPU_VULKAN_LEAST)
         endif()

@@ -28,17 +28,26 @@ function(gpu_vulkan_sources target)
             COMMAND gpu-hlsl-write ${out}/pipeline.hlsl
             DEPENDS gpu-hlsl-write)
         set(made)
-        # The registers b0, t0 and s0 become bindings 0, 10 and 20.
-        foreach(e IN ITEMS "vert;vs_screen" "vert;vs_quad" "frag;ps_comb" "frag;ps_fill")
+        # The registers b0, t0 and s0 become bindings 0, 10 and 30. The third word
+        # names the version with the executor's opt-in parts (gpu_hlsl.h).
+        foreach(e IN ITEMS "vert;vs_screen" "vert;vs_quad" "frag;ps_fill"
+                           "frag;ps_comb" "frag;ps_comb_w" "frag;ps_comb_z"
+                           "frag;ps_comb;_opt" "frag;ps_comb_w;_opt" "frag;ps_comb_z;_opt")
             list(GET e 0 stage)
             list(GET e 1 entry)
-            add_custom_command(OUTPUT ${out}/gpu_vulkan_${entry}.h
-                COMMAND ${GLSLANG_VALIDATOR} -D -V -Os --target-env vulkan1.1 -S ${stage} -e ${entry}
+            set(opt)
+            set(def)
+            if(e MATCHES "_opt$")
+                set(opt _opt)
+                set(def -DGPU_OPT_IN=1)
+            endif()
+            add_custom_command(OUTPUT ${out}/gpu_vulkan_${entry}${opt}.h
+                COMMAND ${GLSLANG_VALIDATOR} -D ${def} -V -Os --target-env vulkan1.1 -S ${stage} -e ${entry}
                         --auto-map-locations --shift-cbuffer-binding 0 --shift-texture-binding 10
-                        --shift-sampler-binding 20 --vn spv_${entry}
-                        -o ${out}/gpu_vulkan_${entry}.h ${out}/pipeline.hlsl
+                        --shift-sampler-binding 30 --vn spv_${entry}${opt}
+                        -o ${out}/gpu_vulkan_${entry}${opt}.h ${out}/pipeline.hlsl
                 DEPENDS ${out}/pipeline.hlsl)
-            list(APPEND made ${out}/gpu_vulkan_${entry}.h)
+            list(APPEND made ${out}/gpu_vulkan_${entry}${opt}.h)
         endforeach()
         add_custom_target(gpu-vulkan-shaders DEPENDS ${made})
     endif()

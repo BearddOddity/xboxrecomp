@@ -5,6 +5,9 @@
  *
  * The vertices' window z is the same everywhere, or out of range, so a renderer
  * that still goes by z fails every scene. */
+#if defined(_WIN32) && !defined(TEST_BACK_END)
+#define TEST_BACK_END               /* tests/gpu_vulkan: these pictures on Vulkan */
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -254,7 +257,7 @@ static void run(const char *who)
 
 int main(void)
 {
-#ifdef _WIN32
+#ifdef TEST_BACK_END
     _putenv("RECOMP_RASTER_THREADS=1");
     _putenv("RECOMP_WBUFFER=1");
     _putenv("RECOMP_GPU_BACKEND=d3d11");
@@ -264,7 +267,7 @@ int main(void)
 #endif
     state();
     run("rasteriser");
-#ifdef _WIN32
+#ifdef TEST_BACK_END
     if (!gpu_d3d11_backend_start()) {
         printf("FAIL: the back end did not start\n");
         return 1;

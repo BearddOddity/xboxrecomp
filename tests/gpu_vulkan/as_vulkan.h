@@ -8,9 +8,9 @@
 
 static inline int as_vulkan_putenv(const char *s)
 {
-    static char keep[8][64];
+    static char keep[16][64];
     static int n;
-    char *k = keep[n++ & 7];
+    char *k = keep[n++ & 15];
     snprintf(k, sizeof keep[0], "%s", strcmp(s, "RECOMP_GPU_BACKEND=d3d11") ? s : "RECOMP_GPU_BACKEND=vulkan");
 #ifdef _WIN32
     return _putenv(k);
@@ -19,6 +19,14 @@ static inline int as_vulkan_putenv(const char *s)
 #endif
 }
 #define _putenv as_vulkan_putenv
+
+static inline int as_vulkan_putenv_s(const char *name, const char *value)
+{
+    char s[64];
+    snprintf(s, sizeof s, "%s=%s", name, value);
+    return as_vulkan_putenv(s);
+}
+#define _putenv_s as_vulkan_putenv_s
 
 static inline int as_vulkan_start(void) { return gpu_vulkan_backend_start() == GPU_VULKAN_ON; }
 #define gpu_d3d11_backend_start as_vulkan_start

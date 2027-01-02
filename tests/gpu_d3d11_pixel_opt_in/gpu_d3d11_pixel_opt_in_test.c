@@ -8,6 +8,9 @@
  *   - logic ops, on 32-bit and 16-bit surfaces;
  *   - alpha kill and colour keys: the colour, and that no depth is left behind;
  *   - depth replacement, with both depth formats. */
+#if defined(_WIN32) && !defined(TEST_BACK_END)
+#define TEST_BACK_END               /* tests/gpu_vulkan: these pictures on Vulkan */
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -403,7 +406,7 @@ static void run(int check)
 
 static void sw(const char *name)
 {
-#ifdef _WIN32
+#ifdef TEST_BACK_END
     _putenv_s(name, "1");
 #else
     setenv(name, "1", 1);
@@ -417,7 +420,7 @@ int main(void)
 
     sw("RECOMP_RASTER_THREADS");
     sw("RECOMP_WINDOW_CLIP"); sw("RECOMP_LOGIC_OP"); sw("RECOMP_TEXEL_KILL"); sw("RECOMP_DEPTH_REPLACE");
-#ifdef _WIN32
+#ifdef TEST_BACK_END
     _putenv_s("RECOMP_GPU_BACKEND", "d3d11");
 #endif
     textures();
@@ -440,7 +443,7 @@ int main(void)
     program();
     run(0);
     printf("%u pictures by the rasteriser\n", s_shots);
-#ifdef _WIN32
+#ifdef TEST_BACK_END
     if (!gpu_d3d11_backend_start()) {
         printf("FAIL: the back end did not start\n");
         return 1;

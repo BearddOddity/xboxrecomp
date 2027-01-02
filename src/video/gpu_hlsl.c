@@ -401,7 +401,8 @@ static const char k_pipeline[] =
 /* Batches the executor transformed (fixed function, pre-transformed, or a
  * vertex program run on the CPU): surface pixels, window z and 1/w. A 1/w of
  * 0 (a pre-transformed quad that gives none) draws at w = 1. A w-buffer rounds
- * down to whole steps: a whole w must not come back from 1/w a little smaller. */
+ * down to whole steps: a whole w must not come back from 1/w a little smaller.
+ * A back end without gs_cull gives what it would work out (wr) after the fog. */
 "struct SIn {\n"
 "  float4 pos : POSITION;\n"
 "  float4 d0 : COLOR0;\n"
@@ -416,7 +417,9 @@ static const char k_pipeline[] =
 "  float rhw = i.pos.w;\n"
 "  float w = (rhw != 0 && !isinf(rhw) && rhw == rhw) ? 1.0 / rhw : 1.0;\n"
 "  if (zclip.w >= 2 && abs(w - round(w)) < w * 2e-7) w = round(w);\n"
-"  return vout(i.pos.x, i.pos.y, i.pos.z, w, i.d0, i.d1, i.fog.x, i.t0, i.t1, i.t2, i.t3);\n"
+"  VOut o = vout(i.pos.x, i.pos.y, i.pos.z, w, i.d0, i.d1, i.fog.x, i.t0, i.t1, i.t2, i.t3);\n"
+"  o.wr = float4(i.fog.yzw, 0);\n"
+"  return o;\n"
 "}\n"
 /* nv2a_wbuffer_slope(), which says where its rule is from: one slope of w for
  * the triangle, at the 2x2 block where its topmost corner is. A corner behind

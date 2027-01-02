@@ -6,6 +6,9 @@
  *
  * The rasteriser reads mip level 0 only, so the levels are checked on the back
  * end alone. */
+#if defined(_WIN32) && !defined(TEST_BACK_END)
+#define TEST_BACK_END               /* tests/gpu_vulkan: these pictures on Vulkan */
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -117,7 +120,10 @@ static void textures(void)
 #define NEAREST (1u << 24 | 1u << 16)
 #define LINEAR  (2u << 24 | 2u << 16)
 enum { WRAP = 1, MIRROR, CLAMP, BORDER };
-#define BORDER_COLOUR 0xFF8020FFu
+#ifndef ANY_BORDER
+#define ANY_BORDER 1                /* a border takes any colour */
+#endif
+#define BORDER_COLOUR (ANY_BORDER ? 0xFF8020FFu : 0xFFFFFFFFu)
 
 static uint32_t s_st;                              /* the stage the scenes use */
 
@@ -240,7 +246,9 @@ static void scenes(void)
         texels("third axis, q 4,", i, 8, 8, 4, WRAP, CLAMP, i, 0, 1, -0.5f, 1.5f, -1, 2, 4);
     }
     volume(LONG_AT, 0x06, 4, 2, 1, 1, MIRROR, WRAP, CLAMP, NEAREST);
-    texels("sides of three lengths", 0, 16, 4, 2, MIRROR, WRAP, CLAMP, 0, 2, 0, 2, 0, 1, 1);
+    /* A quarter of a texel along: no pixel lies between two texels, where a card
+     * may take either. */
+    texels("sides of three lengths", 0, 16, 4, 2, MIRROR, WRAP, CLAMP, 0.015625f, 2.015625f, 0, 2, 0, 1, 1);
 
     for (i = WRAP; i <= BORDER; i++) {
         volume(TEX_AT, 0x06, 3, 3, 2, 1, (uint32_t)i, WRAP, (uint32_t)i, LINEAR);
@@ -346,7 +354,7 @@ static void state(void)
 
 int main(void)
 {
-#ifdef _WIN32
+#ifdef TEST_BACK_END
     _putenv("RECOMP_RASTER_THREADS=1");
     _putenv("RECOMP_VOLUME_TEXTURES=1");
     _putenv("RECOMP_GPU_BACKEND=d3d11");
@@ -356,7 +364,7 @@ int main(void)
 #endif
     state();
     run("rasteriser");
-#ifdef _WIN32
+#ifdef TEST_BACK_END
     if (!gpu_d3d11_backend_start()) {
         printf("FAIL: the back end did not start\n");
         return 1;
