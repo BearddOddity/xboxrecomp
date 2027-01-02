@@ -159,7 +159,7 @@ if(WIN32)
     target_link_options(${PROJECT_NAME} PRIVATE
         $<IF:$<BOOL:${MSVC}>,/STACK:8388608,-Wl$<COMMA>--stack$<COMMA>8388608>)
 else()
-    # Linux and macOS: SDL2, OpenGL and OpenSSL come with the xboxrecomp target.
+    # Linux and macOS: SDL2 and OpenGL come with the xboxrecomp target.
     # The exported symbols are what names that function here (dladdr).
     set_target_properties(${PROJECT_NAME} PROPERTIES ENABLE_EXPORTS ON)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})

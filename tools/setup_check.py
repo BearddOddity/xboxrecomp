@@ -63,7 +63,7 @@ def _py():
 
 # One command that brings everything the native build needs (check_posix_libs).
 POSIX_FIX = {"Linux": "Run: bash tools/linux/install_deps.sh",
-             "Darwin": "Run: brew install cmake sdl2 libepoxy pkg-config openssl@3  "
+             "Darwin": "Run: brew install cmake sdl2 libepoxy pkg-config  "
                        "(Homebrew itself: https://brew.sh)"}
 
 
@@ -183,19 +183,7 @@ def check_test_compiler(system, which=shutil.which):
                  "none; the lifter tests will SKIP instead of run", fix)
 
 
-def openssl_keg(folders=None):
-    """Homebrew's own folder for openssl@3, or None. Homebrew leaves it out of the
-    folders pkg-config and CMake search. src/kernel/CMakeLists.txt has the same list."""
-    if folders is None:
-        folders = [os.environ.get("HOMEBREW_PREFIX"), "/opt/homebrew", "/usr/local"]
-    for folder in filter(None, folders):
-        keg = Path(folder, "opt", "openssl@3")
-        if (keg / "include" / "openssl").is_dir():
-            return keg
-    return None
-
-
-def check_posix_libs(system, which=shutil.which, run=_run, keg=openssl_keg):
+def check_posix_libs(system, which=shutil.which, run=_run):
     if system not in ("Linux", "Darwin"):
         return []
     fix = POSIX_FIX[system]
@@ -204,12 +192,9 @@ def check_posix_libs(system, which=shutil.which, run=_run, keg=openssl_keg):
         out.append(Check(FAIL, "Build tool", "no make or ninja found",
                          "Run: xcode-select --install" if system == "Darwin" else fix))
     if not which("pkg-config"):     # the build itself looks libepoxy up with it
-        return out + [Check(FAIL, "SDL2 / libepoxy / OpenSSL", "pkg-config not found", fix)]
-    for pkg in ("sdl2", "epoxy", "openssl"):
+        return out + [Check(FAIL, "SDL2 / libepoxy", "pkg-config not found", fix)]
+    for pkg in ("sdl2", "epoxy"):
         v = (run(["pkg-config", "--modversion", pkg]) or "").strip()
-        if pkg == "openssl" and system == "Darwin" and not parse_version(v) and keg():
-            v = (run(["pkg-config", "--modversion",
-                      str(keg() / "lib" / "pkgconfig" / "libcrypto.pc")]) or "").strip()
         if parse_version(v):
             out.append(Check(PASS, f"Library: {pkg}", v))
         else:

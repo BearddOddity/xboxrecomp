@@ -124,7 +124,7 @@ This works on Debian, Ubuntu, Arch, Fedora and the systems based on them.
 
 1. Install [Homebrew](https://brew.sh), then the tools:
    ```bash
-   brew install python git cmake sdl2 libepoxy pkg-config openssl@3
+   brew install python git cmake sdl2 libepoxy pkg-config
    ```
 2. Download xboxrecomp:
    ```bash

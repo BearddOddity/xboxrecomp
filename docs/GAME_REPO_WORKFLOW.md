@@ -29,7 +29,7 @@ What each system needs first. `start.py` checks it, names what is missing and gi
 |---|---|
 | Windows | [Python](https://www.python.org/downloads/), [Git](https://git-scm.com/), [CMake](https://cmake.org/download/) and Visual Studio 2022 with **Desktop development with C++** |
 | Linux | Python 3.10+ and Git from your package manager, then `bash tools/linux/install_deps.sh` in the SDK folder (Debian, Ubuntu, Arch, Fedora) |
-| macOS | [Homebrew](https://brew.sh), then `brew install python cmake sdl2 libepoxy pkg-config openssl@3` |
+| macOS | [Homebrew](https://brew.sh), then `brew install python cmake sdl2 libepoxy pkg-config` |
 
 The one Python package the tools need is not on the list: `start.py` keeps it in `.venv` inside the SDK folder. Pictures come from Direct3D 11 on Windows and OpenGL on Linux and macOS, where fewer games have been tried. Use an Apple Silicon Mac if you can: on an Intel one the runtime does not emulate the sound chip or the USB pads, so a game that waits for either stops there.
 

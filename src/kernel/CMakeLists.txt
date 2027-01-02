@@ -50,19 +50,9 @@ if(WIN32)
     # include path that "platform/xbox_winnt.h" resolves against.
     target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
 else()
-    # Linux and macOS: platform layer (POSIX host primitives) + OpenSSL for crypto.
-    # Homebrew leaves openssl@3 out of the folders CMake searches.
-    # tools/setup_check.py has the same list.
-    if(APPLE AND NOT OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR})
-        foreach(brew "$ENV{HOMEBREW_PREFIX}" /opt/homebrew /usr/local)
-            if(brew AND IS_DIRECTORY "${brew}/opt/openssl@3/include/openssl")
-                set(OPENSSL_ROOT_DIR "${brew}/opt/openssl@3")
-                break()
-            endif()
-        endforeach()
-    endif()
-    find_package(OpenSSL REQUIRED)
-    target_link_libraries(xbox_kernel PUBLIC platform OpenSSL::Crypto)
+    # Linux and macOS: the platform layer (POSIX host primitives). The crypto
+    # exports are plain C in kernel_crypto.c.
+    target_link_libraries(xbox_kernel PUBLIC platform)
 endif()
 
 if(MSVC)
