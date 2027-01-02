@@ -8328,6 +8328,34 @@ static void bridge_DbgPrompt(void)
     g_eax = 0;
 }
 
+/* A bridge that only answers its call ends in BRIDGE_NOT_IMPLEMENTED. The
+ * first call of each prints one line with the caller. The answer is 0, which
+ * reads as success where the export returns an NTSTATUS; those pass the
+ * status RECOMP_KERNEL_UNIMPL_FAIL=1 answers instead. The others pass 0.
+ * tools/kernel_audit/coverage.py counts a bridge that uses this as missing. */
+static void bridge_not_implemented(const char *name, int *told, uint32_t status)
+{
+    static int fail = -1;
+
+    if (fail < 0) {
+        const char *e = getenv("RECOMP_KERNEL_UNIMPL_FAIL");
+        fail = e && *e && *e != '0';
+    }
+    g_eax = fail ? status : 0;
+    if (!*told) {
+        *told = 1;
+        fprintf(stderr, "  [KERNEL] %s is not implemented (called from 0x%08X),"
+                " returning 0x%08X\n", name, g_xbox_kernel_caller, g_eax);
+        fflush(stderr);
+    }
+}
+/* __func__ without its "bridge_". */
+#define BRIDGE_NOT_IMPLEMENTED(status)                                        \
+    do {                                                                      \
+        static int told;                                                      \
+        bridge_not_implemented(__func__ + 7, &told, (uint32_t)(status));      \
+    } while (0)
+
 /* --- DbgUnLoadImageSymbols (ordinal 11, 3 args = 12 bytes) --- */
 static void bridge_DbgUnLoadImageSymbols(void)
 {
@@ -8793,7 +8821,7 @@ static void bridge_IoBuildAsynchronousFsdRequest(void)
     (void)STACK_ARG(4);
     (void)STACK_ARG(5);
     (void)STACK_ARG(6);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- IoCheckShareAccess (ordinal 63, 5 args = 20 bytes) --- */
@@ -9180,7 +9208,7 @@ static void bridge_KeInsertByKeyDeviceQueue(void)
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeInsertDeviceQueue (ordinal 115, 2 args = 8 bytes) --- */
@@ -9188,7 +9216,7 @@ static void bridge_KeInsertDeviceQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeInsertHeadQueue (ordinal 116, 2 args = 8 bytes) --- */
@@ -9196,7 +9224,7 @@ static void bridge_KeInsertHeadQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeInsertQueue (ordinal 117, 2 args = 8 bytes) --- */
@@ -9204,7 +9232,7 @@ static void bridge_KeInsertQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeInsertQueueApc (ordinal 118, 4 args = 16 bytes) --- */
@@ -9247,14 +9275,14 @@ static void bridge_KeRemoveByKeyDeviceQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeRemoveDeviceQueue (ordinal 134, 1 arg = 4 bytes) --- */
 static void bridge_KeRemoveDeviceQueue(void)
 {
     (void)STACK_ARG(0);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeRemoveEntryDeviceQueue (ordinal 135, 2 args = 8 bytes) --- */
@@ -9262,14 +9290,14 @@ static void bridge_KeRemoveEntryDeviceQueue(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeRemoveQueue (ordinal 136, 1 arg = 4 bytes) --- */
 static void bridge_KeRemoveQueue(void)
 {
     (void)STACK_ARG(0);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeRemoveQueueDpc (ordinal 137, 1 arg = 4 bytes) ---
@@ -9281,7 +9309,7 @@ static void bridge_KeRemoveQueue(void)
 static void bridge_KeRundownQueue(void)
 {
     (void)STACK_ARG(0);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* --- KeSetEventBoostPriority (ordinal 146, 2 args = 8 bytes) --- */
@@ -9445,7 +9473,7 @@ static void bridge_NtCreateIoCompletion(void)
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtCreateTimer (ordinal 194, 3 args = 12 bytes)
@@ -9484,7 +9512,7 @@ static void bridge_NtOpenDirectoryObject(void)
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtProtectVirtualMemory (ordinal 204, 4 args = 16 bytes)
@@ -9532,7 +9560,7 @@ static void bridge_NtQueryDirectoryObject(void)
     (void)STACK_ARG(4);
     (void)STACK_ARG(5);
     (void)STACK_ARG(6);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQueryEvent (ordinal 209, 4 args = 16 bytes) --- */
@@ -9542,7 +9570,7 @@ static void bridge_NtQueryEvent(void)
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQueryIoCompletion (ordinal 212, 5 args = 20 bytes) --- */
@@ -9553,7 +9581,7 @@ static void bridge_NtQueryIoCompletion(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQueryMutant (ordinal 213, 5 args = 20 bytes) --- */
@@ -9564,7 +9592,7 @@ static void bridge_NtQueryMutant(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQuerySemaphore (ordinal 214, 5 args = 20 bytes) --- */
@@ -9575,7 +9603,7 @@ static void bridge_NtQuerySemaphore(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtQueryTimer (ordinal 216, 5 args = 20 bytes) --- */
@@ -9586,7 +9614,7 @@ static void bridge_NtQueryTimer(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtReadFileScatter (ordinal 220), NtWriteFileGather (ordinal 237),
@@ -9661,7 +9689,7 @@ static void bridge_NtRemoveIoCompletion(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtSetIoCompletion (ordinal 227, 5 args = 20 bytes) --- */
@@ -9672,7 +9700,7 @@ static void bridge_NtSetIoCompletion(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- NtSetTimerEx (ordinal 229, 8 args = 32 bytes) --- */
@@ -9762,7 +9790,7 @@ static void bridge_ObCreateObject(void)
     (void)STACK_ARG(4);
     (void)STACK_ARG(5);
     (void)STACK_ARG(6);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- ObInsertObject (ordinal 241, 6 args = 24 bytes) --- */
@@ -9774,7 +9802,7 @@ static void bridge_ObInsertObject(void)
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
     (void)STACK_ARG(5);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- ObMakeTemporaryObject (ordinal 242, 1 arg = 4 bytes) --- */
@@ -9791,7 +9819,7 @@ static void bridge_ObOpenObjectByName(void)
     (void)STACK_ARG(1);
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- ObOpenObjectByPointer (ordinal 244, 5 args = 20 bytes) --- */
@@ -9802,7 +9830,7 @@ static void bridge_ObOpenObjectByPointer(void)
     (void)STACK_ARG(2);
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(STATUS_NOT_IMPLEMENTED);
 }
 
 /* --- ObReferenceObjectByPointer (ordinal 248, 2 args = 8 bytes) --- */
@@ -9899,7 +9927,7 @@ static void bridge_PsSetCreateThreadNotifyRoutine(void)
 {
     (void)STACK_ARG(0);
     (void)STACK_ARG(1);
-    g_eax = 0;
+    BRIDGE_NOT_IMPLEMENTED(0);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
