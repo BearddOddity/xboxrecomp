@@ -328,12 +328,13 @@ void nv2a_backend_clear_rect(Nv2aRect *out);
 void nv2a_backend_register(const Nv2aBackend *backend);
 
 /* Register a back end that must synchronize a surface into guest memory
- * before the flip's window snapshot or framebuffer dump. Dumps outside a flip
- * (the periodic report's, the few just after a draw) call it too, when
- * RECOMP_FB_DUMP is set. present_sync runs
- * synchronously on the executor thread and must complete pending GPU work and
- * readback before returning; it must not present a window. flip still runs
- * after the snapshot and dump. A NULL present_sync disables synchronization;
+ * before the flip's window snapshot or framebuffer dump. With RECOMP_FB_DUMP
+ * set, the dumps outside a flip ask for it too: one with each report, and one
+ * after each of the first 8 batches of a run that drew something. It is never
+ * asked for per draw beyond those. present_sync runs synchronously on the
+ * executor thread and must complete pending GPU work and readback before
+ * returning; it must not present a window. flip still runs after the snapshot
+ * and dump. A NULL present_sync disables synchronization;
  * a NULL backend removes both registrations. A later nv2a_backend_register
  * call replaces both registrations. */
 void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
