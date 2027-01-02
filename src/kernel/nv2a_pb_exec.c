@@ -4108,6 +4108,7 @@ typedef struct {
     float wmin, wmax;                /* SET_CLIP_MIN/MAX */
     float *zb;
     int minx, maxx, miny, maxy, use_rc, textured;
+    int cuts;                        /* a texel may drop the pixel: see texel_cut */
     float zoff;                      /* polygon offset; stays in [0, zmax] */
     Nv2aLine line;                   /* is_line: the line this stands for */
     int is_line;
@@ -4431,6 +4432,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                     continue;
                 }
                 argb = 0;
+                shade |= T->cuts;
                 if (shade) {
                     /* Colours and fog as the texture coordinates: across the
                      * triangle in the eye's space, weighted by 1 / w. Linear on

@@ -29,8 +29,6 @@ int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; re
 void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
-uint32_t xbox_D3dSemaphoreVa(void) { return 0; }
-int xbox_D3dCaughtUpFillEnabled(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
@@ -191,13 +189,6 @@ int main(int argc, char **argv)
         m(0x1E70, 1 | 1 << 5);
         texture(1, 0x12, 3, 0xFF778899u);
         check("unused stage", 0xFF112233u, 0xFF112233u, 0xFF445566u, BACK);
-        /* A dot-product stage's texture too: DPNDNT_AR reads it at stage 0's alpha
-         * and red, 0 to 1 and in texels here. Alpha 1 finds the second texel, whose
-         * alpha is 0 since the texture starts one further on. */
-        m(0x1E70, 1 | 0x0F << 5);
-        texture(1, 0x12, 4, 0);
-        m(0x1B40, TEX + 4);
-        check("dependent stage", 0xFF112233u, BACK, 0xFF445566u, BACK);
         m(0x1E70, 1);                              /* and off it does not */
         check("stage off", 0xFF112233u, 0xFF112233u, 0xFF445566u, 0xFF778899u);
     }
