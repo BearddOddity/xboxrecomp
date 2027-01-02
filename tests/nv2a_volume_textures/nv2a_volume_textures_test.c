@@ -243,6 +243,44 @@ static void blend(void)
     }
 }
 
+/* DOT_STR_3D in stage 3: s, t and r are the dot products of stages 1 to 3, here
+ * each stage's own s by the red of a white texture in stage 0. */
+static void from_dot_products(void)
+{
+    static const float c[4][2] = { {0, 0}, {1, 0}, {1, 1}, {0, 1} };
+    static const uint32_t white = 0xFFFFFFFFu;
+    int i, x, y, z, bad = 0;
+
+    s_stage = 3;
+    volume(0x06, 3, 3, 2, CLAMP | CLAMP << 8 | CLAMP << 16, NEAREST);
+    fill32(0);
+    memcpy(s_mem + TC + 0x800, &white, 4);
+    m(0x1B00, TC + 0x800); m(0x1B04, 1u | 2u << 4 | 0x06u << 8 | 1u << 16);
+    m(0x1B08, CLAMP | CLAMP << 8); m(0x1B0C, 1u << 30); m(0x1B14, NEAREST);
+    m(0x1E74, 0); m(0x1E78, 0);
+    m(0x1E70, 1u | 0x11u << 5 | 0x11u << 10 | 0x0Du << 15);
+    for (i = 1; i < 4; i++)
+        m(0x1744 + 4 * (uint32_t)i, TC + 0x100 * (uint32_t)i);
+    for (z = 0; z < 4; z++) {
+        draw(0, 1, 1, 1, 0, 1);
+        for (i = 0; i < 4; i++) {
+            float row[3][4] = { { c[i][0], 0, 0, 1 }, { c[i][1], 0, 0, 1 }, { ((float)z + 0.5f) / 4, 0, 0, 1 } };
+            for (x = 0; x < 3; x++)
+                memcpy(s_mem + TC + 0x100 * (x + 1) + 16 * i, row[x], 16);
+        }
+        memset(s_mem + SURF, 0, PITCH * H);
+        m(0x17FC, 8); m(0x1810, 3u << 24); m(0x17FC, 0);
+        for (y = 0; y < H; y++)
+            for (x = 0; x < W; x++)
+                if (pixel(x, y) != argb(x * 8 / W, y * 8 / H, z) && !bad++)
+                    CHECK(0, "dot products, slice %d: (%d,%d) is %08X, want %08X", z, x, y,
+                          pixel(x, y), argb(x * 8 / W, y * 8 / H, z));
+    }
+    m(0x1B0C, 0);
+    for (i = 1; i < 4; i++)
+        m(0x1744 + 4 * (uint32_t)i, TC);
+}
+
 /* ---- what a render back end is given ------------------------------------------ */
 
 static Nv2aTexture s_given;
@@ -329,6 +367,7 @@ int main(int argc, char **argv)
             third_axis();
             blend();
         }
+        from_dot_products();
         s_stage = 0;                               /* linear: s and t count texels */
         volume(0x12, 3, 2, 2, CLAMP | CLAMP << 8 | CLAMP << 16, NEAREST);
         fill32(1);
